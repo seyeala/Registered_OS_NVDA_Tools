@@ -1,4 +1,5 @@
-"""Worker process for lifecycle tests: registers the ``counting`` model adapter, then serves.
+"""Worker process for lifecycle tests: registers the ``counting`` and ``scripted`` model
+adapters, then serves.
 
 Run from the repository root: python -m tests.lifecycle.worker_entry
 """
@@ -9,6 +10,7 @@ from pydantic_ai.messages import ModelMessage, ModelResponse, TextPart, ToolCall
 from pydantic_ai.models.function import AgentInfo, FunctionModel
 
 from agent_runtime import models, worker
+from tests import scripted_models  # noqa: F401  (registers the "scripted" adapter)
 
 CALLS = 3
 
