@@ -1,0 +1,111 @@
+"""WP11: mode selection and override resolution."""
+
+from __future__ import annotations
+
+from typing import Any
+
+import pytest
+
+from agent_runtime import modes
+from agent_runtime.contracts import (
+    ConfigError,
+    ModeDef,
+    ResolvedRun,
+    RuntimeConfig,
+    TaskRequest,
+)
+
+
+def resolve(cfg: RuntimeConfig, mode: str = "pro", **overrides: Any) -> ResolvedRun:
+    request = TaskRequest(agent="demo.assistant", input="x", mode=mode, overrides=overrides)
+    return modes.resolve(request, cfg)
+
+
+def with_mode(cfg: RuntimeConfig, mode: ModeDef) -> RuntimeConfig:
+    cfg.modes[f"{mode.id}@{mode.version}"] = mode
+    return cfg
+
+
+def test_standard_and_pro_resolve(sample_config: RuntimeConfig) -> None:
+    standard = resolve(sample_config, mode="standard")
+    assert modes.label(standard) == "standard@1"
+    assert standard.mode.pattern == "single"
+
+    pro = resolve(sample_config)
+    assert modes.label(pro) == "pro@1"
+    assert pro.mode.pattern == "plan_execute_review"
+    assert pro.params == {}
+
+
+def test_pinned_version(sample_config: RuntimeConfig) -> None:
+    with_mode(sample_config, ModeDef(id="pro", version=2, pattern="single"))
+    assert modes.label(resolve(sample_config)) == "pro@2"  # unpinned: highest version
+    assert modes.label(resolve(sample_config, mode="pro@1")) == "pro@1"
+
+
+@pytest.mark.parametrize("ref,message", [("pro@9", "unknown mode"), ("pro@x", "whole number")])
+def test_bad_mode_reference(sample_config: RuntimeConfig, ref: str, message: str) -> None:
+    with pytest.raises(ConfigError, match=message):
+        resolve(sample_config, mode=ref)
+
+
+def test_param_override_goes_to_params(sample_config: RuntimeConfig) -> None:
+    run = resolve(sample_config, review_rounds=3)
+    assert run.params == {"review_rounds": 3}
+    assert run.mode == sample_config.mode("pro")
+
+
+def test_role_override_changes_a_copy_of_the_mode(sample_config: RuntimeConfig) -> None:
+    run = resolve(sample_config, **{"roles.reviewer.agent": "demo.planner"})
+    assert run.mode.roles["reviewer"] == {"agent": "demo.planner", "rounds": 1}
+    assert run.params == {}
+    assert sample_config.mode("pro").roles["reviewer"]["agent"] == "demo.reviewer"  # unchanged
+
+
+@pytest.mark.parametrize(
+    "key",
+    [
+        "roles.planner.agent",  # not listed
+        "roles.reviewer",  # a prefix of an allowed path is not allowed
+        "roles.reviewer.agent.extra",  # nor is a path below one
+        "pattern",
+        "budgets.request_limit",
+    ],
+)
+def test_disallowed_override_is_rejected(sample_config: RuntimeConfig, key: str) -> None:
+    with pytest.raises(ConfigError) as err:
+        resolve(sample_config, **{key: "demo.planner"})
+    message = str(err.value)
+    assert f"mode 'pro@1' does not allow overriding {key!r}" in message
+    assert "allowed: ['review_rounds', 'roles.reviewer.agent']" in message
+
+
+def test_standard_allows_no_overrides(sample_config: RuntimeConfig) -> None:
+    with pytest.raises(ConfigError, match=r"'review_rounds'.*allowed: \[\]"):
+        resolve(sample_config, mode="standard", review_rounds=2)
+
+
+def test_role_override_must_name_a_known_agent(sample_config: RuntimeConfig) -> None:
+    with pytest.raises(ConfigError, match="role 'reviewer' names unknown agent 'ghost'"):
+        resolve(sample_config, **{"roles.reviewer.agent": "ghost"})
+
+
+def test_override_can_add_a_role(sample_config: RuntimeConfig) -> None:
+    mode = ModeDef(id="m", pattern="single", overridable=["roles.executor.agent"])
+    cfg = with_mode(sample_config, mode)
+    run = resolve(cfg, mode="m", **{"roles.executor.agent": "demo.planner"})
+    assert run.mode.roles == {"executor": {"agent": "demo.planner"}}
+
+
+def test_budget_override(sample_config: RuntimeConfig) -> None:
+    limit = "budgets.request_limit"
+    mode = ModeDef(id="m", pattern="single", budgets={"request_limit": 5}, overridable=[limit])
+    cfg = with_mode(sample_config, mode)
+    assert resolve(cfg, mode="m", **{limit: 2}).mode.budgets == {"request_limit": 2}
+    with pytest.raises(ConfigError, match=r"invalid override for mode 'm@1': budgets\.request_l"):
+        resolve(cfg, mode="m", **{limit: "lots"})
+
+
+def test_unknown_agent(sample_config: RuntimeConfig) -> None:
+    with pytest.raises(ConfigError, match="unknown agent 'ghost'"):
+        modes.resolve(TaskRequest(agent="ghost", input="x"), sample_config)

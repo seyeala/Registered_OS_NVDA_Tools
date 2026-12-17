@@ -52,6 +52,22 @@ def test_missing_profile_reference(cfg_dir: Path) -> None:
         config.load(cfg_dir)
 
 
+def test_pro_mode_loads() -> None:
+    pro = config.load(SAMPLE).mode("pro")
+    assert pro.pattern == "plan_execute_review"
+    assert pro.status == "proposed"
+    assert "review_rounds" in pro.overridable
+
+
+def test_mode_role_names_unknown_agent(cfg_dir: Path) -> None:
+    pro = cfg_dir / "modes" / "pro.v1.yaml"
+    pro.write_text(pro.read_text().replace("agent: demo.planner", "agent: demo.ghost"))
+    with pytest.raises(
+        ConfigError, match="mode 'pro@1' role 'planner' names unknown agent 'demo.ghost'"
+    ):
+        config.load(cfg_dir)
+
+
 def test_invalid_field_is_readable(cfg_dir: Path) -> None:
     (cfg_dir / "modes" / "bad.v1.yaml").write_text("id: bad\n")
     with pytest.raises(ConfigError, match=r"ModeDef 'bad': pattern: Field required"):

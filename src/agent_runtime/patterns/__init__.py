@@ -1,21 +1,49 @@
-"""Orchestration patterns, registered by name. A mode's ``pattern`` selects one."""
+"""Orchestration patterns, registered by name. A mode's ``pattern`` selects one.
+
+Every agent run inside a pattern goes through ``run_agent``, so all the agents of one task
+(planner, executor, reviewer, ...) count against one shared usage total and one set of usage
+limits. ``execute`` sets that up around a pattern and returns the task's usage totals.
+"""
 
 from __future__ import annotations
 
-from collections.abc import Callable
+import dataclasses
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
+from contextvars import ContextVar
+from typing import Any
+
+from pydantic_ai import RunUsage, UsageLimits
 
 from agent_runtime import agents
 from agent_runtime.contracts import (
     AgentFactory,
     ConfigError,
     Pattern,
+    ResolvedRun,
     RuntimeConfig,
     TaskEngine,
 )
 
-__all__ = ["agent_factory", "get", "names", "register"]
+__all__ = [
+    "agent_factory",
+    "execute",
+    "get",
+    "names",
+    "register",
+    "run_agent",
+    "task_usage",
+    "usage_totals",
+]
 
 _PATTERNS: dict[str, Pattern] = {}
+
+# The usage and limits shared by every agent run of the task in progress (see task_usage).
+_usage: ContextVar[RunUsage | None] = ContextVar("agent_runtime_task_usage", default=None)
+_limits: ContextVar[UsageLimits | None] = ContextVar("agent_runtime_task_limits", default=None)
+
+# Always reported, so a TaskResult has the same keys whatever the provider returns.
+_CORE_USAGE = ("requests", "tool_calls", "input_tokens", "output_tokens")
 
 
 def register(name: str) -> Callable[[Pattern], Pattern]:
@@ -53,4 +81,60 @@ def agent_factory(config: RuntimeConfig, engine: TaskEngine) -> AgentFactory:
     return factory
 
 
-from agent_runtime.patterns import single  # noqa: E402,F401  (registers "single")
+@contextmanager
+def task_usage(usage_limits: UsageLimits | None = None) -> Iterator[RunUsage]:
+    """Share one ``RunUsage`` (and optional ``UsageLimits``) across every ``run_agent`` call
+    made inside the block, so child agents count against one task total."""
+    usage = RunUsage()
+    usage_token = _usage.set(usage)
+    limits_token = _limits.set(usage_limits)
+    try:
+        yield usage
+    finally:
+        _limits.reset(limits_token)
+        _usage.reset(usage_token)
+
+
+async def run_agent(
+    agent: Any, prompt: str, *, usage_limits: UsageLimits | None = None
+) -> str:
+    """Run ``agent`` once on ``prompt`` and return its text output.
+
+    Inside ``task_usage`` the run adds to the task's shared usage and is held to the task's
+    limits (``usage_limits`` replaces them for this run). Outside it, the run has its own usage.
+    Patterns must run agents one after another, never concurrently: durable engines replay a
+    workflow's steps in the order they started.
+    """
+    result = await agent.run(
+        prompt,
+        usage=_usage.get(),
+        usage_limits=usage_limits if usage_limits is not None else _limits.get(),
+    )
+    return result.output
+
+
+def usage_totals(usage: RunUsage) -> dict[str, int]:
+    """``RunUsage`` as ``TaskResult.usage``: the core counters, plus any other non-zero count."""
+    out = {name: getattr(usage, name) for name in _CORE_USAGE}
+    for field in dataclasses.fields(usage):
+        value = getattr(usage, field.name)
+        if field.name not in out and type(value) is int and value:
+            out[field.name] = value
+    return out
+
+
+async def execute(
+    run: ResolvedRun, agent_for: AgentFactory, *, usage_limits: UsageLimits | None = None
+) -> tuple[str, dict[str, int]]:
+    """Run the mode's pattern with one shared usage; return its output and usage totals.
+
+    ``usage_limits`` applies to the whole task, across every child agent.
+    """
+    pattern = get(run.mode.pattern)
+    with task_usage(usage_limits) as usage:
+        output = await pattern(run, agent_for)
+    return output, usage_totals(usage)
+
+
+# Register the built-in patterns.
+from agent_runtime.patterns import plan_execute_review, single  # noqa: E402,F401

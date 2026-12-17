@@ -1,0 +1,174 @@
+"""WP11: patterns, the plan_execute_review flow, and usage shared by child agents."""
+
+from __future__ import annotations
+
+from collections.abc import Iterator
+from typing import Any
+
+import pytest
+from pydantic_ai import UsageLimits
+from pydantic_ai.exceptions import UsageLimitExceeded
+
+from agent_runtime import modes, patterns
+from agent_runtime.contracts import AgentFactory, ConfigError, RuntimeConfig, TaskRequest
+from agent_runtime.patterns.plan_execute_review import parse_verdict
+from tests import scripted_models
+from tests.conftest import FakeEngine
+
+
+@pytest.fixture
+def cfg(sample_config: RuntimeConfig) -> RuntimeConfig:
+    return scripted_models.scripted_config(sample_config)
+
+
+@pytest.fixture
+def agent_for(cfg: RuntimeConfig, fake_engine: FakeEngine) -> AgentFactory:
+    return patterns.agent_factory(cfg, fake_engine)
+
+
+@pytest.fixture(autouse=True)
+def calls() -> Iterator[list[str]]:
+    scripted_models.CALLS.clear()
+    yield scripted_models.CALLS
+    scripted_models.CALLS.clear()
+
+
+async def run(
+    cfg: RuntimeConfig,
+    agent_for: AgentFactory,
+    mode: str = "pro",
+    overrides: dict[str, Any] | None = None,
+    **kwargs: Any,
+) -> tuple[str, dict[str, int]]:
+    request = TaskRequest(
+        agent="demo.assistant", input="Explain X.", mode=mode, overrides=overrides or {}
+    )
+    return await patterns.execute(modes.resolve(request, cfg), agent_for, **kwargs)
+
+
+@pytest.mark.parametrize(
+    "reply,expected",
+    [
+        ("APPROVE", (True, "")),
+        ("approve - looks good", (True, "")),
+        ("**APPROVE**", (True, "")),
+        ("REVISE: add an example.", (False, "add an example.")),
+        ("  revise\n- fix the title", (False, "fix the title")),
+        ("REVISE", (False, "REVISE")),
+        ("Needs work: too short.", (False, "Needs work: too short.")),
+    ],
+)
+def test_parse_verdict(reply: str, expected: tuple[bool, str]) -> None:
+    assert parse_verdict(reply) == expected
+
+
+def test_both_patterns_are_registered() -> None:
+    assert {"single", "plan_execute_review"} <= set(patterns.names())
+    with pytest.raises(ConfigError, match="valid patterns"):
+        patterns.get("nope")
+
+
+async def test_single_counts_usage(
+    cfg: RuntimeConfig, agent_for: AgentFactory, calls: list[str]
+) -> None:
+    output, usage = await run(cfg, agent_for, mode="standard")
+    assert output == "draft v1"
+    assert calls == ["writer"]
+    assert usage["requests"] == 1
+    assert set(usage) >= {"requests", "tool_calls", "input_tokens", "output_tokens"}
+
+
+async def test_revise_until_rounds_run_out(
+    cfg: RuntimeConfig, agent_for: AgentFactory, calls: list[str]
+) -> None:
+    # pro.v1: roles.reviewer.rounds is 1, so one revision, then the reviewer looks again.
+    output, usage = await run(cfg, agent_for)
+    assert output == "draft v2"  # not approved, rounds used up: the last draft is returned
+    assert calls == ["planner", "writer", "picky", "writer", "picky"]
+    assert usage["requests"] == 5  # every child agent counts against the one task total
+
+
+async def test_review_rounds_param_allows_more_revisions(
+    cfg: RuntimeConfig, agent_for: AgentFactory, calls: list[str]
+) -> None:
+    output, usage = await run(cfg, agent_for, overrides={"review_rounds": 3})
+    assert output == "draft v3"  # approved at v3, before the rounds ran out
+    assert calls == ["planner", "writer", "picky", "writer", "picky", "writer", "picky"]
+    assert usage["requests"] == 7
+
+
+async def test_zero_rounds_reviews_once(
+    cfg: RuntimeConfig, agent_for: AgentFactory, calls: list[str]
+) -> None:
+    output, _ = await run(cfg, agent_for, overrides={"review_rounds": 0})
+    assert output == "draft v1"
+    assert calls == ["planner", "writer", "picky"]
+
+
+async def test_reviewer_role_override(
+    cfg: RuntimeConfig, agent_for: AgentFactory, calls: list[str]
+) -> None:
+    output, usage = await run(cfg, agent_for, overrides={"roles.reviewer.agent": "test.approver"})
+    assert output == "draft v1"
+    assert calls == ["planner", "writer", "approver"]
+    assert usage["requests"] == 3
+
+
+async def test_executor_role_replaces_task_agent(
+    cfg: RuntimeConfig, agent_for: AgentFactory, calls: list[str]
+) -> None:
+    pro = cfg.mode("pro")
+    roles = {**pro.roles, "executor": {"agent": "test.approver"}}
+    cfg.modes["pro@1"] = pro.model_copy(update={"roles": roles})
+    output, _ = await run(cfg, agent_for, overrides={"review_rounds": 0})
+    assert output == "**APPROVE**"  # the executor role's agent wrote the draft
+    assert calls == ["planner", "approver", "picky"]
+
+
+async def test_missing_role_is_a_config_error(
+    cfg: RuntimeConfig, agent_for: AgentFactory, calls: list[str]
+) -> None:
+    pro = cfg.mode("pro")
+    cfg.modes["pro@1"] = pro.model_copy(update={"roles": {"reviewer": pro.roles["reviewer"]}})
+    with pytest.raises(ConfigError, match=r"needs roles\.planner\.agent"):
+        await run(cfg, agent_for)
+    assert calls == []
+
+
+@pytest.mark.parametrize("bad", [-1, "two", 1.5, True])
+async def test_bad_review_rounds(cfg: RuntimeConfig, agent_for: AgentFactory, bad: Any) -> None:
+    with pytest.raises(ConfigError, match="review_rounds must be a whole number"):
+        await run(cfg, agent_for, overrides={"review_rounds": bad})
+
+
+async def test_child_agents_share_task_limits(
+    cfg: RuntimeConfig, agent_for: AgentFactory, calls: list[str]
+) -> None:
+    # Each child makes one request, so only a shared limit can stop the fourth one.
+    with pytest.raises(UsageLimitExceeded):
+        await run(cfg, agent_for, usage_limits=UsageLimits(request_limit=3))
+    assert calls == ["planner", "writer", "picky"]
+
+
+async def test_run_agent_shares_usage_only_inside_a_task(agent_for: AgentFactory) -> None:
+    writer = agent_for("demo.assistant")
+    assert await patterns.run_agent(writer, "hi") == "draft v1"  # no task: its own usage
+
+    with patterns.task_usage() as usage:
+        await patterns.run_agent(writer, "one")
+        await patterns.run_agent(agent_for("demo.planner"), "two")
+    assert usage.requests == 2
+    assert patterns.usage_totals(usage)["requests"] == 2
+
+
+def test_usage_totals_reports_extra_counters() -> None:
+    from pydantic_ai import RunUsage
+
+    totals = patterns.usage_totals(RunUsage(requests=2, input_tokens=5, cache_read_tokens=3))
+    assert totals == {
+        "requests": 2,
+        "tool_calls": 0,
+        "input_tokens": 5,
+        "output_tokens": 0,
+        "cache_read_tokens": 3,
+    }

@@ -43,9 +43,11 @@ async def run_task(run: dict[str, Any]) -> dict[str, Any]:
     if _agent_for is None:
         raise RuntimeError("worker not started: agents are not built")
     await DBOS.set_event_async(PROGRESS_EVENT, f"running pattern {resolved.mode.pattern!r}")
-    output = await patterns.get(resolved.mode.pattern)(resolved, _agent_for)
+    # Every agent of the task shares one usage total. It is rebuilt from recorded steps on
+    # recovery, so it stays deterministic.
+    output, usage = await patterns.execute(resolved, _agent_for)
     await DBOS.set_event_async(PROGRESS_EVENT, "finished")
-    return {"output": output}
+    return {"output": output, "usage": usage}
 
 
 def map_state(dbos_status: str, error: BaseException | None = None) -> TaskState:
@@ -157,5 +159,10 @@ class DBOSEngine:
     def result(self, task_id: str) -> TaskResult:
         wf = self._workflow(task_id)
         state = map_state(wf.status, wf.error)
-        output = wf.output["output"] if state is TaskState.completed and wf.output else None
-        return TaskResult(task_id=task_id, state=state, output=output)
+        done = state is TaskState.completed and bool(wf.output)
+        return TaskResult(
+            task_id=task_id,
+            state=state,
+            output=wf.output["output"] if done else None,
+            usage=wf.output.get("usage", {}) if done else {},
+        )

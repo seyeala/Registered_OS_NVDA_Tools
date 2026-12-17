@@ -1,0 +1,138 @@
+"""WP11: standard and pro through the DBOS engine, in-process on a temporary SQLite file.
+
+The first test uses the sample configuration (TestModel agents with the demo tools). The
+others use scripted FunctionModel agents (tests/scripted_models.py) under the same agent ids,
+with the sample modes, so the effect of each override can be asserted exactly.
+"""
+
+from __future__ import annotations
+
+import time
+from collections.abc import Iterator
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+from agent_runtime import api, engine
+from agent_runtime.contracts import (
+    ConfigError,
+    RuntimeConfig,
+    TaskRequest,
+    TaskResult,
+    TaskState,
+    TaskStatus,
+)
+from agent_runtime.engine.dbos_engine import DBOSEngine
+from tests import scripted_models
+
+
+def start_worker(cfg: RuntimeConfig, tmp_path: Path) -> Iterator[DBOSEngine]:
+    eng = engine.create(cfg, f"sqlite:///{tmp_path / 'sys.sqlite'}", name="dbos")
+    assert isinstance(eng, DBOSEngine)
+    eng.start()
+    try:
+        yield eng
+    finally:
+        eng.shutdown()
+
+
+@pytest.fixture
+def worker(sample_config: RuntimeConfig, tmp_path: Path) -> Iterator[DBOSEngine]:
+    yield from start_worker(sample_config, tmp_path)
+
+
+@pytest.fixture
+def scripted(sample_config: RuntimeConfig) -> RuntimeConfig:
+    return scripted_models.scripted_config(sample_config)
+
+
+@pytest.fixture
+def scripted_worker(scripted: RuntimeConfig, tmp_path: Path) -> Iterator[DBOSEngine]:
+    scripted_models.CALLS.clear()
+    yield from start_worker(scripted, tmp_path)
+    scripted_models.CALLS.clear()
+
+
+def run_task(
+    eng: DBOSEngine, cfg: RuntimeConfig, mode: str, timeout: float = 60, **overrides: Any
+) -> tuple[TaskStatus, TaskResult]:
+    request = TaskRequest(
+        agent="demo.assistant", input="Explain durable execution.", mode=mode, overrides=overrides
+    )
+    task_id = api.create(request, config=cfg, engine=eng).task_id
+    deadline = time.monotonic() + timeout
+    while (status := api.status(task_id, engine=eng)).state in (
+        TaskState.queued,
+        TaskState.running,
+    ):
+        assert time.monotonic() < deadline, f"task {task_id} still {status.state}"
+        time.sleep(0.1)
+    assert status.state is TaskState.completed, status.error
+    return status, api.result(task_id, engine=eng)
+
+
+def test_same_input_under_standard_and_pro(worker: DBOSEngine, sample_config: RuntimeConfig):
+    standard_status, standard = run_task(worker, sample_config, "standard")
+    pro_status, pro = run_task(worker, sample_config, "pro")
+
+    assert standard_status.mode == "standard@1"
+    assert pro_status.mode == "pro@1"
+    assert standard.output and pro.output
+    # Both report usage; pro's covers the planner, executor and reviewer runs.
+    assert standard.usage["requests"] >= 1
+    assert pro.usage["requests"] >= standard.usage["requests"] + 2
+    assert set(pro.usage) >= {"requests", "tool_calls", "input_tokens", "output_tokens"}
+
+
+def test_pro_runs_every_role_and_counts_their_usage(
+    scripted_worker: DBOSEngine, scripted: RuntimeConfig
+) -> None:
+    _, standard = run_task(scripted_worker, scripted, "standard")
+    assert standard.output == "draft v1"
+    assert standard.usage["requests"] == 1
+    assert scripted_models.CALLS == ["writer"]
+
+    scripted_models.CALLS.clear()
+    status, pro = run_task(scripted_worker, scripted, "pro@1")
+    assert status.mode == "pro@1"
+    assert pro.output == "draft v2"  # one revision (roles.reviewer.rounds: 1), not yet approved
+    assert scripted_models.CALLS == ["planner", "writer", "picky", "writer", "picky"]
+    assert pro.usage["requests"] == 5  # planner 1 + executor 2 + reviewer 2
+
+
+@pytest.mark.parametrize(
+    "overrides,output,calls",
+    [
+        (
+            {"review_rounds": 2},
+            "draft v3",
+            ["planner", "writer", "picky", "writer", "picky", "writer", "picky"],
+        ),
+        ({"roles.reviewer.agent": "test.approver"}, "draft v1", ["planner", "writer", "approver"]),
+    ],
+    ids=["review_rounds", "reviewer_agent"],
+)
+def test_allowed_override_changes_behaviour(
+    scripted_worker: DBOSEngine,
+    scripted: RuntimeConfig,
+    overrides: dict[str, Any],
+    output: str,
+    calls: list[str],
+) -> None:
+    status, result = run_task(scripted_worker, scripted, "pro", **overrides)
+    assert status.mode == "pro@1"
+    assert result.output == output
+    assert scripted_models.CALLS == calls
+    assert result.usage["requests"] == len(calls)
+
+
+def test_disallowed_override_is_rejected(
+    scripted_worker: DBOSEngine, scripted: RuntimeConfig
+) -> None:
+    request = TaskRequest(
+        agent="demo.assistant", input="x", mode="pro", overrides={"roles.planner.agent": "x"}
+    )
+    with pytest.raises(ConfigError, match=r"does not allow overriding 'roles\.planner\.agent'"):
+        api.create(request, config=scripted, engine=scripted_worker)
+    assert scripted_models.CALLS == []

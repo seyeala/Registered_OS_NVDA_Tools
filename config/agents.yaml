@@ -3,3 +3,17 @@ agents:
     instructions: You are a concise assistant. Use tools when they help.
     model_profile: test/chat
     tools: [demo.word_count, demo.add, demo.shout]
+
+  # Roles of the plan_execute_review pattern (mode "pro"). The executor is the task's agent.
+  - id: demo.planner
+    instructions: >-
+      Write a short numbered plan for the task you are given. Do not carry out the task;
+      reply with the plan only.
+    model_profile: test/chat
+
+  - id: demo.reviewer
+    instructions: >-
+      You review a draft answer to a task. Start your reply with the word APPROVE if the
+      draft fully and correctly answers the task, and add nothing else. Otherwise start
+      your reply with the word REVISE, followed by a short list of the changes needed.
+    model_profile: test/chat

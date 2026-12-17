@@ -103,6 +103,11 @@ def load(directory: str | Path) -> RuntimeConfig:
         problem = _check_profile(agent.model_profile, cfg)
         if problem:
             errors.append(f"agent {agent.id!r}: {problem}")
+    for key, mode in cfg.modes.items():
+        for role, spec in mode.roles.items():
+            role_agent = spec.get("agent")
+            if role_agent is not None and role_agent not in cfg.agents:
+                errors.append(f"mode {key!r} role {role!r} names unknown agent {role_agent!r}")
 
     if errors:
         listed = "\n  - ".join(errors)
