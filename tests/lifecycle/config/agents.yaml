@@ -4,6 +4,12 @@ agents:
     model_profile: counting/chat
     tools: [test.append_count]
 
+  # Its tool needs approval (approval: always), so its task waits for a decision.
+  - id: test.gated
+    instructions: Count once with the tool.
+    model_profile: gated/chat
+    tools: [test.gated_count]
+
   - id: test.planner
     instructions: Plan the task.
     model_profile: scripted/planner

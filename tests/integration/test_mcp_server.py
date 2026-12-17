@@ -1,4 +1,5 @@
-"""WP10: an MCP client drives the four agent_task tools against an in-process worker.
+"""WP10: an MCP client drives the agent_task tools against an in-process worker.
+WP13 adds agent_task.approve.
 
 The MCP server runs as a stdio subprocess, exactly as an MCP host would start it. The worker
 runs in this process on a temporary SQLite file that both share.
@@ -24,11 +25,18 @@ from mcp.client.stdio import StdioServerParameters, get_default_environment, std
 
 from agent_runtime import engine
 from agent_runtime.contracts import RuntimeConfig, TaskResult, TaskStatus
+from agent_runtime.demo.tools import NOTES_ENV
 from agent_runtime.engine.dbos_engine import DBOSEngine
 from tests.conftest import SAMPLE_CONFIG
 
 ROOT = Path(__file__).resolve().parents[2]
-TOOLS = {"agent_task.create", "agent_task.status", "agent_task.cancel", "agent_task.result"}
+TOOLS = {
+    "agent_task.create",
+    "agent_task.status",
+    "agent_task.cancel",
+    "agent_task.result",
+    "agent_task.approve",
+}
 SERVER = [sys.executable, "-m", "agent_runtime.mcp_server"]
 # The server's main(), with DBOSEngine.shutdown wrapped to report on stderr what it released.
 PROBED_SERVER = """\
@@ -175,6 +183,8 @@ async def test_errors_are_tool_errors(worker: str, server_log: TextIO) -> None:
     async with mcp_client(worker, server_log) as client:
         for tool in ("agent_task.status", "agent_task.cancel", "agent_task.result"):
             assert "no task with id 'nope'" in await call_error(client, tool, task_id="nope")
+        text = await call_error(client, "agent_task.approve", task_id="nope", approve=["c1"])
+        assert "no task with id 'nope'" in text
 
         text = await call_error(client, "agent_task.create", agent="ghost", input="x")
         assert "unknown agent 'ghost'" in text
@@ -193,6 +203,47 @@ async def test_errors_are_tool_errors(worker: str, server_log: TextIO) -> None:
         # The server is still serving after the errors.
         created = await call(client, "agent_task.create", agent="demo.assistant", input="x")
         assert created["agent"] == "demo.assistant"
+
+    server_log.seek(0)
+    assert "Traceback" not in server_log.read()
+
+
+async def wait_for_state(client: Client, task_id: str, state: str) -> dict[str, Any]:
+    deadline = time.monotonic() + 60
+    while (status := await call(client, "agent_task.status", task_id=task_id))["state"] != state:
+        assert time.monotonic() < deadline, f"task did not reach {state}: {status}"
+        await anyio.sleep(0.2)
+    return status
+
+
+async def test_approve_a_waiting_task(
+    worker: str, server_log: TextIO, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """WP13: demo.scribe's save_note needs approval; the client sees it and approves it."""
+    notes = tmp_path / "notes.txt"
+    monkeypatch.setenv(NOTES_ENV, str(notes))  # the tool runs in this process's worker
+    async with mcp_client(worker, server_log) as client:
+        created = await call(client, "agent_task.create", agent="demo.scribe", input="note it")
+        task_id = created["task_id"]
+
+        status = await wait_for_state(client, task_id, "waiting")
+        [pending] = status["pending_approvals"]
+        assert pending["tool_name"] == "save_note"
+        assert not notes.exists()
+        call_id = pending["tool_call_id"]
+
+        text = await call_error(client, "agent_task.approve", task_id=task_id, approve=["nope"])
+        assert "has no pending tool call 'nope'" in text
+        text = await call_error(client, "agent_task.approve", task_id=task_id)
+        assert "undecided: [" in text
+
+        approved = await call(client, "agent_task.approve", task_id=task_id, approve=[call_id])
+        assert approved["task_id"] == task_id
+        await wait_for_state(client, task_id, "completed")
+        assert len(notes.read_text().splitlines()) == 1
+
+        text = await call_error(client, "agent_task.approve", task_id=task_id, deny=[call_id])
+        assert "is not waiting for an approval (state: completed)" in text
 
     server_log.seek(0)
     assert "Traceback" not in server_log.read()

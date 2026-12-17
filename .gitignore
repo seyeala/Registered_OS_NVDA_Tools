@@ -9,3 +9,4 @@ build/
 *.sqlite
 *.sqlite-*
 .env
+demo_notes.txt

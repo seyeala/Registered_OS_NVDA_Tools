@@ -4,6 +4,14 @@
 - ``writer`` replies ``draft v1``, or ``draft v<N+1>`` when asked to revise ``draft v<N>``.
 - ``picky`` asks for a revision until it sees ``draft v3``, then approves.
 - ``approver`` approves anything.
+- ``notary`` calls ``save_note`` once (tool call id ``note-1``), then reports what the tool
+  returned: ``save_note said: <content>``, which shows whether the call ran or was denied.
+- ``notary2`` calls ``save_note`` twice in turn (``note-1``, then ``note-2`` with ``NOTE_2``),
+  so the run waits twice; then it reports both tool returns, joined by `` | ``.
+- ``clerk`` calls ``save_note`` (``note-1``), then ``append_count`` (``count-1``), then reports
+  both tool returns, joined by `` | ``.
+- ``looper`` calls ``append_count`` once per turn and never answers, so only a usage limit or
+  a time limit stops it.
 
 Every call is appended to ``CALLS`` as the script's name, so tests can count role calls.
 The adapter builds the script named by the model entry's ``id``.
@@ -14,7 +22,14 @@ from __future__ import annotations
 import re
 from collections.abc import Callable
 
-from pydantic_ai.messages import ModelMessage, ModelResponse, TextPart, UserPromptPart
+from pydantic_ai.messages import (
+    ModelMessage,
+    ModelResponse,
+    TextPart,
+    ToolCallPart,
+    ToolReturnPart,
+    UserPromptPart,
+)
 from pydantic_ai.models.function import AgentInfo, FunctionModel
 
 from agent_runtime import models
@@ -58,11 +73,63 @@ def approver(messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
     return _reply("approver", "**APPROVE**")
 
 
+NOTE = "remember the milk"
+
+
+def _tool_returns(messages: list[ModelMessage]) -> list[ToolReturnPart]:
+    return [p for m in messages for p in m.parts if isinstance(p, ToolReturnPart)]
+
+
+def notary(messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
+    CALLS.append("notary")
+    returns = _tool_returns(messages)
+    if not returns:
+        return ModelResponse(parts=[ToolCallPart("save_note", {"text": NOTE}, "note-1")])
+    return ModelResponse(parts=[TextPart(f"save_note said: {returns[-1].content}")])
+
+
+NOTE_2 = "buy bread"
+
+
+def _report(returns: list[ToolReturnPart]) -> ModelResponse:
+    return ModelResponse(parts=[TextPart(" | ".join(str(r.content) for r in returns))])
+
+
+def notary2(messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
+    CALLS.append("notary2")
+    returns = _tool_returns(messages)
+    if not returns:
+        return ModelResponse(parts=[ToolCallPart("save_note", {"text": NOTE}, "note-1")])
+    if len(returns) == 1:
+        return ModelResponse(parts=[ToolCallPart("save_note", {"text": NOTE_2}, "note-2")])
+    return _report(returns)
+
+
+def clerk(messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
+    CALLS.append("clerk")
+    returns = _tool_returns(messages)
+    if not returns:
+        return ModelResponse(parts=[ToolCallPart("save_note", {"text": NOTE}, "note-1")])
+    if len(returns) == 1:
+        return ModelResponse(parts=[ToolCallPart("append_count", {"n": 1}, "count-1")])
+    return _report(returns)
+
+
+def looper(messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
+    CALLS.append("looper")
+    n = len(_tool_returns(messages)) + 1
+    return ModelResponse(parts=[ToolCallPart("append_count", {"n": n}, f"count-{n}")])
+
+
 SCRIPTS: dict[str, Script] = {
     "planner": planner,
     "writer": writer,
     "picky": picky,
     "approver": approver,
+    "notary": notary,
+    "notary2": notary2,
+    "clerk": clerk,
+    "looper": looper,
 }
 
 

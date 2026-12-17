@@ -65,6 +65,7 @@ class ResolvedRun(BaseModel):
     mode: ModeDef
     params: dict[str, Any]
     input: str
+    max_minutes: int | None = None  # the whole task's time limit, from TaskRequest.max_minutes
 
 
 class ConfigError(Exception):

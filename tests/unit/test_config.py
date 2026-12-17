@@ -1,4 +1,4 @@
-"""WP2: config loader."""
+"""WP2: config loader. WP13: mode budgets."""
 
 from __future__ import annotations
 
@@ -94,3 +94,58 @@ def test_resolve_secret(monkeypatch: pytest.MonkeyPatch) -> None:
     assert config.resolve_secret("env://AGENT_RT_TEST_KEY") == "fake-value"
     with pytest.raises(ConfigError, match="expected 'env://NAME'"):
         config.resolve_secret("vault://x")
+
+
+def test_budget_keys_are_usage_limits_fields() -> None:
+    """WP13: budgets use pydantic_ai UsageLimits field names."""
+    assert {"request_limit", "tool_calls_limit", "total_tokens_limit"} <= set(config.BUDGET_KEYS)
+    assert "count_tokens_before_request" not in config.BUDGET_KEYS  # a flag, not a budget
+
+
+def test_sample_modes_have_budgets() -> None:
+    cfg = config.load(SAMPLE)
+    for name in ("standard", "pro"):
+        budgets = cfg.mode(name).budgets
+        assert budgets["request_limit"] > 0
+        assert set(budgets) <= set(config.BUDGET_KEYS)
+
+
+def test_unknown_budget_is_rejected(cfg_dir: Path) -> None:
+    standard = cfg_dir / "modes" / "standard.v1.yaml"
+    standard.write_text(standard.read_text().replace("request_limit:", "requests:"))
+    with pytest.raises(
+        ConfigError, match=r"mode 'standard@1' budgets\.requests: unknown budget; valid budgets"
+    ):
+        config.load(cfg_dir)
+
+
+@pytest.mark.parametrize(
+    ("value", "message"),
+    [
+        ("-1", r"budgets\.request_limit: must be a number >= 0, got -1"),
+        (".inf", r"budgets\.request_limit: must be a number >= 0, got inf"),
+        ("2.5", r"budgets\.request_limit: must be a whole number, got 2\.5"),
+    ],
+)
+def test_bad_budget_value_is_rejected(cfg_dir: Path, value: str, message: str) -> None:
+    standard = cfg_dir / "modes" / "standard.v1.yaml"
+    text = standard.read_text().replace("request_limit: 20", f"request_limit: {value}")
+    standard.write_text(text)
+    with pytest.raises(ConfigError, match=message):
+        config.load(cfg_dir)
+
+
+def test_cost_budget_may_be_fractional(cfg_dir: Path) -> None:
+    standard = cfg_dir / "modes" / "standard.v1.yaml"
+    text = standard.read_text().replace("budgets:\n", "budgets:\n  cost_limit: 0.25\n")
+    standard.write_text(text)
+    assert config.load(cfg_dir).mode("standard").budgets["cost_limit"] == 0.25
+
+
+def test_overridable_budget_must_be_known(cfg_dir: Path) -> None:
+    pro = cfg_dir / "modes" / "pro.v1.yaml"
+    pro.write_text(pro.read_text().replace("[review_rounds,", "[review_rounds, budgets.money,"))
+    with pytest.raises(
+        ConfigError, match=r"mode 'pro@1' overridable 'budgets\.money' names unknown budget 'money'"
+    ):
+        config.load(cfg_dir)

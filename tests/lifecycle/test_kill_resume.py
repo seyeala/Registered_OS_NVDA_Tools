@@ -4,6 +4,8 @@ The worker runs as a subprocess; this test process is the client. A FunctionMode
 calls a checkpointed, idempotent tool three times. The worker is killed during the first
 call; a new worker recovers the task and finishes it.
 
+WP13: a task waiting for an approval survives SIGKILL too, and is not asked again.
+
 The system database is a SQLite file, or a fresh Postgres database when
 ``$AGENT_RT_TEST_DATABASE_URL`` is set (see the ``system_database_url`` fixture).
 """
@@ -20,7 +22,13 @@ from pathlib import Path
 import pytest
 
 from agent_runtime import api, config, engine
-from agent_runtime.contracts import RuntimeConfig, TaskEngine, TaskRequest, TaskState
+from agent_runtime.contracts import (
+    PendingApproval,
+    RuntimeConfig,
+    TaskEngine,
+    TaskRequest,
+    TaskState,
+)
 
 ROOT = Path(__file__).resolve().parents[2]
 CONFIG = Path(__file__).resolve().parent / "config"
@@ -29,6 +37,7 @@ CONFIG = Path(__file__).resolve().parent / "config"
 class Env:
     def __init__(self, tmp: Path, url: str, sleep: float) -> None:
         self.counter = tmp / "counter.txt"
+        self.asks = tmp / "asks.txt"
         self.url = url
         self.vars = {
             **os.environ,
@@ -36,6 +45,7 @@ class Env:
             "DBOS_SYSTEM_DATABASE_URL": self.url,
             "COUNTER_FILE": str(self.counter),
             "COUNTER_SLEEP": str(sleep),
+            "ASK_LOG": str(self.asks),
         }
         self.procs: list[subprocess.Popen[str]] = []
 
@@ -59,6 +69,10 @@ class Env:
 
     def lines(self) -> list[str]:
         return self.counter.read_text().splitlines() if self.counter.exists() else []
+
+    def asked(self) -> list[str]:
+        """One line per call of the worker's approval handler."""
+        return self.asks.read_text().splitlines() if self.asks.exists() else []
 
 
 @pytest.fixture
@@ -155,3 +169,41 @@ def test_cancel_running_task(env: Env, client: tuple[RuntimeConfig, TaskEngine])
     assert eng.status(task.task_id).state is TaskState.cancelled
     assert len(env.lines()) == 1
     assert api.result(task.task_id, engine=eng).output is None
+
+
+@pytest.mark.parametrize("env", [0.0], indirect=True)
+def test_waiting_task_survives_restart(env: Env, client: tuple[RuntimeConfig, TaskEngine]) -> None:
+    """WP13: kill the worker while a task waits for an approval. The new worker keeps waiting
+    without asking again, and the approved tool runs once."""
+    cfg, eng = client
+    first = env.start_worker()
+    task = api.create(TaskRequest(agent="test.gated", input="go"), config=cfg, engine=eng)
+    pending = [PendingApproval(tool_call_id="count-1", tool_name="append_count", args={"n": 1})]
+
+    status = wait_for_state(eng, task.task_id, TaskState.waiting, 60)
+    assert status.pending_approvals == pending
+    assert env.lines() == []  # the tool has not run
+    assert env.asked() == ["['count-1']"]
+    first.kill()
+    first.wait()
+    assert eng.status(task.task_id).state is TaskState.waiting  # the request is recorded
+
+    env.start_worker()
+    # The recovered task replays its recorded steps and waits again; give it time to get there.
+    time.sleep(3)
+    status = eng.status(task.task_id)
+    assert status.state is TaskState.waiting
+    assert status.pending_approvals == pending
+    assert env.lines() == []
+    assert env.asked() == ["['count-1']"]  # not asked twice
+
+    api.approve(task.task_id, approve=["count-1"], engine=eng)
+    wait_for_state(eng, task.task_id, TaskState.completed, 60)
+    assert api.result(task.task_id, engine=eng).output == "tool said: recorded 1"
+    assert [line.split()[0] for line in env.lines()] == ["1"]  # ran once, after approval
+    assert env.asked() == ["['count-1']"]
+
+
+def wait_for_state(eng: TaskEngine, task_id: str, state: TaskState, timeout: float):
+    wait_until(lambda: eng.status(task_id).state is state, timeout, f"state {state}")
+    return eng.status(task_id)

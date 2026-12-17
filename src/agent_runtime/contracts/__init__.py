@@ -1,6 +1,6 @@
 """Pydantic models and protocols shared by every module. Imports nothing internal."""
 
-from .engine import TaskEngine
+from .engine import ApprovalError, TaskEngine
 from .pattern import AgentFactory, Pattern
 from .registry import (
     AgentDef,
@@ -12,15 +12,17 @@ from .registry import (
     RuntimeConfig,
     ToolEntry,
 )
-from .task import TaskRequest, TaskResult, TaskState, TaskStatus
+from .task import PendingApproval, TaskRequest, TaskResult, TaskState, TaskStatus
 
 __all__ = [
     "AgentDef",
     "AgentFactory",
+    "ApprovalError",
     "ConfigError",
     "ModeDef",
     "ModelEntry",
     "Pattern",
+    "PendingApproval",
     "ProviderProfile",
     "ResolvedRun",
     "RuntimeConfig",

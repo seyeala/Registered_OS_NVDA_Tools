@@ -1,7 +1,8 @@
-"""WP11: mode selection and override resolution."""
+"""WP11: mode selection and override resolution. WP13: budgets and max_minutes."""
 
 from __future__ import annotations
 
+from decimal import Decimal
 from typing import Any
 
 import pytest
@@ -150,3 +151,47 @@ def test_budget_override(sample_config: RuntimeConfig) -> None:
 def test_unknown_agent(sample_config: RuntimeConfig) -> None:
     with pytest.raises(ConfigError, match="unknown agent 'ghost'"):
         modes.resolve(TaskRequest(agent="ghost", input="x"), sample_config)
+
+
+def test_budget_override_must_be_a_valid_budget(sample_config: RuntimeConfig) -> None:
+    """WP13: an overridden budget is checked like a loaded one."""
+    limit = "budgets.request_limit"
+    mode = ModeDef(id="m", pattern="single", budgets={"request_limit": 5}, overridable=[limit])
+    cfg = with_mode(sample_config, mode)
+    with pytest.raises(ConfigError, match=r"invalid budgets for mode 'm@1': .*must be a whole"):
+        resolve(cfg, mode="m", **{limit: 2.5})
+    with pytest.raises(ConfigError, match=r"budgets\.request_limit: must be a number >= 0"):
+        resolve(cfg, mode="m", **{limit: -1})
+
+
+def test_usage_limits(sample_config: RuntimeConfig) -> None:
+    """WP13: budgets become the task's UsageLimits; no budgets means no limits object."""
+    mode = ModeDef(
+        id="m", pattern="single", budgets={"request_limit": 3, "cost_limit": 0.1}
+    )
+    limits = modes.usage_limits(resolve(with_mode(sample_config, mode), mode="m"))
+    assert limits is not None
+    assert limits.request_limit == 3
+    assert isinstance(limits.request_limit, int)
+    assert limits.cost_limit == Decimal("0.1")
+    assert limits.tool_calls_limit is None  # left out: UsageLimits' default
+
+    bare = with_mode(sample_config, ModeDef(id="bare", pattern="single"))
+    assert modes.usage_limits(resolve(bare, mode="bare")) is None
+
+    standard = modes.usage_limits(resolve(sample_config, mode="standard"))
+    assert standard is not None
+    assert standard.request_limit == sample_config.mode("standard").budgets["request_limit"]
+
+
+def test_max_minutes_is_copied(sample_config: RuntimeConfig) -> None:
+    request = TaskRequest(agent="demo.assistant", input="x", max_minutes=5)
+    assert modes.resolve(request, sample_config).max_minutes == 5
+    assert resolve(sample_config, mode="standard").max_minutes is None
+
+
+@pytest.mark.parametrize("value", [0, -3])
+def test_max_minutes_must_be_positive(sample_config: RuntimeConfig, value: int) -> None:
+    request = TaskRequest(agent="demo.assistant", input="x", max_minutes=value)
+    with pytest.raises(ConfigError, match=r"max_minutes must be a whole number >= 1"):
+        modes.resolve(request, sample_config)

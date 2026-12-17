@@ -1,10 +1,11 @@
-"""WP7: the four CLI commands against an in-process worker."""
+"""WP7: the four CLI commands against an in-process worker. WP13: the approve command."""
 
 from __future__ import annotations
 
 import json
 import time
 from collections.abc import Iterator
+from pathlib import Path
 
 import pytest
 from typer.testing import CliRunner
@@ -12,6 +13,7 @@ from typer.testing import CliRunner
 from agent_runtime import engine
 from agent_runtime.cli import app
 from agent_runtime.contracts import RuntimeConfig
+from agent_runtime.demo.tools import NOTES_ENV
 from agent_runtime.engine.dbos_engine import DBOSEngine
 from tests.conftest import SAMPLE_CONFIG
 
@@ -71,3 +73,45 @@ def test_unknown_agent_is_a_json_error(worker: DBOSEngine) -> None:
     out = runner.invoke(app, ["create", "--agent", "ghost", "--input", "x"])
     assert out.exit_code == 1
     assert "unknown agent 'ghost'" in json.loads(out.stdout)["error"]
+
+
+def test_approve_a_waiting_task(
+    worker: DBOSEngine, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """WP13: demo.scribe's save_note needs approval; approve it from the CLI."""
+    notes = tmp_path / "notes.txt"
+    monkeypatch.setenv(NOTES_ENV, str(notes))
+    task_id = cli("create", "--agent", "demo.scribe", "--input", "note something")["task_id"]
+
+    status = wait_for(task_id, "waiting")
+    [pending] = status["pending_approvals"]
+    assert pending["tool_name"] == "save_note"
+    assert not notes.exists()  # nothing written before the approval
+    call_id = pending["tool_call_id"]
+
+    for args, error in [
+        (["ghost", "--approve", call_id], "no task with id 'ghost"),
+        ([task_id, "--approve", "nope"], "has no pending tool call 'nope'"),
+        ([task_id], "undecided: ["),
+        ([task_id, "--approve", call_id, "--deny", call_id], "both approved and denied"),
+    ]:
+        out = runner.invoke(app, ["approve", *args])
+        assert out.exit_code == 1, out.output
+        assert error in json.loads(out.stdout)["error"]
+
+    approved = cli("approve", task_id, "--approve", call_id)
+    assert approved["task_id"] == task_id
+    wait_for(task_id, "completed")
+    assert len(notes.read_text().splitlines()) == 1
+
+    out = runner.invoke(app, ["approve", task_id, "--approve", call_id])
+    assert out.exit_code == 1
+    assert "is not waiting for an approval (state: completed)" in json.loads(out.stdout)["error"]
+
+
+def wait_for(task_id: str, state: str) -> dict:
+    deadline = time.monotonic() + 60
+    while (status := cli("status", task_id))["state"] != state:
+        assert time.monotonic() < deadline, f"task did not reach {state}: {status}"
+        time.sleep(0.2)
+    return status

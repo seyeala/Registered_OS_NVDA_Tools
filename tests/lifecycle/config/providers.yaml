@@ -6,6 +6,13 @@ providers:
       - id: counting
         capabilities: [chat]
 
+  - id: gated
+    adapter: gated
+    access_class: local
+    models:
+      - id: gated
+        capabilities: [chat]
+
   # Scripted planner and reviewer for the pro-mode test (tests/scripted_models.py).
   - id: scripted
     adapter: scripted
