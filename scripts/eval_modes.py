@@ -1,0 +1,651 @@
+"""Mode evaluation (WP12): quality, cost, time and failure rate of each mode on a task set.
+
+    uv run python scripts/eval_modes.py [--modes standard pro ...] [--config DIR]
+        [--tasks FILE] [--repeat N] [--timeout SECONDS] [--out FILE] [--records DIR]
+
+Every task goes through the real runtime path: an in-process worker of the configured engine
+(``$ENGINE``, default DBOS) on a temporary SQLite system database. Tasks are submitted with
+``api.create`` and read back with ``api.status`` and ``api.result``, one at a time, so their
+times do not overlap. ``--modes`` takes ``id`` (highest version) or ``id@version``; the
+default is every mode in the config.
+
+The task set (default ``scripts/eval_tasks.yaml``) is a Pydantic Evals dataset. Each case
+gives the ``agent`` and ``input`` of one task; its evaluators are deterministic checks on the
+output (``Matches`` below, or Pydantic Evals' built-in ``Contains``).
+
+The result, a Markdown document with one table row per mode, goes to stdout and to ``--out``.
+``--records DIR`` also writes one record per mode to ``DIR/<id>@<version>.md``. A mode may be
+set to ``status: enabled`` only with a record made on real models (ADR-0004, enforced by
+tests/unit/test_mode_records.py). The record says which models produced it.
+
+On the sample config every agent uses the offline test model: such a run proves the harness,
+not a mode's quality. With a config whose agents use real providers, the script calls those
+providers with the operator's keys (see .env.example), which may cost money. The automated
+tests never do. Set ``PYDANTIC_AI_NO_VERSION_CHECK=1`` to keep an offline run fully offline.
+"""
+
+from __future__ import annotations
+
+import argparse
+import re
+import statistics
+import sys
+import tempfile
+import time
+from collections.abc import Callable, Sequence
+from dataclasses import dataclass
+from datetime import UTC, datetime
+from pathlib import Path
+from typing import Any
+
+from pydantic import BaseModel
+from pydantic_evals import Dataset, increment_eval_metric, set_eval_attribute
+from pydantic_evals.evaluators import EvaluationReason, Evaluator, EvaluatorContext
+from pydantic_evals.reporting import EvaluationReport
+
+from agent_runtime import api, config, engine, models, modes
+from agent_runtime.contracts import (
+    ConfigError,
+    ModeDef,
+    RuntimeConfig,
+    TaskEngine,
+    TaskRequest,
+    TaskState,
+)
+
+DEFAULT_TASKS = Path(__file__).with_name("eval_tasks.yaml")
+DEFAULT_TIMEOUT = 600.0  # seconds one run may take before it is cancelled
+POLL_SECONDS = 0.05
+
+# ``Model.system`` of Pydantic AI's offline models, TestModel and FunctionModel.
+SIMULATED_SYSTEMS = frozenset({"test", "function"})
+
+_PENDING = frozenset({TaskState.queued, TaskState.running, TaskState.waiting})
+COMPLETED = TaskState.completed.value
+TIMED_OUT = TaskState.timed_out.value
+CANCELLED = TaskState.cancelled.value
+FAILED = TaskState.failed.value
+
+
+# -- task set ----------------------------------------------------------------------------
+
+
+class TaskInput(BaseModel):
+    """The inputs of one case: the agent that runs the task, and the task text."""
+
+    agent: str
+    input: str
+
+
+@dataclass
+class Matches(Evaluator):
+    """Pass when the regular expression ``pattern`` is found in the output, ignoring case."""
+
+    pattern: str
+
+    def get_default_evaluation_name(self) -> str:
+        return f"/{self.pattern}/"
+
+    def evaluate(self, ctx: EvaluatorContext) -> EvaluationReason:
+        found = re.search(self.pattern, str(ctx.output or ""), re.IGNORECASE) is not None
+        return EvaluationReason(value=found, reason=None if found else "no match")
+
+
+TaskSet = Dataset[TaskInput, str, Any]
+
+
+def load_tasks(path: Path) -> TaskSet:
+    """Load the task set; every case must have at least one check."""
+    tasks = TaskSet.from_file(path, custom_evaluator_types=[Matches])
+    unchecked = [case.name for case in tasks.cases if not case.evaluators]
+    if unchecked and not tasks.evaluators:
+        raise ConfigError(f"{path}: cases without any check: {unchecked}")
+    return tasks
+
+
+# -- models ------------------------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class ModelUse:
+    """The model one agent of a mode runs on."""
+
+    agent: str
+    model: str  # "system:model_name", as Pydantic AI reports it
+    provider: str
+    access: str
+    simulated: bool
+
+
+def mode_agents(mode: ModeDef, task_agents: Sequence[str]) -> list[str]:
+    """Agents a mode's runs may use: the tasks' own agents and every agent its roles name."""
+    roles = [spec.get("agent") for spec in mode.roles.values()]
+    return list(dict.fromkeys([*task_agents, *(a for a in roles if isinstance(a, str))]))
+
+
+def model_uses(mode: ModeDef, task_agents: Sequence[str], cfg: RuntimeConfig) -> list[ModelUse]:
+    """Build each agent's model (no network call) to report what will produce the results."""
+    uses: list[ModelUse] = []
+    for agent_id in mode_agents(mode, task_agents):
+        agent = cfg.agents.get(agent_id)
+        if agent is None:
+            continue  # its tasks fail, and the run says why
+        provider = cfg.providers[agent.model_profile.partition("/")[0]]
+        model = models.build(agent.model_profile, cfg)
+        uses.append(
+            ModelUse(
+                agent=agent_id,
+                model=model.model_id,
+                provider=provider.id,
+                access=provider.access_class,
+                simulated=model.system in SIMULATED_SYSTEMS,
+            )
+        )
+    return uses
+
+
+# -- running -----------------------------------------------------------------------------
+
+
+@dataclass
+class Run:
+    """One run of one task under one mode."""
+
+    task: str
+    name: str  # the task id, with "[i/n]" appended when --repeat is above 1
+    state: str  # a TaskState value; "timed_out" when the script cancelled it at --timeout
+    passed: bool  # completed, and every check of the task passed
+    failed_checks: list[str]
+    seconds: float | None
+    usage: dict[str, int]
+    error: str | None = None
+
+
+def make_task(
+    cfg: RuntimeConfig, eng: TaskEngine, mode_label: str, timeout: float
+) -> Callable[[TaskInput], str]:
+    """The function Pydantic Evals runs per case: submit one task and wait for its end.
+
+    Synchronous, because ``api`` is: Pydantic Evals runs it in a worker thread.
+    """
+    count = 0
+
+    def run_task(task: TaskInput) -> str:
+        nonlocal count
+        count += 1
+        started = time.monotonic()
+        state, error, output = _submit_and_wait(task, cfg, eng, mode_label, timeout)
+        detail = f": {error}" if error else ""
+        print(
+            f"{mode_label} run {count}: {state} in {time.monotonic() - started:.1f}s{detail}",
+            file=sys.stderr,
+        )
+        set_eval_attribute("state", state)
+        if error:
+            set_eval_attribute("error", error)
+        return output
+
+    return run_task
+
+
+def _submit_and_wait(
+    task: TaskInput, cfg: RuntimeConfig, eng: TaskEngine, mode_label: str, timeout: float
+) -> tuple[str, str | None, str]:
+    """Return the run's state, error and output; add its usage to the case's metrics."""
+    request = TaskRequest(agent=task.agent, input=task.input, mode=mode_label)
+    try:
+        task_id = api.create(request, config=cfg, engine=eng).task_id
+    except ConfigError as exc:
+        return FAILED, f"ConfigError: {exc}", ""
+    deadline = time.monotonic() + timeout
+    while (status := api.status(task_id, engine=eng)).state in _PENDING:
+        if time.monotonic() >= deadline:
+            api.cancel(task_id, engine=eng)
+            return TIMED_OUT, None, ""
+        time.sleep(POLL_SECONDS)
+    result = api.result(task_id, engine=eng)
+    for name, value in result.usage.items():
+        increment_eval_metric(name, value)
+    return result.state.value, status.error, result.output or ""
+
+
+def runs_from(report: EvaluationReport) -> list[Run]:
+    runs: list[Run] = []
+    for case in report.cases:
+        state = str(case.attributes.get("state", FAILED))
+        failed = [name for name, result in case.assertions.items() if result.value is not True]
+        failed += [failure.name for failure in case.evaluator_failures]
+        runs.append(
+            Run(
+                task=case.source_case_name or case.name,
+                name=case.name,
+                state=state,
+                passed=state == COMPLETED and bool(case.assertions) and not failed,
+                failed_checks=failed,
+                seconds=case.task_duration,
+                usage={name: int(value) for name, value in case.metrics.items()},
+                error=case.attributes.get("error"),
+            )
+        )
+    for failure in report.failures:  # the task function itself raised
+        runs.append(
+            Run(
+                task=failure.source_case_name or failure.name,
+                name=failure.name,
+                state=FAILED,
+                passed=False,
+                failed_checks=[],
+                seconds=None,
+                usage={},
+                error=failure.error_message,
+            )
+        )
+    return runs
+
+
+def evaluate_mode(
+    cfg: RuntimeConfig,
+    eng: TaskEngine,
+    mode: ModeDef,
+    tasks: TaskSet,
+    *,
+    repeat: int = 1,
+    timeout: float = DEFAULT_TIMEOUT,
+) -> list[Run]:
+    """Run every task of ``tasks`` ``repeat`` times under ``mode``, one run at a time."""
+    label = f"{mode.id}@{mode.version}"
+    report = tasks.evaluate_sync(
+        make_task(cfg, eng, label, timeout),
+        name=label,
+        max_concurrency=1,
+        progress=False,
+        repeat=repeat,
+    )
+    return runs_from(report)
+
+
+# -- summary -----------------------------------------------------------------------------
+
+
+@dataclass
+class ModeEval:
+    mode: ModeDef
+    models: list[ModelUse]
+    runs: list[Run]
+
+    @property
+    def label(self) -> str:
+        return f"{self.mode.id}@{self.mode.version}"
+
+    @property
+    def simulated(self) -> str:
+        """``all``, ``some`` or ``none``: how many of the mode's models are simulated."""
+        flags = [use.simulated for use in self.models]
+        if all(flags):
+            return "all"
+        return "some" if any(flags) else "none"
+
+
+@dataclass
+class Summary:
+    runs: int
+    passed: int
+    completed: int
+    timed_out: int
+    cancelled: int
+    requests: float | None
+    input_tokens: float | None
+    output_tokens: float | None
+    mean_seconds: float | None
+    max_seconds: float | None
+
+    @property
+    def failed(self) -> int:
+        return self.runs - self.completed - self.timed_out - self.cancelled
+
+    @property
+    def total_tokens(self) -> float | None:
+        if self.input_tokens is None or self.output_tokens is None:
+            return None
+        return self.input_tokens + self.output_tokens
+
+
+def summarize(runs: Sequence[Run]) -> Summary:
+    completed = [run for run in runs if run.state == COMPLETED]
+
+    def mean_usage(key: str) -> float | None:
+        values = [run.usage.get(key, 0) for run in completed]
+        return statistics.fmean(values) if values else None
+
+    seconds = [run.seconds for run in runs if run.seconds is not None]
+    return Summary(
+        runs=len(runs),
+        passed=sum(run.passed for run in runs),
+        completed=len(completed),
+        timed_out=sum(run.state == TIMED_OUT for run in runs),
+        cancelled=sum(run.state == CANCELLED for run in runs),
+        requests=mean_usage("requests"),
+        input_tokens=mean_usage("input_tokens"),
+        output_tokens=mean_usage("output_tokens"),
+        mean_seconds=statistics.fmean(seconds) if seconds else None,
+        max_seconds=max(seconds) if seconds else None,
+    )
+
+
+# -- Markdown ----------------------------------------------------------------------------
+
+SUMMARY_HEADER = (
+    "Mode",
+    "Status",
+    "Models",
+    "Runs",
+    "Quality",
+    "Failure rate",
+    "Failed",
+    "Timed out",
+    "Cancelled",
+    "Requests",
+    "Input tokens",
+    "Output tokens",
+    "Total tokens",
+    "Mean time (s)",
+    "Max time (s)",
+)
+RUNS_HEADER = (
+    "Task",
+    "Run",
+    "State",
+    "Passed",
+    "Failed checks",
+    "Time (s)",
+    "Requests",
+    "Input tokens",
+    "Output tokens",
+    "Error",
+)
+_MODELS_LABEL = {"all": "simulated", "some": "mixed", "none": "real"}
+
+COLUMNS = """\
+- **Runs**: tasks times `--repeat`, one at a time.
+- **Quality**: share of runs that completed and passed every check of their task.
+- **Failure rate**: share of runs that did not complete, split into Failed, Timed out and
+  Cancelled. A run still unfinished after `--timeout` is cancelled and counted as timed out.
+- **Requests**, **Input tokens**, **Output tokens**, **Total tokens**: mean per completed run,
+  from `TaskResult.usage`, across every agent of the task. Unfinished runs report no usage.
+- **Mean time**, **Max time**: wall-clock seconds per run, from submission until the client
+  sees the final state, including the wait for a worker to pick the task up."""
+
+SIMULATED_NOTE = """\
+> This run used simulated models (Pydantic AI's TestModel or FunctionModel). It proves the
+> harness, not a mode's quality: such a model does not try to answer, so its quality figure
+> means nothing. Enabling a mode needs a run on a real provider (ADR-0004)."""
+
+
+def _pct(part: int, whole: int) -> str:
+    return f"{round(100 * part / whole)}% ({part}/{whole})" if whole else "n/a"
+
+
+def _num(value: float | None, digits: int = 1) -> str:
+    return "n/a" if value is None else f"{value:.{digits}f}"
+
+
+def _cell(text: str) -> str:
+    return text.replace("|", "\\|").replace("\n", " ")
+
+
+def _table(header: Sequence[str], rows: Sequence[Sequence[str]]) -> list[str]:
+    lines = ["| " + " | ".join(header) + " |", "|" + "---|" * len(header)]
+    lines += ["| " + " | ".join(_cell(c) for c in row) + " |" for row in rows]
+    return lines
+
+
+def summary_row(ev: ModeEval) -> list[str]:
+    s = summarize(ev.runs)
+    return [
+        ev.label,
+        ev.mode.status,
+        _MODELS_LABEL[ev.simulated],
+        str(s.runs),
+        _pct(s.passed, s.runs),
+        _pct(s.runs - s.completed, s.runs),
+        str(s.failed),
+        str(s.timed_out),
+        str(s.cancelled),
+        _num(s.requests),
+        _num(s.input_tokens),
+        _num(s.output_tokens),
+        _num(s.total_tokens),
+        _num(s.mean_seconds, 2),
+        _num(s.max_seconds, 2),
+    ]
+
+
+def _error_kind(error: str | None) -> str:
+    """Only the error's type goes into a record: messages may carry endpoints or bodies."""
+    if not error:
+        return ""
+    head = error.split(":", 1)[0].strip()
+    return head if head.isidentifier() else "error"
+
+
+def run_row(run: Run) -> list[str]:
+    checks = ", ".join(f"`{name}`" for name in run.failed_checks)
+    return [
+        run.task,
+        run.name,
+        run.state,
+        "yes" if run.passed else "no",
+        checks,
+        _num(run.seconds, 2),
+        str(run.usage.get("requests", "")),
+        str(run.usage.get("input_tokens", "")),
+        str(run.usage.get("output_tokens", "")),
+        _error_kind(run.error),
+    ]
+
+
+@dataclass
+class Meta:
+    date: str
+    config: str
+    tasks: str
+    task_set: str
+    cases: int
+    repeat: int
+    engine: str
+
+
+def _shown(path: Path) -> str:
+    """``path`` relative to the working directory; never an absolute local path."""
+    try:
+        return path.resolve().relative_to(Path.cwd()).as_posix()
+    except ValueError:
+        return path.name
+
+
+def _meta_lines(meta: Meta) -> list[str]:
+    return [
+        f"- Date: {meta.date}",
+        f"- Config: {meta.config}",
+        f"- Task set: {meta.task_set} ({meta.tasks}), {meta.cases} tasks, repeat {meta.repeat}",
+        f"- Engine: {meta.engine}, in-process worker on a temporary SQLite system database",
+    ]
+
+
+def _models_line(uses: Sequence[ModelUse]) -> str:
+    parts = [
+        f"{u.agent}: {u.model} (provider {u.provider}, {u.access}"
+        + (", simulated)" if u.simulated else ")")
+        for u in uses
+    ]
+    return "- Models: " + ("; ".join(parts) or "none")
+
+
+def render_results(meta: Meta, evals: Sequence[ModeEval]) -> str:
+    lines = [
+        "# Mode evaluation",
+        "",
+        "Produced by `scripts/eval_modes.py`.",
+        "",
+        *_meta_lines(meta),
+        "",
+        *_table(SUMMARY_HEADER, [summary_row(ev) for ev in evals]),
+        "",
+        "## Models",
+        "",
+        *_table(
+            ("Mode", "Agent", "Model", "Provider", "Access", "Simulated"),
+            [
+                [ev.label, u.agent, u.model, u.provider, u.access, "yes" if u.simulated else "no"]
+                for ev in evals
+                for u in ev.models
+            ],
+        ),
+        "",
+        "## Columns",
+        "",
+        COLUMNS,
+    ]
+    if any(ev.simulated != "none" for ev in evals):
+        lines += ["", SIMULATED_NOTE]
+    return "\n".join(lines) + "\n"
+
+
+def render_record(meta: Meta, ev: ModeEval) -> str:
+    """One mode's record. tests/unit/test_mode_records.py reads its ``- Mode:`` and
+    ``- Simulated models:`` lines; keep them as they are."""
+    lines = [
+        f"# Evaluation record: {ev.label}",
+        "",
+        "Produced by `scripts/eval_modes.py --records`; re-run the script to replace it.",
+        "",
+        f"- Mode: {ev.label}",
+        f"- Pattern: {ev.mode.pattern}",
+        f"- Status when run: {ev.mode.status}",
+        *_meta_lines(meta),
+        _models_line(ev.models),
+        f"- Simulated models: {ev.simulated}",
+        "",
+    ]
+    if ev.simulated != "none":
+        lines += [SIMULATED_NOTE, ""]
+    lines += [
+        "## Summary",
+        "",
+        *_table(SUMMARY_HEADER, [summary_row(ev)]),
+        "",
+        "## Runs",
+        "",
+        *_table(RUNS_HEADER, [run_row(run) for run in ev.runs]),
+        "",
+        "## Columns",
+        "",
+        COLUMNS,
+    ]
+    return "\n".join(lines) + "\n"
+
+
+# -- command line ------------------------------------------------------------------------
+
+
+def select_modes(cfg: RuntimeConfig, refs: Sequence[str] | None) -> list[ModeDef]:
+    """The modes ``refs`` name (``id`` or ``id@version``), else every mode, without repeats."""
+    if not refs:
+        return [cfg.modes[key] for key in sorted(cfg.modes)]
+    chosen = [cfg.mode(*modes.parse_mode(ref)) for ref in refs]
+    return list({f"{m.id}@{m.version}": m for m in chosen}.values())
+
+
+def evaluate(
+    cfg: RuntimeConfig,
+    tasks: TaskSet,
+    mode_defs: Sequence[ModeDef],
+    *,
+    repeat: int = 1,
+    timeout: float = DEFAULT_TIMEOUT,
+) -> tuple[list[ModeEval], str]:
+    """Evaluate each mode on a fresh in-process worker; return the results and engine name."""
+    task_agents = [case.inputs.agent for case in tasks.cases]
+    # Before the worker starts, so a missing key or model id fails fast.
+    uses = [model_uses(mode, task_agents, cfg) for mode in mode_defs]
+    with tempfile.TemporaryDirectory(prefix="agent-rt-eval-") as tmp:
+        eng = engine.create(cfg, f"sqlite:///{Path(tmp) / 'eval.sqlite'}")
+        eng.start()
+        try:
+            evals = [
+                ModeEval(
+                    mode,
+                    mode_uses,
+                    evaluate_mode(cfg, eng, mode, tasks, repeat=repeat, timeout=timeout),
+                )
+                for mode, mode_uses in zip(mode_defs, uses, strict=True)
+            ]
+        finally:
+            shutdown = getattr(eng, "shutdown", None)
+            if shutdown is not None:
+                shutdown()
+    return evals, type(eng).__name__
+
+
+def parse_args(argv: Sequence[str] | None) -> argparse.Namespace:
+    parser = argparse.ArgumentParser(description=(__doc__ or "").splitlines()[0])
+    parser.add_argument(
+        "--config", type=Path, help="config directory (default: $AGENT_RT_CONFIG, else ./config)"
+    )
+    parser.add_argument("--modes", nargs="+", help="modes, as id or id@version (default: all)")
+    parser.add_argument(
+        "--tasks", type=Path, default=DEFAULT_TASKS, help="task set (default: %(default)s)"
+    )
+    parser.add_argument("--repeat", type=int, default=1, help="runs per task and mode (default: 1)")
+    parser.add_argument(
+        "--timeout",
+        type=float,
+        default=DEFAULT_TIMEOUT,
+        help="seconds a run may take before it is cancelled (default: %(default)g)",
+    )
+    parser.add_argument("--out", type=Path, help="also write the result to this file")
+    parser.add_argument("--records", type=Path, help="write DIR/<id>@<version>.md per mode")
+    args = parser.parse_args(argv)
+    if args.repeat < 1:
+        parser.error("--repeat must be at least 1")
+    if args.timeout < 0:
+        parser.error("--timeout must not be negative")
+    return args
+
+
+def main(argv: Sequence[str] | None = None) -> int:
+    args = parse_args(argv)
+    config_dir = args.config or config.config_dir()
+    try:
+        cfg = config.load(config_dir)
+        tasks = load_tasks(args.tasks)
+        mode_defs = select_modes(cfg, args.modes)
+        evals, engine_name = evaluate(
+            cfg, tasks, mode_defs, repeat=args.repeat, timeout=args.timeout
+        )
+    except ConfigError as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 2
+    meta = Meta(
+        date=datetime.now(UTC).date().isoformat(),
+        config=_shown(config_dir),
+        tasks=_shown(args.tasks),
+        task_set=tasks.name or args.tasks.stem,
+        cases=len(tasks.cases),
+        repeat=args.repeat,
+        engine=engine_name,
+    )
+    text = render_results(meta, evals)
+    sys.stdout.write(text)
+    if args.out:
+        args.out.parent.mkdir(parents=True, exist_ok=True)
+        args.out.write_text(text)
+    if args.records:
+        args.records.mkdir(parents=True, exist_ok=True)
+        for ev in evals:
+            (args.records / f"{ev.label}.md").write_text(render_record(meta, ev))
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
