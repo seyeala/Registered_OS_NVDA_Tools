@@ -89,25 +89,38 @@ def _secret(provider: ProviderProfile) -> str | None:
 # needs one; given none, it would read $OPENAI_API_KEY and send that key to the profile's URL.
 NO_API_KEY = "api-key-not-set"
 
+# Values the OpenAI client reads from $OPENAI_ORG_ID, $OPENAI_PROJECT_ID, $OPENAI_ADMIN_KEY and
+# $OPENAI_WEBHOOK_SECRET when it is not given them. The first two go out as headers on every
+# request, so a profile would send the operator's OpenAI account ids to its own host.
+_AMBIENT_OPENAI_SETTINGS = ("organization", "project", "admin_api_key", "webhook_secret")
+
+
+def _own_settings_only(provider: OpenAIProvider | DeepSeekProvider) -> None:
+    """Drop what the provider's OpenAI client took from the environment beyond its profile."""
+    for name in _AMBIENT_OPENAI_SETTINGS:
+        setattr(provider.client, name, None)
+
 
 @register("openai-compatible")
 def _openai_compatible(provider: ProviderProfile, entry: ModelEntry) -> Model:
     """The base URL comes only from ``base_url_env`` and the key only from ``credential_ref``:
-    never from $OPENAI_BASE_URL or $OPENAI_API_KEY, which the OpenAI client reads otherwise."""
+    never from $OPENAI_BASE_URL or $OPENAI_API_KEY, which the OpenAI client reads otherwise,
+    and no other $OPENAI_* setting reaches the profile's host."""
     if provider.base_url_env is None:
         raise ConfigError(f"openai-compatible provider {provider.id!r} needs base_url_env")
-    return OpenAIChatModel(
-        model_name(entry),
-        provider=OpenAIProvider(
-            base_url=_env(provider.base_url_env, "base URL"),
-            api_key=_secret(provider) or NO_API_KEY,
-        ),
+    openai_provider = OpenAIProvider(
+        base_url=_env(provider.base_url_env, "base URL"),
+        api_key=_secret(provider) or NO_API_KEY,
     )
+    _own_settings_only(openai_provider)
+    return OpenAIChatModel(model_name(entry), provider=openai_provider)
 
 
 @register("deepseek")
 def _deepseek(provider: ProviderProfile, entry: ModelEntry) -> Model:
-    return OpenAIChatModel(model_name(entry), provider=DeepSeekProvider(api_key=_secret(provider)))
+    deepseek_provider = DeepSeekProvider(api_key=_secret(provider))
+    _own_settings_only(deepseek_provider)
+    return OpenAIChatModel(model_name(entry), provider=deepseek_provider)
 
 
 @register("test")

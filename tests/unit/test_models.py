@@ -77,3 +77,24 @@ def test_openai_compatible_sends_only_its_own_key_to_its_own_url(
     cfg.providers["local"] = ProviderProfile.model_validate(local)
     with pytest.raises(ConfigError, match="provider 'local' needs base_url_env"):
         models.build("local/chat", cfg)
+
+
+@pytest.mark.parametrize("profile_ref", ["nvidia-catalog/chat", "deepseek/chat"])
+def test_no_other_openai_setting_reaches_the_profile_host(
+    sample_config: RuntimeConfig, fake_env: None, monkeypatch: pytest.MonkeyPatch, profile_ref: str
+) -> None:
+    """The OpenAI client would read these from the environment and send the account and
+    project ids as headers on every request to the profile's (non-OpenAI) host."""
+    monkeypatch.setenv("OPENAI_ORG_ID", "org-fake-ambient")
+    monkeypatch.setenv("OPENAI_PROJECT_ID", "proj_fake_ambient")
+    monkeypatch.setenv("OPENAI_ADMIN_KEY", "fake-ambient-admin-key")
+    monkeypatch.setenv("OPENAI_WEBHOOK_SECRET", "fake-ambient-webhook-secret")
+    model = models.build(profile_ref, sample_config)
+    assert isinstance(model, OpenAIChatModel)
+    client = model.client
+    assert (client.organization, client.project) == (None, None)
+    assert (client.admin_api_key, client.webhook_secret) == (None, None)
+    sent = {k: v for k, v in client.default_headers.items() if isinstance(v, str)}
+    assert "OpenAI-Organization" not in sent
+    assert "OpenAI-Project" not in sent
+    assert "fake-ambient" not in repr(sent)
