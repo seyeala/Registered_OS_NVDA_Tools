@@ -1,0 +1,59 @@
+# Registered tools. Only entries with status: enabled are given to agents.
+tools:
+  - id: demo.word_count
+    kind: python
+    target: agent_runtime.demo.tools:word_count
+    effects: read
+    approval: never
+    status: enabled
+
+  - id: demo.add
+    kind: mcp
+    transport: stdio
+    target: python -m agent_runtime.demo.mcp_add
+    effects: read
+    approval: never
+    status: enabled
+
+  - id: demo.shout
+    kind: python
+    target: agent_runtime.demo.tools:shout
+    effects: read
+    approval: never
+    status: proposed
+
+  # Writes a line to $AGENT_RT_DEMO_NOTES. Every call waits for agent_task.approve
+  # (or `agent-rt approve`) before it runs.
+  - id: demo.save_note
+    kind: python
+    target: agent_runtime.demo.tools:save_note
+    effects: write
+    idempotency: keyed
+    approval: always
+    status: enabled
+
+  # NVIDIA retrieval endpoints as tools (ADR-0009). The endpoint URL, model id and key come
+  # from the env vars named here; .env.example lists them. They are read when the tool is
+  # called, so an enabled entry does not stop a worker without them from starting: only its
+  # calls fail, naming the unset variable. Status "tested": the offline contract tests pass
+  # (tests/unit/test_nvidia_retrieval.py). Each becomes "enabled" only after the owner runs
+  # scripts/smoke_nvidia_retrieval.py and records the result in docs/SMOKE_TEST.md.
+  - id: nvidia.semantic_search
+    kind: nvidia-embedding
+    endpoint_env: NVIDIA_EMBED_URL
+    model_env: NVIDIA_EMBED_MODEL
+    credential_ref: env://NVIDIA_API_KEY
+    effects: read
+    idempotency: natural
+    approval: never
+    status: tested
+
+  - id: nvidia.rerank
+    kind: nvidia-rerank
+    endpoint_env: NVIDIA_RERANK_URL
+    model_env: NVIDIA_RERANK_MODEL
+    credential_ref: env://NVIDIA_API_KEY
+    effects: read
+    idempotency: natural
+    approval: never
+    status: tested

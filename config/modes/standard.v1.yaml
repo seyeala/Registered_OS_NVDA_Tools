@@ -1,0 +1,9 @@
+id: standard
+version: 1
+pattern: single
+# Usage limits for the whole task (keys are pydantic_ai UsageLimits fields).
+budgets:
+  request_limit: 20
+  tool_calls_limit: 40
+  total_tokens_limit: 200000
+status: enabled

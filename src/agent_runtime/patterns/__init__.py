@@ -1,0 +1,189 @@
+"""Orchestration patterns, registered by name. A mode's ``pattern`` selects one.
+
+Every agent run inside a pattern goes through ``run_agent``, so all the agents of one task
+(planner, executor, reviewer, ...) count against one shared usage total and one set of usage
+limits. ``execute`` sets that up around a pattern and returns the task's usage totals.
+
+The limits cap the whole task, not each agent run. With no limits given, a task may make at
+most ``DEFAULT_REQUEST_LIMIT`` model requests across all its agents. The engine passes the limits
+built from the mode's ``budgets`` (``modes.usage_limits``).
+
+A pattern may register a ``check`` that rejects a run it cannot execute (a missing role, a
+parameter out of range). Engines call ``check`` before they accept a task, so such a task is
+refused at submission instead of failing on the worker.
+"""
+
+from __future__ import annotations
+
+import dataclasses
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
+from contextvars import ContextVar
+from typing import Any
+
+from pydantic_ai import RunUsage, UsageLimits
+
+from agent_runtime import agents
+from agent_runtime.contracts import (
+    AgentFactory,
+    ConfigError,
+    Pattern,
+    ResolvedRun,
+    RuntimeConfig,
+    TaskEngine,
+)
+
+__all__ = [
+    "DEFAULT_REQUEST_LIMIT",
+    "Check",
+    "agent_factory",
+    "check",
+    "execute",
+    "get",
+    "names",
+    "register",
+    "run_agent",
+    "task_usage",
+    "usage_totals",
+]
+
+_PATTERNS: dict[str, Pattern] = {}
+# Raises ConfigError for a run the pattern cannot execute; see check().
+Check = Callable[[ResolvedRun], None]
+_CHECKS: dict[str, Check] = {}
+
+# The usage and limits shared by every agent run of the task in progress (see task_usage).
+_usage: ContextVar[RunUsage | None] = ContextVar("agent_runtime_task_usage", default=None)
+_limits: ContextVar[UsageLimits | None] = ContextVar("agent_runtime_task_limits", default=None)
+
+# Always reported, so a TaskResult has the same keys whatever the provider returns.
+_CORE_USAGE = ("requests", "tool_calls", "input_tokens", "output_tokens")
+
+# Model requests one task may make, across every agent it runs, when no limits are given.
+# pydantic_ai's own default (``UsageLimits().request_limit``), stated here because the usage is
+# shared: it caps the task as a whole, not each agent run.
+DEFAULT_REQUEST_LIMIT = 50
+
+
+def register(name: str, check: Check | None = None) -> Callable[[Pattern], Pattern]:
+    """Register a pattern under ``name``, with an optional ``check`` of the runs it is given."""
+
+    def deco(fn: Pattern) -> Pattern:
+        _PATTERNS[name] = fn
+        if check is not None:
+            _CHECKS[name] = check
+        return fn
+
+    return deco
+
+
+def names() -> list[str]:
+    return sorted(_PATTERNS)
+
+
+def get(name: str) -> Pattern:
+    try:
+        return _PATTERNS[name]
+    except KeyError:
+        raise ConfigError(f"unknown pattern {name!r}; valid patterns: {names()}") from None
+
+
+def check(run: ResolvedRun) -> None:
+    """Raise ConfigError if ``run`` cannot run: its mode names an unknown pattern, or the
+    pattern's check rejects it (for example a parameter out of range)."""
+    get(run.mode.pattern)
+    pattern_check = _CHECKS.get(run.mode.pattern)
+    if pattern_check is not None:
+        pattern_check(run)
+
+
+def agent_factory(config: RuntimeConfig, engine: TaskEngine) -> AgentFactory:
+    """Build every agent now and return a lookup by agent id.
+
+    Call this before the engine launches: durable engines register agents at construction.
+    """
+    built = agents.build_all(config, engine)
+
+    def factory(agent_id: str):
+        try:
+            return built[agent_id]
+        except KeyError:
+            raise ConfigError(f"unknown agent {agent_id!r}; known: {sorted(built)}") from None
+
+    return factory
+
+
+@contextmanager
+def task_usage(
+    usage_limits: UsageLimits | None = None, usage: RunUsage | None = None
+) -> Iterator[RunUsage]:
+    """Share one ``RunUsage`` and one ``UsageLimits`` across every ``run_agent`` call made
+    inside the block, so child agents count against one task total and one task limit.
+
+    Without ``usage_limits`` the task may make ``DEFAULT_REQUEST_LIMIT`` requests in all.
+    ``usage`` is the total to count into (a new one if not given); the caller can read it after
+    the block, even when an agent run failed.
+    """
+    if usage_limits is None:
+        usage_limits = UsageLimits(request_limit=DEFAULT_REQUEST_LIMIT)
+    if usage is None:
+        usage = RunUsage()
+    usage_token = _usage.set(usage)
+    limits_token = _limits.set(usage_limits)
+    try:
+        yield usage
+    finally:
+        _limits.reset(limits_token)
+        _usage.reset(usage_token)
+
+
+async def run_agent(
+    agent: Any, prompt: str, *, usage_limits: UsageLimits | None = None
+) -> str:
+    """Run ``agent`` once on ``prompt`` and return its text output.
+
+    Inside ``task_usage`` the run adds to the task's shared usage and is held to the task's
+    limits (``usage_limits`` replaces them for this run). Outside it, the run has its own usage
+    and pydantic_ai's default limits.
+    Patterns must run agents one after another, never concurrently: durable engines replay a
+    workflow's steps in the order they started.
+    """
+    result = await agent.run(
+        prompt,
+        usage=_usage.get(),
+        usage_limits=usage_limits if usage_limits is not None else _limits.get(),
+    )
+    return result.output
+
+
+def usage_totals(usage: RunUsage) -> dict[str, int]:
+    """``RunUsage`` as ``TaskResult.usage``: the core counters, plus any other non-zero count."""
+    out = {name: getattr(usage, name) for name in _CORE_USAGE}
+    for field in dataclasses.fields(usage):
+        value = getattr(usage, field.name)
+        if field.name not in out and type(value) is int and value:
+            out[field.name] = value
+    return out
+
+
+async def execute(
+    run: ResolvedRun,
+    agent_for: AgentFactory,
+    *,
+    usage_limits: UsageLimits | None = None,
+    usage: RunUsage | None = None,
+) -> tuple[str, dict[str, int]]:
+    """Run the mode's pattern with one shared usage; return its output and usage totals.
+
+    ``usage_limits`` applies to the whole task, across every child agent; without it, the
+    task may make ``DEFAULT_REQUEST_LIMIT`` requests in all. Pass ``usage`` to read what the
+    task spent when the pattern raises, for example on hitting a limit.
+    """
+    pattern = get(run.mode.pattern)
+    with task_usage(usage_limits, usage) as usage:
+        output = await pattern(run, agent_for)
+    return output, usage_totals(usage)
+
+
+# Register the built-in patterns.
+from agent_runtime.patterns import plan_execute_review, single  # noqa: E402,F401

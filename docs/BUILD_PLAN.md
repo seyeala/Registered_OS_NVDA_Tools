@@ -13,7 +13,7 @@ A small Python package, `agent_runtime`, that runs an agent task durably:
 3. If the worker is killed, restarting it resumes the task from the last completed step.
 4. The client can ask for status, cancel, and read the result.
 
-Models, tools, agents, orchestration patterns and modes are all loaded from configuration files. Adding one means adding a config entry (and, for a new *kind*, one adapter file), never editing core code.
+Models, tools, agents, orchestration patterns and modes are all loaded from configuration files. Adding one means adding a config entry; a new *kind* (provider type, tool kind, pattern, engine) is one module plus the line that registers it, as section 7 lists (ADR-0010).
 
 **Day-one target:** WP0–WP9. Everything after that is an extension that plugs into the same seams.
 
@@ -264,17 +264,19 @@ WP3 and WP4 can be given to two agents at once. WP6 is the hardest package; give
 
 ## 7. How to extend without touching core
 
+Registration is explicit: a module in `patterns/`, `engine/` or `tools/` takes part only once its package's `__init__.py` imports or lists it (ADR-0010).
+
 | To add | Do this | Files touched |
 |---|---|---|
 | A model or endpoint | Add a profile to `providers.yaml` | config only |
-| A new provider type | Add one adapter function in `models/` | 1 file + test |
+| A new provider type | Add one adapter function to `models/__init__.py` | 1 file + test |
 | A Python or MCP tool | Add an entry to `tools.yaml`, set `status: enabled` after testing | config only |
-| A new tool kind (REST, CLI) | Add one loader in `tools/` | 1 file + test |
+| A new tool kind (REST, CLI) | Add a loader to `tools/` (in its own module, imported from `tools/__init__.py`), and the kind to `ToolEntry.kind` in `contracts/registry.py` with an ADR | 1–2 files + contract line + ADR + test |
 | An agent | Add an entry to `agents.yaml` | config only |
 | A mode | Add `config/modes/<id>.v<N>.yaml` | config only |
-| An orchestration pattern | Add one file in `patterns/` | 1 file + test |
-| A durable engine | Add one file in `engine/` implementing `TaskEngine` | 1 file + test |
-| A front end | Call `api/` from a new entry point | 1 file |
+| An orchestration pattern | Add one file in `patterns/` and import it at the end of `patterns/__init__.py` | 1 file + 1 import line + test |
+| A durable engine | Add `engine/<name>_engine.py` implementing `TaskEngine`, and its factory to `_ENGINES` in `engine/__init__.py` | 1 file + 1 registry line + test |
+| A front end | Call `api/` from a new entry point; add the module to the import table (section 4 and `tests/unit/test_import_rules.py`) | 1 file + import-table entry |
 
 ## 8. Known risks
 

@@ -1,0 +1,225 @@
+"""Load and validate the YAML configuration directory; resolve secret references."""
+
+from __future__ import annotations
+
+import dataclasses
+import math
+import os
+from collections.abc import Callable, Mapping
+from pathlib import Path
+from typing import Any
+
+import yaml
+from pydantic import BaseModel, ValidationError
+from pydantic_ai import UsageLimits
+
+from agent_runtime.contracts import (
+    AgentDef,
+    ConfigError,
+    ModeDef,
+    ProviderProfile,
+    RuntimeConfig,
+    ToolEntry,
+)
+
+__all__ = [
+    "BUDGET_KEYS",
+    "ConfigError",
+    "RuntimeConfig",
+    "budget_errors",
+    "config_dir",
+    "database_url",
+    "load",
+    "mode_role_errors",
+    "resolve_secret",
+    "secret_name",
+]
+
+# A mode's ``budgets`` keys: the limit fields of pydantic_ai's ``UsageLimits`` (request_limit,
+# tool_calls_limit, input_tokens_limit, output_tokens_limit, total_tokens_limit, ...).
+BUDGET_KEYS: tuple[str, ...] = tuple(
+    f.name for f in dataclasses.fields(UsageLimits) if f.name.endswith("_limit")
+)
+# The one budget that may be fractional (US dollars); every other budget is a count.
+_FRACTIONAL_BUDGETS = ("cost_limit",)
+
+
+def _read(path: Path, key: str | None, errors: list[str]) -> list[dict[str, Any]]:
+    if not path.exists():
+        errors.append(f"{path}: file not found")
+        return []
+    try:
+        data = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
+    except yaml.YAMLError as exc:
+        errors.append(f"{path}: invalid YAML: {exc}")
+        return []
+    except (OSError, UnicodeDecodeError) as exc:
+        errors.append(f"{path}: cannot read: {exc}")
+        return []
+    if key and not isinstance(data, dict):
+        errors.append(f"{path}: top level must be a mapping with a '{key}' list")
+        return []
+    items = data.get(key, []) if key else [data]
+    if not isinstance(items, list):
+        errors.append(f"{path}: '{key}' must be a list")
+        return []
+    return items
+
+
+def _parse[T: BaseModel](
+    cls: type[T], items: list[dict[str, Any]], path: Path, errors: list[str]
+) -> list[T]:
+    out: list[T] = []
+    for i, raw in enumerate(items):
+        try:
+            out.append(cls.model_validate(raw))
+        except ValidationError as exc:
+            label = raw.get("id", f"entry {i}") if isinstance(raw, dict) else f"entry {i}"
+            for err in exc.errors():
+                loc = ".".join(str(p) for p in err["loc"])
+                errors.append(f"{path}: {cls.__name__} {label!r}: {loc}: {err['msg']}")
+    return out
+
+
+def _index[T: BaseModel](
+    items: list[T], key: Callable[[T], str], kind: str, errors: list[str]
+) -> dict[str, T]:
+    out: dict[str, T] = {}
+    for item in items:
+        k = key(item)
+        if k in out:
+            errors.append(f"duplicate {kind} id {k!r}")
+        out[k] = item
+    return out
+
+
+def load(directory: str | Path) -> RuntimeConfig:
+    """Read providers.yaml, tools.yaml, agents.yaml and modes/*.yaml from ``directory``.
+
+    Raises ConfigError listing every invalid entry, duplicate id and unknown reference.
+    Secrets are not resolved here, so loading works offline with no keys set.
+    """
+    root = Path(directory)
+    errors: list[str] = []
+
+    p_path, t_path, a_path = root / "providers.yaml", root / "tools.yaml", root / "agents.yaml"
+    providers = _parse(ProviderProfile, _read(p_path, "providers", errors), p_path, errors)
+    tools = _parse(ToolEntry, _read(t_path, "tools", errors), t_path, errors)
+    agents = _parse(AgentDef, _read(a_path, "agents", errors), a_path, errors)
+    modes: list[ModeDef] = []
+    for m_path in sorted((root / "modes").glob("*.yaml")):
+        modes += _parse(ModeDef, _read(m_path, None, errors), m_path, errors)
+
+    cfg = RuntimeConfig(
+        providers=_index(providers, lambda p: p.id, "provider", errors),
+        tools=_index(tools, lambda t: t.id, "tool", errors),
+        agents=_index(agents, lambda a: a.id, "agent", errors),
+        modes=_index(modes, lambda m: f"{m.id}@{m.version}", "mode", errors),
+    )
+
+    for agent in cfg.agents.values():
+        for tool_id in agent.tools:
+            if tool_id not in cfg.tools:
+                errors.append(f"agent {agent.id!r} names unknown tool {tool_id!r}")
+        problem = _check_profile(agent.model_profile, cfg)
+        if problem:
+            errors.append(f"agent {agent.id!r}: {problem}")
+    for mode in cfg.modes.values():
+        errors += mode_role_errors(mode, cfg.agents)
+        errors += budget_errors(mode)
+    for kind, entries in (("provider", cfg.providers), ("tool", cfg.tools)):
+        for entry in entries.values():
+            if entry.credential_ref:
+                try:
+                    secret_name(entry.credential_ref)
+                except ConfigError as exc:
+                    errors.append(f"{kind} {entry.id!r}: {exc}")
+
+    if errors:
+        listed = "\n  - ".join(errors)
+        raise ConfigError(f"invalid configuration in {root}:\n  - {listed}")
+    return cfg
+
+
+def mode_role_errors(mode: ModeDef, agents: Mapping[str, AgentDef]) -> list[str]:
+    """Problems with the agents ``mode``'s roles name. A role need not name an agent, but an
+    ``agent`` it gives must be the id of a known agent."""
+    errors: list[str] = []
+    label = f"{mode.id}@{mode.version}"
+    for role, spec in mode.roles.items():
+        if "agent" not in spec:
+            continue
+        where = f"mode {label!r} role {role!r}"
+        agent_id = spec["agent"]
+        if not isinstance(agent_id, str) or not agent_id:
+            errors.append(f"{where}: agent must be an agent id, got {agent_id!r}")
+        elif agent_id not in agents:
+            errors.append(f"{where} names unknown agent {agent_id!r}")
+    return errors
+
+
+def budget_errors(mode: ModeDef) -> list[str]:
+    """Problems with ``mode``'s budgets: each key must be one of ``BUDGET_KEYS`` and each value
+    a finite number >= 0, a whole number except for ``cost_limit``. An ``overridable`` path
+    ``budgets.<key>`` must name one of ``BUDGET_KEYS`` too."""
+    errors: list[str] = []
+    label = f"{mode.id}@{mode.version}"
+    for key, value in mode.budgets.items():
+        where = f"mode {label!r} budgets.{key}"
+        if key not in BUDGET_KEYS:
+            errors.append(f"{where}: unknown budget; valid budgets: {list(BUDGET_KEYS)}")
+        elif not math.isfinite(value) or value < 0:
+            errors.append(f"{where}: must be a number >= 0, got {value!r}")
+        elif key not in _FRACTIONAL_BUDGETS and value != int(value):
+            errors.append(f"{where}: must be a whole number, got {value!r}")
+    for path in mode.overridable:
+        head, _, key = path.partition(".")
+        if head == "budgets" and key and key not in BUDGET_KEYS:
+            errors.append(
+                f"mode {label!r} overridable {path!r} names unknown budget {key!r}; "
+                f"valid budgets: {list(BUDGET_KEYS)}"
+            )
+    return errors
+
+
+def _check_profile(profile_ref: str, cfg: RuntimeConfig) -> str | None:
+    provider_id, sep, capability = profile_ref.partition("/")
+    if not sep or not capability:
+        return f"model_profile {profile_ref!r} must look like 'provider_id/capability'"
+    provider = cfg.providers.get(provider_id)
+    if provider is None:
+        return f"model_profile {profile_ref!r} names unknown provider {provider_id!r}"
+    if not any(capability in m.capabilities for m in provider.models):
+        return f"provider {provider_id!r} has no model with capability {capability!r}"
+    return None
+
+
+def secret_name(ref: str) -> str:
+    """The environment variable a ``credential_ref`` names. Only ``env://NAME`` is supported.
+    The error does not show ``ref``: a key pasted there by mistake must not reach a log."""
+    scheme, sep, name = ref.partition("://")
+    if not sep or scheme != "env" or not name:
+        raise ConfigError("unsupported credential_ref; expected 'env://NAME'")
+    return name
+
+
+def resolve_secret(ref: str) -> str:
+    """Resolve a ``credential_ref``. Only ``env://NAME`` is supported."""
+    name = secret_name(ref)
+    value = os.environ.get(name)
+    if not value:
+        raise ConfigError(f"environment variable {name!r} is not set (needed by {ref!r})")
+    return value
+
+
+DEFAULT_DATABASE_URL = "sqlite:///agent_runtime.sqlite"
+
+
+def config_dir() -> Path:
+    """The configuration directory: ``$AGENT_RT_CONFIG``, else ``./config``."""
+    return Path(os.environ.get("AGENT_RT_CONFIG") or "config")
+
+
+def database_url() -> str:
+    """The engine's system database: ``$DBOS_SYSTEM_DATABASE_URL``, else a local SQLite file."""
+    return os.environ.get("DBOS_SYSTEM_DATABASE_URL") or DEFAULT_DATABASE_URL

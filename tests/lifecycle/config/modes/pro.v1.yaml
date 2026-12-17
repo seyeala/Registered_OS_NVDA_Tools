@@ -1,0 +1,12 @@
+# The executor is the task's agent (test.counter). The picky reviewer never approves its
+# output, so the executor runs twice: once to draft, once to revise.
+id: pro
+version: 1
+pattern: plan_execute_review
+roles:
+  planner:
+    agent: test.planner
+  reviewer:
+    agent: test.reviewer
+    rounds: 1
+status: proposed
