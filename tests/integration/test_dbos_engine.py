@@ -1,10 +1,12 @@
-"""WP6: worker in-process on a temporary SQLite file runs a task to completion."""
+"""WP6: worker in-process on a temporary SQLite file runs a task to completion.
+
+With ``$AGENT_RT_TEST_DATABASE_URL`` set, the same tests run on a fresh Postgres database.
+"""
 
 from __future__ import annotations
 
 import time
 from collections.abc import Iterator
-from pathlib import Path
 
 import pytest
 
@@ -14,8 +16,8 @@ from agent_runtime.engine.dbos_engine import DBOSEngine, map_state
 
 
 @pytest.fixture
-def worker(sample_config: RuntimeConfig, tmp_path: Path) -> Iterator[DBOSEngine]:
-    eng = engine.create(sample_config, f"sqlite:///{tmp_path / 'sys.sqlite'}", name="dbos")
+def worker(sample_config: RuntimeConfig, system_database_url: str) -> Iterator[DBOSEngine]:
+    eng = engine.create(sample_config, system_database_url, name="dbos")
     assert isinstance(eng, DBOSEngine)
     eng.start()
     try:

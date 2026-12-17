@@ -3,6 +3,9 @@
 The worker runs as a subprocess; this test process is the client. A FunctionModel agent
 calls a checkpointed, idempotent tool three times. The worker is killed during the first
 call; a new worker recovers the task and finishes it.
+
+The system database is a SQLite file, or a fresh Postgres database when
+``$AGENT_RT_TEST_DATABASE_URL`` is set (see the ``system_database_url`` fixture).
 """
 
 from __future__ import annotations
@@ -24,9 +27,9 @@ CONFIG = Path(__file__).resolve().parent / "config"
 
 
 class Env:
-    def __init__(self, tmp: Path, sleep: float) -> None:
+    def __init__(self, tmp: Path, url: str, sleep: float) -> None:
         self.counter = tmp / "counter.txt"
-        self.url = f"sqlite:///{tmp / 'sys.sqlite'}"
+        self.url = url
         self.vars = {
             **os.environ,
             "AGENT_RT_CONFIG": str(CONFIG),
@@ -59,8 +62,10 @@ class Env:
 
 
 @pytest.fixture
-def env(tmp_path: Path, request: pytest.FixtureRequest) -> Iterator[Env]:
-    e = Env(tmp_path, sleep=getattr(request, "param", 2.0))
+def env(
+    tmp_path: Path, system_database_url: str, request: pytest.FixtureRequest
+) -> Iterator[Env]:
+    e = Env(tmp_path, system_database_url, sleep=getattr(request, "param", 2.0))
     yield e
     for proc in e.procs:
         if proc.poll() is None:

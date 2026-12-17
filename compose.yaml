@@ -1,0 +1,57 @@
+# Docker Compose profiles for the agent runtime. See docs/POSTGRES.md.
+#
+#   docker compose --profile db up -d         Postgres only: tests and a worker run on the host
+#   docker compose --profile worker up -d     Postgres and a worker container on one host
+#   docker compose --profile worker down -v   Stop everything and delete the data volume
+#
+# Every service is in a profile, so ps, logs and down also need --profile worker (or
+# COMPOSE_PROFILES=db,worker): a plain `docker compose down -v` does nothing. POSTGRES_PASSWORD
+# must be set (environment or .env) for every command, teardown included.
+#
+# Secrets come from the environment or a local .env file (never committed); see .env.example.
+# POSTGRES_PASSWORD goes into the worker's URL unencoded, so use URL-safe characters only.
+# Published ports bind to 127.0.0.1 only.
+
+name: agent-runtime
+
+services:
+  postgres:
+    image: postgres:16-alpine
+    profiles: [db, worker]
+    environment:
+      POSTGRES_USER: agent_rt
+      POSTGRES_DB: agent_runtime
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in the environment or .env}
+    ports:
+      - "127.0.0.1:${AGENT_RT_PG_PORT:-5432}:5432"
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      # Over TCP: during first-start init the server listens on its Unix socket only.
+      test: ["CMD", "pg_isready", "-h", "127.0.0.1", "-U", "agent_rt", "-d", "agent_runtime"]
+      interval: 2s
+      timeout: 5s
+      retries: 30
+    restart: unless-stopped
+
+  worker:
+    build: .
+    image: agent-runtime:local
+    profiles: [worker]
+    command: ["worker"]
+    depends_on:
+      postgres:
+        condition: service_healthy
+    # Provider keys and model ids (NVIDIA_API_KEY, ...) are read from .env when it exists.
+    env_file:
+      - path: .env
+        required: false
+    environment:
+      DBOS_SYSTEM_DATABASE_URL: postgresql://agent_rt:${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD}@postgres:5432/agent_runtime
+      AGENT_RT_CONFIG: /app/config
+    volumes:
+      - ./config:/app/config:ro
+    restart: unless-stopped
+
+volumes:
+  pgdata:
