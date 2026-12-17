@@ -1,8 +1,24 @@
 # Autonomous agent runtime and registered capabilities — provisional plan
 
-**Revision:** v0.1 (2026-12-16)  
+**Revision:** v0.2 (2026-12-16)  
 **Status:** Draft; subject to change following evaluation, review and testing.  
 **Scope:** Public architecture and implementation plan, not an implementation or deployment authorization.
+
+## Changes in v0.2
+
+Audit of v0.1 against current upstream documentation. Summary of what changed and why:
+
+- **P0 narrowed.** Only four task operations are fixed before feasibility testing; task states come from the selected engine instead of a custom state machine (sections 9, 14).
+- **P1 is now a two-arm comparison on one harness:** Pydantic AI + DBOS versus Pydantic AI + Temporal, with a reference task, scoring sheet and timebox (section 14, ADR-0001).
+- **NeMo Fabric moved to P5** as an optional way to register coding-agent harnesses; it is a harness-management layer, not an alternative to the default harness (sections 4, 14).
+- **NeMo Helix removed from P1**; optional one-day timeboxed look only. Its container durability is restart durability, not replayable execution (sections 4, 14).
+- **Harness named precisely** as two packages, `pydantic-ai` and `pydantic-ai-harness`; the planned `policy/` package shrinks to a thin wrapper over upstream limits, approvals and sandboxing (sections 4, 13).
+- **One secret-reference scheme** (`credential_ref`) everywhere (sections 5, 6).
+- **Registry fields split** into 8 required core fields and optional extended fields; `approval` and `retry` values defined; the example now satisfies its own rules (section 6).
+- **`agent_task.heartbeat` removed** as a client operation; staleness is read through `status` (section 9).
+- **NVIDIA catalog tiered** into hosted/no-GPU candidates and a GPU-dependent appendix (section 7).
+- **Acceptance criteria mapped to phase gates** (section 15).
+- **Repository basics:** `docs/adr/` added; licence choice recorded as an open decision (section 17).
 
 ## 1. Objective and scope
 
@@ -48,10 +64,10 @@ Separate control plane from execution plane. The task engine owns task lifecycle
 
 | Layer | Leading candidate | Alternatives and constraints |
 |---|---|---|
-| Durable task engine | Temporal + Python SDK | DBOS, Hatchet, Restate; adapters to existing governed jobs |
-| General agent harness | Pydantic AI / Harness | LangGraph + Deep Agents, OpenAI Agents SDK, Microsoft Agent Framework, Google ADK |
-| Multi-harness integration | NVIDIA NeMo Fabric | Direct adapters where upstream support is insufficient |
-| Integrated alternative | NVIDIA NeMo Helix | Benchmark separately; not another mandatory scheduler |
+| Durable task engine | DBOS and Temporal, compared in P1 | DBOS needs only a database (no separate server); Temporal offers richer upstream control/UI at a larger footprint. Hatchet, Restate as fallbacks; adapters to existing governed jobs |
+| General agent harness | Pydantic AI (`pydantic-ai`) plus Pydantic AI Harness (`pydantic-ai-harness`) | LangGraph + Deep Agents, OpenAI Agents SDK, Microsoft Agent Framework, Google ADK |
+| Multi-harness integration (optional, P5) | NVIDIA NeMo Fabric | Harness-management layer above the harness; use to register coding-agent harnesses as specialists. Direct adapters where upstream support is insufficient |
+| Integrated platform (optional) | NVIDIA NeMo Helix | Not part of P1. Optional one-day timeboxed look; not another mandatory scheduler |
 | Model access | Maintained provider clients | Optional LiteLLM gateway for centralized routing/accounting |
 | Tool transport | Official MCP SDK | OpenAPI/REST, typed Python, approved CLI, agent-as-tool |
 | Task API/contracts | FastAPI, Pydantic, JSON Schema | MCP interface over shared task contract |
@@ -61,7 +77,7 @@ Separate control plane from execution plane. The task engine owns task lifecycle
 | Packaging | uv, locked dependencies, Docker Compose | Platform service wrappers where needed |
 | Coding specialists | Existing OpenCode, OpenHands or other supported harnesses | Optional registered agents, not core dependencies |
 
-Pydantic AI's durable-execution integration is a candidate for minimizing custom model/tool activity code. Fabric may standardize heterogeneous harnesses. Preserve existing LangGraph integrations without making LangGraph a competing lifecycle authority. Compare Helix independently against the Temporal baseline. Do not install redundant observability systems. Evaluate licensing, maturity, current maintenance, actual APIs and supported platforms before pinning dependencies; avoid deprecated NeMo Agent Toolkit for new work.
+Pydantic AI's durable-execution layer supports several engines, including DBOS and Temporal, so the engine can be swapped without changing agent code; this is what makes the P1 two-arm comparison cheap. Upstream usage limits, spend limits, tool approval and sandboxing are to be reused rather than rebuilt. Fabric is a harness-management layer whose maintained adapters target coding-agent harnesses; verify at P5 whether an adapter exists for the default harness before relying on it, and note that its configuration schema is still alpha. Helix's Docker/Kubernetes agent deployments provide container restart durability, which is not the replayable durable execution this plan requires. Preserve existing LangGraph integrations without making LangGraph a competing lifecycle authority. Do not install redundant observability systems. Evaluate licensing, maturity, current maintenance, actual APIs and supported platforms before pinning dependencies; avoid deprecated NeMo Agent Toolkit for new work.
 
 ## 5. Model and endpoint registration
 
@@ -88,7 +104,7 @@ providers:
   - id: nvidia-catalog
     adapter: openai-compatible
     base_url_env: NVIDIA_BASE_URL
-    credential_env: NVIDIA_API_KEY
+    credential_ref: env://NVIDIA_API_KEY
     access_class: prototype
     models:
       - id_env: NVIDIA_CHAT_MODEL
@@ -99,14 +115,16 @@ providers:
   - id: deepseek
     adapter: openai-compatible
     base_url_env: DEEPSEEK_BASE_URL
-    credential_env: DEEPSEEK_API_KEY
+    credential_ref: env://DEEPSEEK_API_KEY
     access_class: metered
   - id: local-inference
     adapter: openai-compatible
     base_url_env: LOCAL_MODEL_BASE_URL
-    credential_env: LOCAL_MODEL_API_KEY
+    credential_ref: env://LOCAL_MODEL_API_KEY
     access_class: local
 ```
+
+Secrets are always referenced through `credential_ref`, in provider profiles and capability entries alike. Supported schemes: `env://NAME` (environment variable) and `secret://name` (secret store). The value never appears in configuration.
 
 Provider adapters must declare supported modalities, streaming, tool schemas, structured output, context limits, reasoning-state requirements, authentication, timeout and cost accounting. Test actual multi-turn tool calling (including provider-specific reasoning fields), not just text completion. Fallback must preserve capability, policy, privacy and budget constraints; do not substitute a model mid-call or silently change an incompatible conversation format. Reserve budgets before calls and reconcile usage afterwards; unknown usage must not be assumed zero.
 
@@ -114,18 +132,32 @@ Provider adapters must declare supported modalities, streaming, tool schemas, st
 
 MCP is the preferred external interface. Also support typed Python functions, REST/OpenAPI APIs, allowlisted CLI tools, skills and specialized agents. Skills are instructions/resources, not executable permissions. The registry must distinguish a hosted endpoint, a locally installed SDK/application, an MCP server, a skill and an agent service.
 
-Every registered capability declares:
+Every registered capability declares these **required core fields**:
 
-- Stable namespaced ID, version, description, source/upstream project, license and maintenance status.
-- Input and output schemas; transport; endpoint/launch reference; authentication reference (never the secret).
-- Required model capabilities, operating system, CPU/RAM/GPU, dependencies and data locality.
-- Allowed worker targets and tool permissions; read/write/execute effect classification.
-- Timeout, concurrency, cost estimate/accounting, retry and idempotency semantics.
-- Cancellation support, external execution handle and termination verification.
-- Approval rules, data classification, output redaction, result/artifact reference and health probe.
-- Validation status: proposed, installed, tested, approved, enabled, disabled, deprecated. Registration is not activation.
+1. `id` and `version` — stable namespaced ID and version.
+2. `kind` and `transport` — mcp, python, rest, cli, skill or agent, and how it is reached.
+3. `endpoint_env` or launch reference, plus `credential_ref` (never the secret).
+4. `input_schema_ref` and `output_schema_ref`.
+5. `effects` — `read`, `write` or `execute`.
+6. `allowed_targets` — worker targets permitted to run it.
+7. `timeout_seconds`, `max_concurrency`, `retry` and `idempotency`.
+8. `approval` and `status`.
 
-Example illustrative registry entry:
+**Optional extended fields**, required only before a capability moves to `approved`: description, source/upstream project, licence and maintenance status; required model capabilities, operating system, CPU/RAM/GPU, dependencies and data locality; cost estimate/accounting; cancellation support, external execution handle and termination verification; data classification, output redaction, result/artifact reference and health probe.
+
+Defined values:
+
+| Field | Values |
+|---|---|
+| `retry` | `none`; `bounded-read` (up to 3 attempts with backoff, read effects only); `idempotent-write` (retry only with an idempotency key the target honours) |
+| `idempotency` | `natural` (repeat is harmless), `keyed` (caller supplies key), `none` (never auto-retry) |
+| `approval` | `never` (no approval needed), `policy` (decided by the task's approval policy), `always` (human approval for every call) |
+| `cancellation` | `none`, `cooperative`, `verified` |
+| `status` | proposed, installed, tested, approved, enabled, disabled, deprecated |
+
+Registration is not activation.
+
+Example illustrative registry entry (all core fields present):
 
 ```yaml
 id: research.semantic-search
@@ -141,9 +173,13 @@ allowed_targets: [linux, windows-wsl]
 timeout_seconds: 60
 max_concurrency: 2
 retry: bounded-read
-cancellation: cooperative
+idempotency: natural
 approval: policy
 status: proposed
+# optional extended fields
+cancellation: cooperative
+license: TBD
+health_probe: TBD
 ```
 
 Use upstream MCP discovery and schema validation; do not let discovery grant execution rights. Pin reviewed schemas and versions where appropriate. Prevent namespace collisions, unexpected tool changes and privilege escalation. Load only tools authorized for the agent/task; do not indiscriminately inject every tool into model context.
@@ -152,14 +188,32 @@ Use upstream MCP discovery and schema validation; do not let discovery grant exe
 
 These are evaluation candidates, not a claim that all are remotely hosted APIs, installed tools or approved dependencies. Prefer official skills/plugins and existing MCP implementations where available.
 
+**Tier 1 — hosted or CPU-only; candidates for P5 first.**
+
 | Technology | Capability / registration approach |
 |---|---|
 | NVIDIA Build / Nemotron | Hosted inference provider profiles; model-backed specialist tools |
 | Nemotron Embed / Rerank | Semantic search and retrieval ranking endpoints |
-| NeMo Retriever / nv-ingest | Document ingestion, extraction and retrieval adapters |
-| Riva / Parakeet | Speech recognition and speech-related services |
+| NeMo Retriever / nv-ingest | Document ingestion, extraction and retrieval adapters (hosted endpoints where available) |
 | Nemotron multimodal models | Image/document analysis tools |
+| Riva / Parakeet | Speech recognition (hosted endpoints where available) |
 | NVIDIA Agent Skills and Plugins | Reusable product instructions and available upstream MCP integrations |
+| NeMo Guardrails | Optional validation/policy integration |
+| NeMo Relay | Optional runtime instrumentation and control |
+| NeMo Gym / Compass | Agent evaluation and trace analysis candidates |
+
+**Tier 2 — optional platform and isolation components; evaluate after the core runtime works.**
+
+| Technology | Capability / registration approach |
+|---|---|
+| NeMo Fabric | Register coding-agent harnesses as specialists; alpha configuration schema |
+| NeMo Helix | Alternative agent deployment platform; not a durable execution engine |
+| OpenShell / NemoClaw | Optional isolation/integrated runtime; Windows support is WSL2 with Docker Desktop, with documented limitations |
+
+**Appendix — GPU-dependent; out of scope until a GPU worker target exists.**
+
+| Technology | Capability / registration approach |
+|---|---|
 | CUDA / CuPy | Approved numerical-computation tools |
 | RAPIDS | GPU data analysis tools |
 | Nsight / Compute Sanitizer | GPU profiling and debugging tools |
@@ -167,13 +221,7 @@ These are evaluation candidates, not a claim that all are remotely hosted APIs, 
 | Isaac Sim / Isaac Lab | Robotics simulation tools |
 | MONAI | Medical imaging research capabilities |
 | NVIDIA FLARE | Federated learning workflows |
-| NeMo Gym / Compass | Agent evaluation and trace analysis candidates |
-| NeMo Guardrails | Optional validation/policy integration |
-| NeMo Fabric | Harness interoperability; evaluate supported tool/skill adapters |
-| NeMo Relay | Optional runtime instrumentation and control |
-| NeMo Helix | Alternative agent deployment and lifecycle platform |
-| OpenShell / NemoClaw | Optional isolation/integrated runtime; verify Windows/WSL compatibility |
-| NIM / TensorRT-LLM | Optional inference deployment/optimization |
+| NIM / TensorRT-LLM | Optional local inference deployment/optimization |
 
 A registered NVIDIA capability may internally invoke its own LLM, other MCP servers, internet search or specialized APIs. Expose a bounded external contract rather than its internal implementation. Assess installation, licensing, hardware requirements, security, and actual free/paid access separately. Maintain the catalog as current capabilities evolve.
 
@@ -189,25 +237,35 @@ Agent definitions are versioned and immutable once referenced by a task. Specify
 
 Task submission accepts an agent version, input or authorized artifact reference, target preference, idempotency key, resource/time/token/cost budget and approval policy. Return an opaque task ID promptly; execution must not depend on the MCP/HTTP client's connection.
 
-Proposed additive operations:
+Operations are introduced in two steps so that the contract is not frozen ahead of the engine decision.
+
+**Core operations, fixed in P0:**
+
+| Operation | Purpose |
+|---|---|
+| agent_task.create | Submit a durable task; returns an opaque task ID |
+| agent_task.status | State, last progress, staleness and usage summary |
+| agent_task.cancel | Request cooperative cancellation |
+| agent_task.result | Read authorized results and artifact references |
+
+**Extended operations, defined in P3 after the engine is selected:**
 
 | Operation | Purpose |
 |---|---|
 | agent.list / agent.describe | Discover agent versions and capabilities |
-| agent_task.create / list / status | Submit and inspect durable tasks |
-| agent_task.heartbeat | Report activity, last progress and staleness |
-| agent_task.cancel | Request cooperative cancellation |
+| agent_task.list / events | List tasks; read sanitized history |
 | agent_task.pause / resume | Pause/resume at a supported safe boundary |
 | agent_task.approve | Submit authorized, proposal-bound approval |
-| agent_task.events / result | Read sanitized history and authorized results |
 | agent_task.retry / schedule | Linked retry and future execution |
 | agent_task.usage | Tokens, cost, time and resource usage |
 | worker.list / worker.status | Worker capability and readiness |
 | tool.list / tool.describe | Discover approved capabilities and versions |
 
+Heartbeats are internal: workers report to the task engine through its SDK. Clients do not send heartbeats; they read activity and staleness through `agent_task.status`.
+
 These are proposed names, not implemented APIs. Use existing upstream control/UI functions instead of duplicating orchestration logic. Existing workspace namespaces retain their meanings and access rules.
 
-Task states: created, queued, running, waiting-for-approval, pause-requested, paused, retrying/recovering, cancellation-requested, finalizing, completed, failed, cancelled, timed-out, reconciliation-required. Define allowed transitions and terminal-state rules. A pause is not a promise to freeze arbitrary in-flight operations. A retry after ambiguous external effects requires reconciliation.
+Task states: adopt the selected engine's native workflow states and map them to a small public set — queued, running, waiting (approval or pause), completed, failed, cancelled, timed-out. Add only the states the engine cannot express; `reconciliation-required` is the one expected addition. Do not build a parallel state machine. A pause is not a promise to freeze arbitrary in-flight operations. A retry after ambiguous external effects requires reconciliation.
 
 ## 10. Heartbeats, recovery and cancellation
 
@@ -230,7 +288,7 @@ Use durable checkpoints, fenced ownership, bounded retries and idempotency keys.
 
 Proposed packaging: one locked Python distribution, container image, configuration schema, Compose profiles and platform-specific service installation scripts. Kubernetes optional. Run an independent controller and worker where operationally useful. Do not assume a tiny EC2 instance can run the entire stack.
 
-Indicative resource test targets only: hosted-inference worker 1–2 vCPU/1–2 GiB RAM; standalone small Temporal/PostgreSQL deployment 2–4 vCPU/4–8 GiB RAM; Helix evaluate separately against upstream requirements. Benchmark memory, CPU, disk and startup on both platforms before choosing production sizing.
+Indicative resource test targets only: hosted-inference worker 1–2 vCPU/1–2 GiB RAM; standalone DBOS deployment adds only its database to the worker footprint; standalone small Temporal/PostgreSQL deployment 2–4 vCPU/4–8 GiB RAM. Measuring this difference is a P1 output. Benchmark memory, CPU, disk and startup on both platforms before choosing production sizing.
 
 ## 12. Security and public repository rules
 
@@ -253,7 +311,7 @@ agent-runtime-core/
     model_adapters/
     tool_adapters/
     artifact_adapters/
-    policy/
+    policy/            # thin wrapper over upstream limits, approvals, sandboxing
   agents/
   deploy/
     standalone/
@@ -271,32 +329,40 @@ agent-runtime-core/
   uv.lock
 ```
 
+Architecture decisions are recorded in `docs/adr/`, one file per decision.
+
 This repository can retain the public capability catalog, provider manifests, example configurations and architecture decisions while reusable runtime code may move to a dedicated repository. Final package boundaries are subject to feasibility testing.
 
 ## 14. Implementation sequence and evaluation gates
 
-1. **P0 — Contract and inventory:** freeze provisional interfaces, identify existing workspace services and boundaries privately, review current upstream releases/licenses, define the test matrix and public/private documentation split.
-2. **P1 — Comparative feasibility:** run equivalent tasks with (A) Pydantic AI/Harness + Temporal, (B) NeMo Fabric + supported harness + Temporal, and (C) NeMo Helix as independent platform. Evaluate free NVIDIA inference and DeepSeek, actual tool calls, interruption/recovery, cancellation, idle overhead, installation ease and custom code. B must prove recovery across harness boundary; C must prove durable semantics rather than merely background job submission. Retain only justified components.
+1. **P0 — Thin contract and inventory:** fix only the four core task operations and the core registry fields; identify existing workspace services and boundaries privately; review current upstream releases/licences; define the P1 reference task and scoring sheet; settle the public/private documentation split.
+2. **P1 — Two-arm engine comparison (timebox: two weeks):** run the same reference task with (A) Pydantic AI + DBOS and (B) Pydantic AI + Temporal, same harness, same agent code. Reference task: a multi-turn agent with at least two tool calls on a free NVIDIA Build model and on DeepSeek; submit, disconnect the client, kill the worker mid-run, restart, then cancel a second run. Score each arm on: recovery correctness, cancellation correctness, duplicate side effects (must be zero), idle RAM/CPU, install steps on Linux and Windows/WSL2, lines of custom glue code, and quality of upstream status/UI. Decision rule: choose the arm that passes all correctness checks; if both pass, choose the smaller footprint unless a required extended operation is only available in the other. Record the result as an ADR.
 3. **P2 — Portable minimum runtime:** lock selected dependencies, ship one agent and provider registry, MCP tool registration, local CLI/API, Docker Compose profiles, and automated Windows/WSL and Linux compatibility checks.
 4. **P3 — Durable lifecycle:** implement only integration gaps for task creation/list/status, heartbeats, cancellation, safe pause/resume, retries, scheduling, approvals, budgets and artifact retrieval. Prove crash recovery and external-effect reconciliation.
 5. **P4 — Distributed workers:** integrate authorized Windows and CH adapters, target selection, target-specific permissions, machine/worker liveness and disconnection handling.
-6. **P5 — Capability expansion:** register NVIDIA and non-NVIDIA tools, specialized agents, embeddings/reranking, local inference, and optional observability/sandbox components. Validate each independently.
+6. **P5 — Capability expansion:** register NVIDIA tier 1 and non-NVIDIA tools, specialized agents, embeddings/reranking, local inference, and optional observability/sandbox components. Evaluate NeMo Fabric here for registering coding-agent harnesses; it must prove recovery across the harness boundary. Optional one-day look at NeMo Helix. Validate each independently.
 7. **P6 — Reviewed integration and deployment:** additive MCP task catalog, release packaging, rollback plan, private deployment configuration, end-to-end acceptance. No production activation until explicit review and approval.
 
 ## 15. Mandatory acceptance criteria
 
-- Same locked core runs on Linux EC2 and Windows/WSL2; fresh install and uninstall/restart procedures are reproducible.
-- Switch between compatible hosted/local endpoints without changing agent code; verify actual multi-turn tool calling and quota/budget behavior.
-- Register an MCP tool, a non-MCP tool and a specialized agent without changing core runtime logic.
-- Submit task, disconnect client, reconnect from a separate authorized client and inspect progress/results.
-- Kill/restart worker; durable work recovers or reports a truthful unrecoverable state. Detect unavailable targets and stale heartbeats.
-- Cancel queued/running/child tasks and verify task-owned remote process cancellation; reconcile ambiguous effects.
-- Pause/resume at supported boundaries and verify approval cannot be bypassed.
-- Prevent duplicate external writes on retry; preserve artifacts and audit history.
-- Enforce permissions, budgets, concurrency and timeouts; deny unauthorized targets, tools, artifacts and cross-task cancellation.
-- Prove existing workspace functionality remains intact through approved integration tests.
-- Scan public source, docs and history for secret/private information; keep private operational evidence outside this repository.
-- Measure resource usage and document limitations; do not claim production readiness based only on source tests.
+Each criterion is a gate for the phase shown; a phase is not complete until its gates pass with recorded evidence.
+
+| Gate | Criterion | Pass condition |
+|---|---|---|
+| P1 | Submit task, disconnect client, reconnect from a separate authorized client | Progress and result readable after reconnect |
+| P1 | Kill/restart worker mid-run | Task resumes and completes, or reports a truthful unrecoverable state |
+| P1 | Retry after failure | Zero duplicate external writes in the reference task |
+| P2 | Same locked core on Linux EC2 and Windows/WSL2 | Fresh install, restart and uninstall reproduce from documented steps on both |
+| P2 | Switch hosted/local endpoints | No agent code change; multi-turn tool calling verified per endpoint |
+| P2 | Register an MCP tool, a non-MCP tool and a specialized agent | No change to core runtime logic |
+| P3 | Cancel queued, running and child tasks | Task-owned remote processes verified stopped, or state is reconciliation-required |
+| P3 | Pause/resume and approvals | Resume only at supported boundaries; approval cannot be bypassed |
+| P3 | Permissions, budgets, concurrency, timeouts | Unauthorized targets, tools, artifacts and cross-task cancellation are denied; budget overrun stops the task |
+| P3 | Artifacts and audit history | Preserved across retry, cancel and worker restart |
+| P4 | Unavailable targets and stale heartbeats | Detected and reported within the configured staleness window |
+| P4 | Existing workspace functionality | Approved integration tests pass unchanged |
+| P6 | Public repository hygiene | Secret scan of source, docs and history is clean; private evidence stored elsewhere |
+| P6 | Resource usage and limitations | Measured and documented; no production-readiness claim from source tests alone |
 
 ## 16. Upstream references for evaluation
 
@@ -309,6 +375,9 @@ This repository can retain the public capability catalog, provider manifests, ex
 - [NVIDIA NemoClaw](https://github.com/NVIDIA/NemoClaw)
 - [Temporal documentation](https://docs.temporal.io/)
 - [Pydantic AI](https://ai.pydantic.dev/)
+- [Pydantic AI durable execution](https://pydantic.dev/docs/ai/durable-execution/)
+- [Pydantic AI Harness](https://github.com/pydantic/pydantic-ai-harness)
+- [DBOS documentation](https://docs.dbos.dev/)
 - [LangGraph](https://github.com/langchain-ai/langgraph)
 - [Deep Agents](https://github.com/langchain-ai/deepagents)
 - [MCP specification](https://modelcontextprotocol.io/)
@@ -318,3 +387,9 @@ This repository can retain the public capability catalog, provider manifests, ex
 - [OpenTelemetry](https://opentelemetry.io/)
 
 All links are public upstream reference candidates. Product capabilities, availability and integration support must be reconfirmed during P0/P1. No benchmark, deployment, live endpoint acceptance or security certification is claimed by this draft.
+
+## 17. Open decisions
+
+- **Licence for this public repository.** No LICENSE file exists yet; until one is added, default copyright applies and others cannot reuse the content. Owner decision.
+- **Engine selection.** Decided by P1; see `docs/adr/0001-p1-two-arm-engine-comparison.md`.
+- **Whether a separate runtime repository is created**, and when (section 1).
