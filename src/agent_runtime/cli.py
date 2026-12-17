@@ -1,0 +1,76 @@
+"""Command-line client. Every command prints JSON."""
+
+from __future__ import annotations
+
+import json
+from typing import Annotated, Any
+
+import typer
+from pydantic import BaseModel
+
+from agent_runtime import api, config, engine
+from agent_runtime.contracts import ConfigError, TaskRequest
+
+app = typer.Typer(help="Submit and manage durable agent tasks.", no_args_is_help=True)
+
+
+def _emit(obj: BaseModel | dict[str, Any]) -> None:
+    data = obj.model_dump(mode="json") if isinstance(obj, BaseModel) else obj
+    typer.echo(json.dumps(data, indent=2))
+
+
+def _run(fn, *args: Any, **kwargs: Any) -> None:
+    eng = None
+    try:
+        cfg = config.load(config.config_dir())
+        eng = engine.create(cfg, config.database_url())
+        _emit(fn(*args, cfg=cfg, eng=eng, **kwargs))
+    except (ConfigError, KeyError) as exc:
+        _emit({"error": str(exc).strip("'\"")})
+        raise typer.Exit(1) from None
+    finally:
+        shutdown = getattr(eng, "shutdown", None)
+        if shutdown is not None:
+            shutdown()
+
+
+@app.command("worker")
+def worker_cmd() -> None:
+    """Run a worker until interrupted."""
+    cfg = config.load(config.config_dir())
+    eng = engine.create(cfg, config.database_url())
+    engine.serve(eng, ready=lambda: typer.echo(json.dumps({"worker": "ready"}), err=True))
+
+
+@app.command()
+def create(
+    agent: Annotated[str, typer.Option(help="Agent id, e.g. demo.assistant")],
+    input: Annotated[str, typer.Option(help="Task input text")],
+    mode: Annotated[str, typer.Option(help="Mode id")] = "standard",
+    key: Annotated[str | None, typer.Option(help="Idempotency key")] = None,
+) -> None:
+    """Submit a task; prints its status immediately."""
+    request = TaskRequest(agent=agent, input=input, mode=mode, idempotency_key=key)
+    _run(lambda cfg, eng: api.create(request, config=cfg, engine=eng))
+
+
+@app.command()
+def status(task_id: str) -> None:
+    """Show a task's status."""
+    _run(lambda cfg, eng: api.status(task_id, engine=eng))
+
+
+@app.command()
+def cancel(task_id: str) -> None:
+    """Cancel a task. Takes effect at its next step boundary."""
+    _run(lambda cfg, eng: api.cancel(task_id, engine=eng))
+
+
+@app.command()
+def result(task_id: str) -> None:
+    """Show a task's result."""
+    _run(lambda cfg, eng: api.result(task_id, engine=eng))
+
+
+if __name__ == "__main__":
+    app()
