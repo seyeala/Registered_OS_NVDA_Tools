@@ -33,7 +33,7 @@ To be completed with a public summary of the P1 reference task (plan section 14)
 
 ### Both arms on one harness (WP15, 2026-12-17)
 
-Arm B now exists: `engine/temporal_engine.py` implements the same `TaskEngine` protocol as `engine/dbos_engine.py`, and `ENGINE` selects one. Agents, tools, patterns, modes, the CLI and the MCP server are the same code for both; ADR-0008 records arm B's design. Both arms pass the same engine tests: `tests/lifecycle` (4 tests) and `tests/integration` (55 tests), arm A on SQLite, arm B against a local Temporal dev server. All 4 lifecycle tests and 34 of the 55 integration tests drive the engine under test; the other 21 check configuration, DBOS's state mapping, or the evaluation script with a stub engine, and do not depend on the arm. This is engineering evidence from the test harness, not the reference task or its scoring sheet.
+Arm B now exists: `engine/temporal_engine.py` implements the same `TaskEngine` protocol as `engine/dbos_engine.py`, and `ENGINE` selects one. Agents, tools, patterns, modes, the CLI and the MCP server are the same code for both; ADR-0008 records arm B's design. Both arms pass the same engine tests: `tests/lifecycle` (4 tests) and `tests/integration`, arm A on SQLite, arm B against a local Temporal dev server. All 4 lifecycle tests drive the engine under test. When this comparison was made, `tests/integration` had 55 tests: 34 drove the engine under test and 21 checked configuration, DBOS's state mapping, or the evaluation script with a stub engine, and did not depend on the arm. It has since grown to 61: WP16 added 3 tests that always run on DBOS (`test_nvidia_retrieval_dbos.py`), and the final review added 3 that drive the engine under test, so 37 drive the engine under test, 3 run on DBOS whatever `ENGINE` says, and 21 do not depend on the arm. Both arms still pass them all. This is engineering evidence from the test harness, not the reference task or its scoring sheet.
 
 Measured on one Linux development host (Python 3.12, `pydantic-ai` 2.82.0, `dbos` 3.8.0, `temporalio` 1.38.0, Temporal dev server from the `temporalio/temporal` image: CLI 1.10.2, server 1.32.3).
 
@@ -49,7 +49,7 @@ Measured on one Linux development host (Python 3.12, `pydantic-ai` 2.82.0, `dbos
 
 Arm B's module is larger mainly because DBOS gives a synchronous client and a database the client can read, while Temporal's client is async and its server holds the state: B adds an event-loop thread for synchronous callers, a memo-based view of progress and pending approvals, a signal that publishes them, a history read to see whether a wait is already decided, and a readiness check and failure report for the background worker.
 
-**Recovery in the kill test** (`test_kill_and_resume`: the worker is killed with SIGKILL during the first of three tool calls that each sleep 2 s; a new worker is started at once; median of three runs, spread within 0.2 s)
+**Recovery in the kill test** (`test_kill_and_resume` as it was at WP15: the worker is killed with SIGKILL during the first of three tool calls that each sleep 2 s; a new worker is started at once; median of three runs, spread within 0.2 s)
 
 | | A: DBOS | B: Temporal |
 |---|---|---|
@@ -57,7 +57,9 @@ Arm B's module is larger mainly because DBOS gives a synchronous client and a da
 | Kill to the next tool call | 5.1 s | 14.1 s |
 | Kill to task completed | 9.0 s | 18.2 s |
 | Side effects | exactly three counter lines, one run id | exactly three counter lines, one run id |
-| Engine tests, wall time (4 lifecycle + 55 integration) | 187 s | 122 s (72 s + 50 s) |
+| Engine tests, wall time (4 lifecycle + 55 integration, before WP16 merged) | 187 s | 122 s (72 s + 50 s) |
+
+The counter file is deduplicated by run id, run step and tool call id, so its three lines show that the tool is idempotent, not that no step ran again. Since the final review the test kills the worker during the second call, after the first has completed, and checks a log of every execution: on both arms the new worker ran only the interrupted call and the last one, so no completed step ran again. The times above were not measured again with the new test.
 
 B's extra recovery time is mostly the heartbeat timeout, a setting (ADR-0008, point 9): shorter recovers sooner but retries activities of a worker that is only stalled. In this test both arms recover on the newly started worker; B would also retry the activity on a worker that was already running, A was tested only with recovery at worker launch.
 

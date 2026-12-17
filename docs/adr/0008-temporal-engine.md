@@ -86,6 +86,7 @@ Checked upstream: the installed `pydantic-ai` 2.82.0 and `temporalio` 1.38.0 sou
 
 ## Evidence
 
-- With a local dev server: `ENGINE=temporal TEMPORAL_ADDRESS=... uv run pytest tests/lifecycle` passes all 4 tests (kill and resume with exactly three counter lines and one run id, pro mode, cancel, an approval wait across a restart), and `tests/integration` passes all 55, 34 of which drive the Temporal engine (the others check configuration, DBOS's `map_state`, or the evaluation script with a stub engine).
+- With a local dev server: `ENGINE=temporal TEMPORAL_ADDRESS=... uv run pytest tests/lifecycle` passes all 4 tests (kill and resume with exactly three counter lines and one run id, pro mode, cancel, an approval wait across a restart), and `tests/integration` passed all 55 it had then, 34 of which drove the Temporal engine (the others checked configuration, DBOS's `map_state`, or the evaluation script with a stub engine).
+- At the final review, with WP16 merged, `tests/integration` has 61 tests: 37 drive the Temporal engine, 3 (`test_nvidia_retrieval_dbos.py`) always run on DBOS, and 21 do not depend on the engine. All of them and the 4 lifecycle tests pass with `ENGINE=temporal`; the kill test now also shows, from a log of every tool execution, that the new worker runs only the interrupted call and the next one.
 - The default suite (`uv run pytest`, DBOS, no server) stays green.
 - Measurements are in ADR-0001.
