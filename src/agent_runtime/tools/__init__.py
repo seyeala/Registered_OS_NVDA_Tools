@@ -10,6 +10,9 @@ Approval (``ToolEntry.approval``):
   without one, an agent run that calls such a tool ends without running it.
 - ``never``: calls run at once.
 - ``policy``: treated as ``never`` until a policy engine exists.
+
+Kinds ``nvidia-embedding`` and ``nvidia-rerank`` turn an NVIDIA retrieval endpoint into one
+tool; the request and response handling is in ``tools/nvidia_retrieval.py`` (ADR-0009).
 """
 
 from __future__ import annotations
@@ -27,6 +30,7 @@ from pydantic_ai.toolsets import AbstractToolset, FunctionToolset
 
 from agent_runtime.config import resolve_secret
 from agent_runtime.contracts import AgentDef, ConfigError, RuntimeConfig, ToolEntry
+from agent_runtime.tools import nvidia_retrieval
 
 __all__ = [
     "Checkpoint",
@@ -124,3 +128,24 @@ def _mcp(entry: ToolEntry, checkpoint: Checkpoint) -> AbstractToolset[Any]:
     # The id must be unique and stable: DBOS derives step names from it.
     toolset = MCPToolset(client, id=entry.id, auth=auth, read_timeout=entry.timeout_seconds)
     return toolset.approval_required() if requires_approval(entry) else toolset
+
+
+@register_kind("nvidia-embedding")
+def _nvidia_embedding(entry: ToolEntry, checkpoint: Checkpoint) -> AbstractToolset[Any]:
+    return _endpoint_toolset(entry, checkpoint, nvidia_retrieval.embedding_tool(entry))
+
+
+@register_kind("nvidia-rerank")
+def _nvidia_rerank(entry: ToolEntry, checkpoint: Checkpoint) -> AbstractToolset[Any]:
+    return _endpoint_toolset(entry, checkpoint, nvidia_retrieval.rerank_tool(entry))
+
+
+def _endpoint_toolset(
+    entry: ToolEntry, checkpoint: Checkpoint, fn: Callable[..., Any]
+) -> AbstractToolset[Any]:
+    # A call is network I/O, so it is checkpointed whatever its effects: a recovered task
+    # replays the recorded result instead of calling the endpoint again, and the workflow
+    # stays deterministic (the DBOS durability docs ask for I/O to run in a step).
+    return FunctionToolset(
+        [checkpoint(fn)], id=entry.id, requires_approval=requires_approval(entry)
+    )

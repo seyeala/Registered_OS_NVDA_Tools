@@ -7,6 +7,7 @@ name = "agent-runtime"
 version = "0.1.0"
 source = { editable = "." }
 dependencies = [
+    { name = "httpx2" },
     { name = "pydantic-ai", extra = ["dbos"] },
     { name = "pyyaml" },
     { name = "typer" },
@@ -22,6 +23,7 @@ dev = [
 
 [package.metadata]
 requires-dist = [
+    { name = "httpx2" },
     { name = "pydantic-ai", extras = ["dbos"] },
     { name = "pyyaml" },
     { name = "typer" },
