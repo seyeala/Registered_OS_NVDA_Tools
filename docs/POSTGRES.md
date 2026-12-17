@@ -26,12 +26,14 @@ Postgres is published on `127.0.0.1` only (port `AGENT_RT_PG_PORT`, default 5432
 
 | Name | Needed by | Meaning |
 |---|---|---|
-| `POSTGRES_PASSWORD` | both profiles | Password for the `agent_rt` Postgres user. Compose refuses to start without it. Choose your own; if it contains URL special characters (`@ : / ? # %`), percent-encode it wherever you put it in a URL. |
+| `POSTGRES_PASSWORD` | both profiles | Password for the `agent_rt` Postgres user. Compose refuses to start without it, and every Compose command for this project needs it, `down` included. Choose your own, using **URL-safe characters only** (letters, digits, `-`, `.`, `_`, `~`), for example `openssl rand -hex 24`. See below. |
 | `AGENT_RT_PG_PORT` | both profiles (optional) | Host port for Postgres, default 5432 |
-| `AGENT_RT_TEST_DATABASE_URL` | tests (optional) | A Postgres **server** URL. When set, the engine tests use Postgres instead of SQLite |
+| `AGENT_RT_TEST_DATABASE_URL` | tests (optional) | A Postgres **server** URL; its database part is ignored. When set, the engine tests use Postgres instead of SQLite |
 | Provider variables (`NVIDIA_API_KEY`, ...) | `worker` profile | Read from `.env` if it exists; the sample config's demo agent needs none |
 
 The worker container gets `DBOS_SYSTEM_DATABASE_URL=postgresql://agent_rt:<password>@postgres:5432/agent_runtime` from `compose.yaml`, and reads its configuration from `./config`, mounted read-only at `/app/config`.
+
+**Why URL-safe only.** The same `POSTGRES_PASSWORD` value is the server's password and is pasted unencoded into that URL (and into the URLs in the commands below). A character such as `@`, `:`, `/`, `?`, `#` or `%` breaks the URL; percent-encoding it does not help either, because the server would then store the encoded text as the password while the URL decodes it to something else.
 
 ## Linux
 
@@ -45,7 +47,7 @@ docker compose --profile db ps   # wait for "healthy"
 
 ### Run the Postgres tests
 
-`AGENT_RT_TEST_DATABASE_URL` names the server and an existing database to connect to (normally `postgres`). Each test gets a new database called `agent_rt_test_<random>` on that server and drops it afterwards (`DROP DATABASE ... WITH (FORCE)`), so the tests never touch `agent_runtime` or each other. The Compose user `agent_rt` is a superuser, so it may create databases; another user needs `CREATEDB`.
+`AGENT_RT_TEST_DATABASE_URL` names the server, user and password; the database part of the URL is ignored (writing `/postgres` is a harmless convention). Each test gets a new database called `agent_rt_test_<random>` on that server and drops it afterwards (`DROP DATABASE ... WITH (FORCE)`), so the tests never touch `agent_runtime` or each other. DBOS creates and drops these databases through the server's `postgres` database, whatever the URL says, so the user must be able to connect to `postgres` and needs `CREATEDB`. The Compose user `agent_rt` is a superuser, so it has both.
 
 ```bash
 set -a; source .env; set +a
@@ -85,6 +87,11 @@ The CLI on the host works too, with `DBOS_SYSTEM_DATABASE_URL` set as in the pre
 docker compose --profile worker down        # keep the data volume
 docker compose --profile worker down -v     # also delete the data volume
 ```
+
+Two traps:
+
+- **Always pass a profile.** Every service in `compose.yaml` belongs to a profile, so `ps`, `logs` and `down` without `--profile` see no services. A plain `docker compose down -v` exits 0, prints nothing and leaves the containers and the `agent-runtime_pgdata` volume in place. `--profile worker` covers both services (Postgres is in both profiles); `COMPOSE_PROFILES=db,worker` in the environment works too.
+- **Keep `POSTGRES_PASSWORD` set for teardown.** Compose interpolates the whole file for every command, so `down` fails with `required variable POSTGRES_PASSWORD is missing a value` if neither the environment nor `.env` provides it.
 
 ## Windows with WSL2 (not yet verified)
 

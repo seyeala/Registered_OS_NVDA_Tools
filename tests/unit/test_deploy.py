@@ -17,6 +17,15 @@ from tests.conftest import fresh_database_url
 
 ROOT = Path(__file__).resolve().parents[2]
 
+# An ENV or ARG instruction that mentions a secret-like name. Match against _instructions().
+SECRET_BUILD_VAR = re.compile(r"^\s*(ENV|ARG)\s.*(KEY|TOKEN|SECRET|PASSWORD)", re.M | re.I)
+
+
+def _instructions(dockerfile: str) -> str:
+    """One Dockerfile instruction per line: drop comment and blank lines, join continuations."""
+    text = re.sub(r"^\s*(#.*)?\n", "", dockerfile, flags=re.M)
+    return re.sub(r"\\[ \t]*\r?\n", " ", text)
+
 
 @pytest.fixture(scope="module")
 def compose() -> dict:
@@ -32,6 +41,15 @@ def test_profiles(compose: dict) -> None:
     assert in_profile == {"db": {"postgres"}, "worker": {"postgres", "worker"}}
     assert services["worker"]["depends_on"]["postgres"]["condition"] == "service_healthy"
     assert "healthcheck" in services["postgres"]
+
+
+def test_healthchecks_probe_tcp(compose: dict) -> None:
+    """pg_isready on the Unix socket passes during first-start init, before TCP is up."""
+    probe = compose["services"]["postgres"]["healthcheck"]["test"]
+    assert "-h" in probe and probe[probe.index("-h") + 1] == "127.0.0.1"
+    ci = yaml.safe_load((ROOT / ".github" / "workflows" / "ci.yml").read_text())
+    options = ci["jobs"]["postgres"]["services"]["postgres"]["options"]
+    assert '--health-cmd "pg_isready -h 127.0.0.1 ' in options
 
 
 def test_published_ports_are_loopback_only(compose: dict) -> None:
@@ -53,7 +71,14 @@ def test_dockerfile_rules() -> None:
     assert "uv sync --locked --no-dev" in text
     users = re.findall(r"^USER\s+(\S+)", text, flags=re.M)
     assert users and users[-1] not in ("root", "0"), "final stage must run as non-root"
-    assert not re.search(r"^(ENV|ARG)\s.*(KEY|TOKEN|SECRET|PASSWORD)", text, flags=re.M | re.I)
+    assert not SECRET_BUILD_VAR.search(_instructions(text))
+
+
+def test_secret_check_reads_whole_instructions() -> None:
+    """A secret on a continuation line, even after a comment line, is still caught."""
+    hidden = "FROM x\nENV A=1 \\\n# note\n    NVIDIA_API_KEY=x\nRUN true\n"
+    assert SECRET_BUILD_VAR.search(_instructions(hidden))
+    assert not SECRET_BUILD_VAR.search(_instructions("FROM x\nENV A=1 \\\n    B=2\n"))
 
 
 def test_dockerignore_keeps_secrets_out() -> None:

@@ -20,7 +20,8 @@ os.environ["PYDANTIC_AI_NO_VERSION_CHECK"] = "1"
 SAMPLE_CONFIG = Path(__file__).resolve().parents[1] / "config"
 
 # A Postgres server URL, e.g. postgresql://USER:PASSWORD@localhost:5432/postgres. When set,
-# engine tests run against Postgres instead of SQLite (see docs/POSTGRES.md).
+# engine tests run against Postgres instead of SQLite (see docs/POSTGRES.md). Its database part
+# is ignored: each test names its own, and DBOS creates and drops it via the `postgres` database.
 TEST_DATABASE_ENV = "AGENT_RT_TEST_DATABASE_URL"
 
 
@@ -64,7 +65,13 @@ def fresh_database_url(server: str) -> str:
 
 
 def _drop_postgres(url: str) -> None:
-    """Drop the system database ``url`` names (DROP DATABASE IF EXISTS ... WITH (FORCE))."""
+    """Drop the system database ``url`` names (DROP DATABASE IF EXISTS ... WITH (FORCE)).
+
+    A test fixture, not runtime code: the "dbos only in engine/" import rule governs
+    ``src/agent_runtime`` (tests/unit/test_import_rules.py), as tests already import
+    ``pydantic_ai.models.function``. Using DBOS's own reset drops exactly what DBOS created.
+    See ADR-0006.
+    """
     from dbos import DBOS
 
     DBOS.reset_system_database(system_database_url=url)
