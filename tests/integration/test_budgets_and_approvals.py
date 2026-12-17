@@ -20,6 +20,7 @@ from collections.abc import Callable, Iterator
 from pathlib import Path
 
 import pytest
+from dbos._dbos import _get_dbos_instance
 
 from agent_runtime import api, engine
 from agent_runtime.contracts import (
@@ -342,7 +343,7 @@ def test_no_decision_in_time_denies_the_call(
 
 
 def test_cancel_a_waiting_task_ends_its_wait(
-    worker: TaskEngine, cfg: RuntimeConfig, notes: Path, caplog: pytest.LogCaptureFixture
+    worker: TaskEngine, cfg: RuntimeConfig, notes: Path
 ) -> None:
     task_id = submit(worker, cfg, "test.notary")
     wait_for(worker, task_id, waiting)
@@ -350,7 +351,7 @@ def test_cancel_a_waiting_task_ends_its_wait(
     assert api.cancel(task_id, engine=worker).state is TaskState.cancelled
     # cancel() also ends the wait, so the worker drops the run now, not at the approval
     # timeout.
-    wait_until_dropped(caplog, worker, task_id)
+    wait_until_dropped(worker, task_id)
     assert worker.status(task_id).state is TaskState.cancelled
     with pytest.raises(ApprovalError, match=r"not waiting for an approval \(state: cancelled\)"):
         api.approve(task_id, approve=["note-1"], engine=worker)
@@ -363,24 +364,29 @@ def workflow_status(eng: TaskEngine, task_id: str) -> str:
     return description.status.name
 
 
-def dropped(caplog: pytest.LogCaptureFixture, eng: TaskEngine, task_id: str) -> bool:
-    """Whether the worker ``eng`` dropped the task's run: DBOS logs that the run no longer owns
-    its (cancelled) workflow once the run's wait ends. On Temporal the workflow execution has
-    closed and the worker's workflow cache no longer holds the run."""
+def dropped(eng: TaskEngine, task_id: str) -> bool:
+    """Whether the worker ``eng`` dropped the task's run. On DBOS no execution of the task's
+    workflow runs in this process any more: one that ends, or that gives up its cancelled
+    workflow, leaves DBOS's set of active executions. A run gives up its workflow in one of two
+    ways, depending on where the cancellation finds it (a recorded step failing the owner check,
+    or a wait DBOS refuses to start), and DBOS logs each differently, so a log line is no
+    reliable sign. On Temporal the workflow execution has closed and the worker's workflow cache
+    no longer holds the run."""
     if ENGINE_UNDER_TEST == "temporal":
         _, description = eng._run(eng._describe(task_id))  # type: ignore[attr-defined]
         # temporalio keeps no public view of its cache: its running workflows, by run id.
         cached = eng._worker._workflow_worker._running_workflows  # type: ignore[attr-defined]
         return description.status.name != "RUNNING" and description.run_id not in cached
-    return any(
-        task_id in r.getMessage() and "no longer owned" in r.getMessage() for r in caplog.records
-    )
+    # DBOS keeps no public view of its running executions: its active set, by workflow id.
+    return not _get_dbos_instance()._active_workflows_set.is_active(task_id)
 
 
-def wait_until_dropped(caplog: pytest.LogCaptureFixture, eng: TaskEngine, task_id: str) -> None:
+def wait_until_dropped(eng: TaskEngine, task_id: str) -> None:
     deadline = time.monotonic() + 30
-    while not dropped(caplog, eng, task_id):
-        assert time.monotonic() < deadline, "the worker still waits for the cancelled task"
+    while not dropped(eng, task_id):
+        assert time.monotonic() < deadline, (
+            f"the worker still waits for the cancelled task: {eng.status(task_id)}"
+        )
         time.sleep(0.1)
 
 
@@ -388,7 +394,6 @@ def test_cancel_ends_the_wait_of_a_task_that_timed_out_waiting(
     worker: TaskEngine,
     cfg: RuntimeConfig,
     notes: Path,
-    caplog: pytest.LogCaptureFixture,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     monkeypatch.setattr(engine_module(), "SECONDS_PER_MINUTE", 2)
@@ -397,19 +402,19 @@ def test_cancel_ends_the_wait_of_a_task_that_timed_out_waiting(
     assert wait_for(worker, task_id, settled, timeout=30).state is TaskState.timed_out
     # Neither timeout drops the run from the worker (a known limitation, see ADR-0005 and
     # ADR-0008) ...
-    assert not dropped(caplog, worker, task_id)
+    assert not dropped(worker, task_id)
     if ENGINE_UNDER_TEST == "temporal":
         # ... but on Temporal the server closed the workflow, so nothing can resume the wait;
         # the worker keeps the closed run in its workflow cache, idle, until it is evicted.
         # cancel() has nothing to end.
         assert workflow_status(worker, task_id) == "TIMED_OUT"
         assert api.cancel(task_id, engine=worker).state is TaskState.timed_out
-        assert not dropped(caplog, worker, task_id)
+        assert not dropped(worker, task_id)
     else:
         # ... and on DBOS the wait stays parked; cancel() ends it, and the task still reports
         # that it timed out.
         assert api.cancel(task_id, engine=worker).state is TaskState.timed_out
-        wait_until_dropped(caplog, worker, task_id)
+        wait_until_dropped(worker, task_id)
     assert worker.status(task_id).state is TaskState.timed_out
     with pytest.raises(ApprovalError, match=r"not waiting for an approval \(state: timed_out\)"):
         api.approve(task_id, approve=["note-1"], engine=worker)
