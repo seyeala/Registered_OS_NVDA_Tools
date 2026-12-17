@@ -1,8 +1,13 @@
 # Autonomous agent runtime and registered capabilities — provisional plan
 
-**Revision:** v0.2 (2026-12-16)  
+**Revision:** v0.3 (2026-12-16)  
 **Status:** Draft; subject to change following evaluation, review and testing.  
 **Scope:** Public architecture and implementation plan, not an implementation or deployment authorization.
+
+## Changes in v0.3
+
+- **Day-one spike added ahead of P1** (section 14): one working prototype on Pydantic AI + DBOS with SQLite, built in a day. The Temporal arm becomes a later check, run only if DBOS falls short.
+- **Execution modes noted for later** (section 18): saved, versioned orchestration presets such as `fast`, `pro` or `slow`, chosen at task submission, with per-task overrides. Not part of the spike.
 
 ## Changes in v0.2
 
@@ -243,7 +248,7 @@ Operations are introduced in two steps so that the contract is not frozen ahead 
 
 | Operation | Purpose |
 |---|---|
-| agent_task.create | Submit a durable task; returns an opaque task ID |
+| agent_task.create | Submit a durable task; returns an opaque task ID. Later accepts an optional `mode` and `overrides` (section 18) |
 | agent_task.status | State, last progress, staleness and usage summary |
 | agent_task.cancel | Request cooperative cancellation |
 | agent_task.result | Read authorized results and artifact references |
@@ -336,12 +341,13 @@ This repository can retain the public capability catalog, provider manifests, ex
 ## 14. Implementation sequence and evaluation gates
 
 1. **P0 — Thin contract and inventory:** fix only the four core task operations and the core registry fields; identify existing workspace services and boundaries privately; review current upstream releases/licences; define the P1 reference task and scoring sheet; settle the public/private documentation split.
-2. **P1 — Two-arm engine comparison (timebox: two weeks):** run the same reference task with (A) Pydantic AI + DBOS and (B) Pydantic AI + Temporal, same harness, same agent code. Reference task: a multi-turn agent with at least two tool calls on a free NVIDIA Build model and on DeepSeek; submit, disconnect the client, kill the worker mid-run, restart, then cancel a second run. Score each arm on: recovery correctness, cancellation correctness, duplicate side effects (must be zero), idle RAM/CPU, install steps on Linux and Windows/WSL2, lines of custom glue code, and quality of upstream status/UI. Decision rule: choose the arm that passes all correctness checks; if both pass, choose the smaller footprint unless a required extended operation is only available in the other. Record the result as an ADR.
-3. **P2 — Portable minimum runtime:** lock selected dependencies, ship one agent and provider registry, MCP tool registration, local CLI/API, Docker Compose profiles, and automated Windows/WSL and Linux compatibility checks.
-4. **P3 — Durable lifecycle:** implement only integration gaps for task creation/list/status, heartbeats, cancellation, safe pause/resume, retries, scheduling, approvals, budgets and artifact retrieval. Prove crash recovery and external-effect reconciliation.
-5. **P4 — Distributed workers:** integrate authorized Windows and CH adapters, target selection, target-specific permissions, machine/worker liveness and disconnection handling.
-6. **P5 — Capability expansion:** register NVIDIA tier 1 and non-NVIDIA tools, specialized agents, embeddings/reranking, local inference, and optional observability/sandbox components. Evaluate NeMo Fabric here for registering coding-agent harnesses; it must prove recovery across the harness boundary. Optional one-day look at NeMo Helix. Validate each independently.
-7. **P6 — Reviewed integration and deployment:** additive MCP task catalog, release packaging, rollback plan, private deployment configuration, end-to-end acceptance. No production activation until explicit review and approval.
+2. **Spike — Day-one working prototype (one day):** build one arm only, Pydantic AI + DBOS on a SQLite file; no Temporal server, PostgreSQL or Docker. Contents: one agent; two tools (one typed Python function, one MCP tool); two providers switched by configuration (NVIDIA Build and DeepSeek through the OpenAI-compatible interface, keys from environment variables); a small CLI with the four core operations; and one demonstration: submit a task, kill the worker mid-run, restart, and see the task resume and finish. Deferred: the Temporal arm, the full registry schema, permissions, budgets, approvals, distributed workers, workspace integrations, Docker packaging and formal Windows/Linux parity tests. The spike shows the approach works; it is not a production-readiness claim, and it selects DBOS provisionally without having tested the alternative.
+3. **P1 — Engine confirmation (timebox: two weeks; run only if the spike exposes a DBOS gap or before any production use):** run the same reference task with (A) Pydantic AI + DBOS and (B) Pydantic AI + Temporal, same harness, same agent code. Reference task: a multi-turn agent with at least two tool calls on a free NVIDIA Build model and on DeepSeek; submit, disconnect the client, kill the worker mid-run, restart, then cancel a second run. Score each arm on: recovery correctness, cancellation correctness, duplicate side effects (must be zero), idle RAM/CPU, install steps on Linux and Windows/WSL2, lines of custom glue code, and quality of upstream status/UI. Decision rule: choose the arm that passes all correctness checks; if both pass, choose the smaller footprint unless a required extended operation is only available in the other. Record the result as an ADR.
+4. **P2 — Portable minimum runtime:** lock selected dependencies, ship one agent and provider registry, MCP tool registration, local CLI/API, Docker Compose profiles, and automated Windows/WSL and Linux compatibility checks.
+5. **P3 — Durable lifecycle:** implement only integration gaps for task creation/list/status, heartbeats, cancellation, safe pause/resume, retries, scheduling, approvals, budgets and artifact retrieval. Prove crash recovery and external-effect reconciliation.
+6. **P4 — Distributed workers:** integrate authorized Windows and CH adapters, target selection, target-specific permissions, machine/worker liveness and disconnection handling.
+7. **P5 — Capability expansion:** register NVIDIA tier 1 and non-NVIDIA tools, specialized agents, embeddings/reranking, local inference, and optional observability/sandbox components. Evaluate NeMo Fabric here for registering coding-agent harnesses; it must prove recovery across the harness boundary. Optional one-day look at NeMo Helix. Validate each independently.
+8. **P6 — Reviewed integration and deployment:** additive MCP task catalog, release packaging, rollback plan, private deployment configuration, end-to-end acceptance. No production activation until explicit review and approval.
 
 ## 15. Mandatory acceptance criteria
 
@@ -393,3 +399,35 @@ All links are public upstream reference candidates. Product capabilities, availa
 - **Licence for this public repository.** No LICENSE file exists yet; until one is added, default copyright applies and others cannot reuse the content. Owner decision.
 - **Engine selection.** Decided by P1; see `docs/adr/0001-p1-two-arm-engine-comparison.md`.
 - **Whether a separate runtime repository is created**, and when (section 1).
+
+## 18. Execution modes (noted; implement after the spike)
+
+**Idea.** The same task and the same tools can be run by different, pre-set agent orchestrations. The submitter picks one by name at submission, for example `fast`, `standard`, `pro` or `slow`. Modes are saved, versioned, testable, and new ones can be added without changing core code.
+
+**How it works.**
+
+- **A mode is a saved configuration file**, one per mode and version (for example `modes/pro.v1.yaml`), registered like a capability and moving through the same statuses (proposed, tested, enabled).
+- **Each mode points to an orchestration pattern plus parameters.** Patterns are a small library of workflow functions, for example: `single` (one agent loop); `plan-execute-review` (planner, executor, reviewer); `parallel-judge` (several candidates run in parallel, a judge picks or merges); `iterative-refine` (repeat until a check passes or the budget ends).
+- **Parameters a mode sets:** model profile per role, reasoning effort, step/token/time/cost budgets, number of candidates or review passes, verification steps, and where approvals are required.
+- **Tools and permissions do not change with the mode.** A mode may narrow the tool set but never widen it.
+- **Submission:** `agent_task.create` takes `mode: pro` (default `standard`). The task records the exact mode ID and version, so a run is reproducible after the mode is later edited.
+- **Micro-management:** `overrides` on the same call adjust individual parameters for one task, for example a different model for the reviewer role, a lower step budget, skipping the review pass, or pausing for approval between stages. Overrides are validated against the mode's schema and cannot exceed policy limits or the task budget.
+- **Testing a mode:** run the reference task set under each mode and record quality score, cost, time and failure rate. A mode becomes `enabled` only with recorded results. This also makes modes comparable with each other.
+
+Illustrative schema (not executable yet):
+
+```yaml
+id: mode.pro
+version: 1
+pattern: plan-execute-review
+roles:
+  planner:  {model_profile: reasoning-large, effort: high}
+  executor: {model_profile: coding-default}
+  reviewer: {model_profile: reasoning-large, passes: 2}
+budgets: {max_steps: 80, max_minutes: 60, max_cost_usd: 2.00}
+approvals: {before_write_effects: policy}
+overridable: [roles.*.model_profile, roles.reviewer.passes, budgets.*, approvals.*]
+status: proposed
+```
+
+**Constraints.** The task engine stays the only lifecycle owner; a pattern is workflow code inside it, not a second scheduler. Child agents inside a pattern draw from the parent task's budget. Start with two modes (`standard` on the `single` pattern, `pro` on `plan-execute-review`) and add more only with test results.

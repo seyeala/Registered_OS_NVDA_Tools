@@ -19,7 +19,7 @@ P1 compares exactly two arms with the same harness and the same agent code:
 - **A:** Pydantic AI + DBOS
 - **B:** Pydantic AI + Temporal
 
-The reference task, scoring sheet, timebox and decision rule are defined in section 14 of the plan. NeMo Fabric moves to P5 as an optional integration. NeMo Helix is limited to an optional one-day look.
+The reference task, scoring sheet, timebox and decision rule are defined in section 14 of the plan. As of plan v0.3, a one-day spike on arm A runs first; arm B is run only if the spike exposes a gap or before any production use. NeMo Fabric moves to P5 as an optional integration. NeMo Helix is limited to an optional one-day look.
 
 ## Consequences
 
