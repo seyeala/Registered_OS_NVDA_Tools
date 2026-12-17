@@ -16,6 +16,7 @@ agent-rt-mcp = "agent_runtime.mcp_server:main"
 
 [dependency-groups]
 dev = [
+    "pydantic-evals",
     "pytest",
     "pytest-asyncio",
     "ruff",
