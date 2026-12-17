@@ -67,5 +67,5 @@ Record pass/fail per tool here, with the date and model ID. Keep raw logs, endpo
 
 | Date | Tool | Model | Result |
 |---|---|---|---|
-| — | nvidia.semantic_search | — | not yet run |
-| — | nvidia.rerank | — | not yet run |
+| 2026-12-17 | nvidia.semantic_search | nvidia/nemotron-3.5-embed-8b | PASS (answering passage ranked first, similarity 0.61) |
+| 2026-12-17 | nvidia.rerank | nvidia/nemotron-3.5-rerank-8b | PASS (answering passage ranked first) |
