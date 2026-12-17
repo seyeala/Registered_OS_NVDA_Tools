@@ -2,7 +2,8 @@
 WP13 adds agent_task.approve.
 
 The MCP server runs as a stdio subprocess, exactly as an MCP host would start it. The worker
-runs in this process on a temporary SQLite file that both share.
+runs in this process on a temporary SQLite file that both share (with ``ENGINE=temporal``: on
+the Temporal namespace both use, see tests/conftest.py).
 """
 
 from __future__ import annotations
@@ -26,8 +27,7 @@ from mcp.client.stdio import StdioServerParameters, get_default_environment, std
 from agent_runtime import engine
 from agent_runtime.contracts import RuntimeConfig, TaskResult, TaskStatus
 from agent_runtime.demo.tools import NOTES_ENV
-from agent_runtime.engine.dbos_engine import DBOSEngine
-from tests.conftest import SAMPLE_CONFIG
+from tests.conftest import ENGINE_CLASSES, ENGINE_UNDER_TEST, SAMPLE_CONFIG, engine_class
 
 ROOT = Path(__file__).resolve().parents[2]
 TOOLS = {
@@ -38,22 +38,23 @@ TOOLS = {
     "agent_task.approve",
 }
 SERVER = [sys.executable, "-m", "agent_runtime.mcp_server"]
-# The server's main(), with DBOSEngine.shutdown wrapped to report on stderr what it released.
-PROBED_SERVER = """\
+# The server's main(), with the engine's shutdown wrapped to report on stderr what it released.
+ENGINE_MODULE = f"agent_runtime.engine.{ENGINE_UNDER_TEST}_engine"
+PROBED_SERVER = f"""\
 import os, sys
 from agent_runtime import mcp_server
-from agent_runtime.engine.dbos_engine import DBOSEngine
+from {ENGINE_MODULE} import {ENGINE_CLASSES[ENGINE_UNDER_TEST]} as Engine
 
-shutdown = DBOSEngine.shutdown
+shutdown = Engine.shutdown
 
 def reporting_shutdown(self):
     opened = self._client is not None
     shutdown(self)
-    print(f"engine shutdown: client opened={opened} released={self._client is None}",
+    print(f"engine shutdown: client opened={{opened}} released={{self._client is None}}",
           file=sys.stderr, flush=True)
 
-DBOSEngine.shutdown = reporting_shutdown
-print(f"server pid {os.getpid()}", file=sys.stderr, flush=True)
+Engine.shutdown = reporting_shutdown
+print(f"server pid {{os.getpid()}}", file=sys.stderr, flush=True)
 mcp_server.main()
 """
 # Runs the probed server, then reports its exit code on stderr. The stdio client kills the
@@ -70,26 +71,32 @@ REPORTING_SERVER = [
 RELEASED = "engine shutdown: client opened=True released=True"
 
 
+# The engine under test and, for Temporal, where its server and namespace are.
+ENGINE_ENV = ("ENGINE", "TEMPORAL_ADDRESS", "TEMPORAL_NAMESPACE", "TEMPORAL_TASK_QUEUE")
+
+
 def server_env(url: str, config_dir: Path = SAMPLE_CONFIG) -> dict[str, str]:
     """Only what the server needs; the stdio client adds PATH, HOME and the like."""
     return {
         "AGENT_RT_CONFIG": str(config_dir),
         "DBOS_SYSTEM_DATABASE_URL": url,
         "PYDANTIC_AI_NO_VERSION_CHECK": "1",
-    }
+    } | {name: os.environ[name] for name in ENGINE_ENV if os.environ.get(name)}
 
 
 @pytest.fixture
-def worker(sample_config: RuntimeConfig, tmp_path: Path) -> Iterator[str]:
+def worker(
+    sample_config: RuntimeConfig, tmp_path: Path, temporal_scope: str | None
+) -> Iterator[str]:
     """A worker serving the task queue; yields the system database URL."""
     url = f"sqlite:///{tmp_path / 'sys.sqlite'}"
-    eng = engine.create(sample_config, url, name="dbos")
-    assert isinstance(eng, DBOSEngine)
+    eng = engine.create(sample_config, url, name=ENGINE_UNDER_TEST)
+    assert isinstance(eng, engine_class())
     eng.start()
     try:
         yield url
     finally:
-        eng.shutdown()
+        eng.shutdown()  # type: ignore[attr-defined]
 
 
 @pytest.fixture

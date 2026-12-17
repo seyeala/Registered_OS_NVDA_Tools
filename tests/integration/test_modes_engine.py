@@ -1,4 +1,5 @@
-"""WP11: standard and pro through the DBOS engine, in-process on a temporary SQLite file.
+"""WP11: standard and pro through the DBOS engine, in-process on a temporary SQLite file
+(with ``ENGINE=temporal``: through the Temporal engine, see tests/conftest.py).
 
 The first test uses the sample configuration (TestModel agents with the demo tools). The
 others use scripted FunctionModel agents (tests/scripted_models.py) under the same agent ids,
@@ -18,27 +19,30 @@ from agent_runtime import api, engine
 from agent_runtime.contracts import (
     ConfigError,
     RuntimeConfig,
+    TaskEngine,
     TaskRequest,
     TaskResult,
     TaskState,
     TaskStatus,
 )
-from agent_runtime.engine.dbos_engine import DBOSEngine
 from tests import scripted_models
+from tests.conftest import ENGINE_UNDER_TEST, engine_class
 
 
-def start_worker(cfg: RuntimeConfig, tmp_path: Path) -> Iterator[DBOSEngine]:
-    eng = engine.create(cfg, f"sqlite:///{tmp_path / 'sys.sqlite'}", name="dbos")
-    assert isinstance(eng, DBOSEngine)
+def start_worker(cfg: RuntimeConfig, tmp_path: Path) -> Iterator[TaskEngine]:
+    eng = engine.create(cfg, f"sqlite:///{tmp_path / 'sys.sqlite'}", name=ENGINE_UNDER_TEST)
+    assert isinstance(eng, engine_class())
     eng.start()
     try:
         yield eng
     finally:
-        eng.shutdown()
+        eng.shutdown()  # type: ignore[attr-defined]
 
 
 @pytest.fixture
-def worker(sample_config: RuntimeConfig, tmp_path: Path) -> Iterator[DBOSEngine]:
+def worker(
+    sample_config: RuntimeConfig, tmp_path: Path, temporal_scope: str | None
+) -> Iterator[TaskEngine]:
     yield from start_worker(sample_config, tmp_path)
 
 
@@ -48,14 +52,16 @@ def scripted(sample_config: RuntimeConfig) -> RuntimeConfig:
 
 
 @pytest.fixture
-def scripted_worker(scripted: RuntimeConfig, tmp_path: Path) -> Iterator[DBOSEngine]:
+def scripted_worker(
+    scripted: RuntimeConfig, tmp_path: Path, temporal_scope: str | None
+) -> Iterator[TaskEngine]:
     scripted_models.CALLS.clear()
     yield from start_worker(scripted, tmp_path)
     scripted_models.CALLS.clear()
 
 
 def run_task(
-    eng: DBOSEngine, cfg: RuntimeConfig, mode: str, timeout: float = 60, **overrides: Any
+    eng: TaskEngine, cfg: RuntimeConfig, mode: str, timeout: float = 60, **overrides: Any
 ) -> tuple[TaskStatus, TaskResult]:
     request = TaskRequest(
         agent="demo.assistant", input="Explain durable execution.", mode=mode, overrides=overrides
@@ -72,7 +78,7 @@ def run_task(
     return status, api.result(task_id, engine=eng)
 
 
-def test_same_input_under_standard_and_pro(worker: DBOSEngine, sample_config: RuntimeConfig):
+def test_same_input_under_standard_and_pro(worker: TaskEngine, sample_config: RuntimeConfig):
     standard_status, standard = run_task(worker, sample_config, "standard")
     pro_status, pro = run_task(worker, sample_config, "pro")
 
@@ -86,7 +92,7 @@ def test_same_input_under_standard_and_pro(worker: DBOSEngine, sample_config: Ru
 
 
 def test_pro_runs_every_role_and_counts_their_usage(
-    scripted_worker: DBOSEngine, scripted: RuntimeConfig
+    scripted_worker: TaskEngine, scripted: RuntimeConfig
 ) -> None:
     _, standard = run_task(scripted_worker, scripted, "standard")
     assert standard.output == "draft v1"
@@ -114,7 +120,7 @@ def test_pro_runs_every_role_and_counts_their_usage(
     ids=["review_rounds", "reviewer_agent"],
 )
 def test_allowed_override_changes_behaviour(
-    scripted_worker: DBOSEngine,
+    scripted_worker: TaskEngine,
     scripted: RuntimeConfig,
     overrides: dict[str, Any],
     output: str,
@@ -128,7 +134,7 @@ def test_allowed_override_changes_behaviour(
 
 
 def test_disallowed_override_is_rejected(
-    scripted_worker: DBOSEngine, scripted: RuntimeConfig
+    scripted_worker: TaskEngine, scripted: RuntimeConfig
 ) -> None:
     request = TaskRequest(
         agent="demo.assistant", input="x", mode="pro", overrides={"roles.planner.agent": "x"}

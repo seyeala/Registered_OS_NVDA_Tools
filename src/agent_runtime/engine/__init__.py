@@ -1,4 +1,7 @@
-"""Engine registry. ``ENGINE`` (default ``dbos``) selects the implementation."""
+"""Engine registry. ``ENGINE`` (default ``dbos``) selects the implementation.
+
+``temporal`` is imported only when selected, so a DBOS deployment never loads ``temporalio``.
+"""
 
 from __future__ import annotations
 
@@ -14,7 +17,14 @@ __all__ = ["EngineFactory", "create", "names", "register", "serve"]
 
 EngineFactory = Callable[[RuntimeConfig, str], TaskEngine]
 
-_ENGINES: dict[str, EngineFactory] = {"dbos": DBOSEngine}
+
+def _temporal(config: RuntimeConfig, database_url: str) -> TaskEngine:
+    from agent_runtime.engine.temporal_engine import TemporalEngine
+
+    return TemporalEngine(config, database_url)
+
+
+_ENGINES: dict[str, EngineFactory] = {"dbos": DBOSEngine, "temporal": _temporal}
 
 
 def register(name: str) -> Callable[[EngineFactory], EngineFactory]:

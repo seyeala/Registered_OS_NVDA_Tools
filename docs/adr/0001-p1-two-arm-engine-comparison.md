@@ -29,4 +29,55 @@ The reference task, scoring sheet, timebox and decision rule are defined in sect
 
 ## Evidence
 
-None yet. To be filled with a public summary of P1 results; raw logs and deployment details stay private.
+To be completed with a public summary of the P1 reference task (plan section 14); raw logs and deployment details stay private.
+
+### Both arms on one harness (WP15, 2026-12-17)
+
+Arm B now exists: `engine/temporal_engine.py` implements the same `TaskEngine` protocol as `engine/dbos_engine.py`, and `ENGINE` selects one. Agents, tools, patterns, modes, the CLI and the MCP server are the same code for both; ADR-0008 records arm B's design. Both arms pass the same engine tests: `tests/lifecycle` (4 tests) and `tests/integration` (53 tests), arm A on SQLite, arm B against a local Temporal dev server. This is engineering evidence from the test harness, not the reference task or its scoring sheet.
+
+Measured on one Linux development host (Python 3.12, `pydantic-ai` 2.82.0, `dbos` 3.8.0, `temporalio` 1.38.0, Temporal dev server from the `temporalio/temporal` image: CLI 1.10.2, server 1.32.3).
+
+**Setup and footprint**
+
+| | A: DBOS | B: Temporal |
+|---|---|---|
+| Server to run | None: a SQLite file, or a Postgres database (ADR-0006) | A Temporal server. Tests use the single-process dev server (192 MB image, in-memory store, about 55 MiB RSS when fresh, about 360 MiB after a few hundred test workflows). A production server with its own database was not measured. |
+| Python package | `dbos`: 3.2 MB installed | `temporalio` (13 MB wheel, 48 MB installed, 35 MB of it the Rust core) and `nexus-rpc` |
+| Idle worker process (lifecycle config) | 173 MiB RSS | 204 MiB RSS |
+| Worker start to "worker ready" | 2.0 s | 2.4 s |
+| Engine module | `dbos_engine.py`: 439 lines, 294 without docstrings, comments and blank lines | `temporal_engine.py`: 658 lines, 466 without |
+
+Arm B's module is larger mainly because DBOS gives a synchronous client and a database the client can read, while Temporal's client is async and its server holds the state: B adds an event-loop thread for synchronous callers, a memo-based view of progress and pending approvals, a signal that publishes them, and a history read to see whether a wait is already decided.
+
+**Recovery in the kill test** (`test_kill_and_resume`: the worker is killed with SIGKILL during the first of three tool calls that each sleep 2 s; a new worker is started at once; median of three runs, spread within 0.2 s)
+
+| | A: DBOS | B: Temporal |
+|---|---|---|
+| How it recovers | The new worker recovers its pending workflows at launch and runs the interrupted step again. | The server sees the interrupted activity miss its heartbeat (10 s timeout), retries it (1 s backoff) on a live worker, and that worker replays the history. |
+| Kill to the next tool call | 5.1 s | 14.1 s |
+| Kill to task completed | 9.0 s | 18.2 s |
+| Side effects | exactly three counter lines, one run id | exactly three counter lines, one run id |
+| Engine tests, wall time (4 lifecycle + 53 integration) | 184 s | 119 s (72 s + 47 s) |
+
+B's extra recovery time is mostly the heartbeat timeout, a setting (ADR-0008, point 9): shorter recovers sooner but retries activities of a worker that is only stalled. In this test both arms recover on the newly started worker; B would also retry the activity on a worker that was already running, A was tested only with recovery at worker launch.
+
+**Feature parity**
+
+| | A: DBOS | B: Temporal |
+|---|---|---|
+| Budgets | Task-wide `UsageLimits`; over budget fails naming the limit, usage spent is reported | Same |
+| Approvals | Wait recorded, survives restart, not asked twice; decide, deny, timeout, cancel; a decision is final even with no worker running | Same; a decision is seen in the workflow history instead of a workflow attribute |
+| Time limit (`max_minutes`) | DBOS workflow timeout, from dequeue, enforced by a worker; a timed-out task's wait stays parked until `cancel()` | Workflow execution timeout, from submission, enforced by the server also with no worker; ends the wait at once |
+| Cancel | Reported at once; takes effect at the next step; also fails a parked wait | Reported at once; takes effect at the worker's next activation, which also ends a wait |
+| Progress | Workflow events | Workflow memo |
+| Status without a worker | Yes (system database) | Yes (`describe` and history) |
+| Submit idempotency | Workflow id, kept as long as the database keeps the workflow | Workflow id, kept for the namespace's retention period |
+| Side-effecting tools | `checkpoint()` makes a DBOS step | Every tool call is an activity; `checkpoint()` is a no-op |
+| Failing tool or provider | The task fails (steps do not retry) | Retried up to 5 attempts, then the task fails |
+
+**Operational notes**
+
+- A needs only a database the application already runs; anyone with access to it can read tasks and resolve waits. B needs a Temporal server (and, in production, its database) to run, upgrade and back up; anyone who may signal workflows in the namespace can resolve waits.
+- Changing workflow code under running tasks: A pins `APP_VERSION`; B needs `workflow.patched()`, worker versioning, or a drained queue.
+- B keeps closed tasks only for the namespace's retention period, and bounds memo and history sizes; A keeps them until the database is cleaned.
+- B's `status()` makes one to three server calls (more for a long history: it reads the history while an approval request is published); A's makes a few database queries.

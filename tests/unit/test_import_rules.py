@@ -3,8 +3,8 @@
 Two rules are checked by parsing every module under ``src/agent_runtime``:
 
 1. Internal imports: a module may import only the internal modules listed for it.
-2. External homes: ``dbos`` only in ``engine``; provider classes only in ``models``;
-   MCP classes only in ``tools``; UI libraries only in their front end.
+2. External homes: ``dbos`` and ``temporalio`` only in ``engine``; provider classes only in
+   ``models``; MCP classes only in ``tools``; UI libraries only in their front end.
 """
 
 from __future__ import annotations
@@ -39,6 +39,7 @@ ALLOWED: dict[str, set[str]] = {
 # External module prefix -> internal modules allowed to import it.
 EXTERNAL_HOMES: dict[str, set[str]] = {
     "dbos": {"engine"},
+    "temporalio": {"engine"},
     "pydantic_ai.models": {"models"},
     "pydantic_ai.providers": {"models"},
     "pydantic_ai.mcp": {"tools"},

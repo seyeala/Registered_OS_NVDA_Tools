@@ -2,8 +2,9 @@
 
 The end-to-end test runs the script's ``main`` on scripted FunctionModel agents
 (tests/scripted_models.py) under the sample modes, with an in-process DBOS worker on a
-temporary SQLite file, so every figure in the table can be asserted exactly. The other tests
-drive one run against a stub engine to cover the states a scripted agent never reaches.
+temporary SQLite file (with ``ENGINE=temporal``: a Temporal worker, see tests/conftest.py), so
+every figure in the table can be asserted exactly. The other tests drive one run against a
+stub engine to cover the states a scripted agent never reaches.
 """
 
 from __future__ import annotations
@@ -110,6 +111,7 @@ def test_table_and_records_for_standard_and_pro(
     tasks_file: Path,
     capsys: pytest.CaptureFixture[str],
     monkeypatch: pytest.MonkeyPatch,
+    temporal_scope: str | None,  # the script's engine is $ENGINE
 ) -> None:
     config_dir = scripted_config_dir(tmp_path / "config")
     out, records = tmp_path / "results.md", tmp_path / "records"

@@ -2,13 +2,15 @@
 model adapters, then serves.
 
 With ``$ASK_LOG`` set, every call of the engine's approval handler appends a line to that file,
-so a test can count how often a task asked for a decision.
+so a test can count how often a task asked for a decision. The engine is ``$ENGINE`` (default
+DBOS), as in the worker itself.
 
 Run from the repository root: python -m tests.lifecycle.worker_entry
 """
 
 from __future__ import annotations
 
+import importlib
 import os
 from pathlib import Path
 
@@ -16,7 +18,6 @@ from pydantic_ai.messages import ModelMessage, ModelResponse, TextPart, ToolCall
 from pydantic_ai.models.function import AgentInfo, FunctionModel
 
 from agent_runtime import models, worker
-from agent_runtime.engine import dbos_engine
 from tests import scripted_models  # noqa: F401  (registers the "scripted" adapter)
 
 CALLS = 3
@@ -50,7 +51,10 @@ def _gated(provider, entry):
     return FunctionModel(gated)
 
 
-_ask = dbos_engine.ask_for_approval
+engine_module = importlib.import_module(
+    f"agent_runtime.engine.{os.environ.get('ENGINE') or 'dbos'}_engine"
+)
+_ask = engine_module.ask_for_approval
 
 
 async def _logged_ask(ctx, requests, token):
@@ -61,7 +65,7 @@ async def _logged_ask(ctx, requests, token):
 
 
 # Looked up when the engine builds the agents, so the worker below uses it.
-dbos_engine.ask_for_approval = _logged_ask
+engine_module.ask_for_approval = _logged_ask
 
 
 if __name__ == "__main__":

@@ -39,3 +39,28 @@ jobs:
       - uses: astral-sh/setup-uv@v6
       - run: uv sync --locked
       - run: uv run pytest -v tests/lifecycle tests/integration
+
+  # WP15: the same engine tests on the Temporal engine, against a Temporal dev server
+  # (in-memory, lives only for this job). Each test uses its own namespace (tests/conftest.py).
+  temporal:
+    runs-on: ubuntu-latest
+    env:
+      ENGINE: temporal
+      TEMPORAL_ADDRESS: localhost:7233
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v6
+      - run: uv sync --locked
+      - name: Start a Temporal dev server
+        # temporalio/temporal: Temporal CLI 1.10.2, server 1.32.3, pinned by digest.
+        run: |
+          docker run -d --name temporal -p 127.0.0.1:7233:7233 \
+            temporalio/temporal@sha256:ab03d4a30532dab7c630599232e4c85b860e8bc874e0d3cb839855d7c373ac00 \
+            server start-dev --ip 0.0.0.0
+          for _ in $(seq 60); do
+            if docker exec temporal temporal operator cluster health; then exit 0; fi
+            sleep 1
+          done
+          docker logs temporal
+          exit 1
+      - run: uv run pytest -v tests/lifecycle tests/integration

@@ -7,7 +7,9 @@ call; a new worker recovers the task and finishes it.
 WP13: a task waiting for an approval survives SIGKILL too, and is not asked again.
 
 The system database is a SQLite file, or a fresh Postgres database when
-``$AGENT_RT_TEST_DATABASE_URL`` is set (see the ``system_database_url`` fixture).
+``$AGENT_RT_TEST_DATABASE_URL`` is set (see the ``system_database_url`` fixture). With
+``ENGINE=temporal`` the same tests run on the Temporal engine, each in a fresh namespace on the
+server at ``$TEMPORAL_ADDRESS`` (the ``temporal_scope`` fixture).
 """
 
 from __future__ import annotations
@@ -122,6 +124,10 @@ def test_kill_and_resume(env: Env, client: tuple[RuntimeConfig, TaskEngine]) -> 
     assert result.output == "counted 3"
     numbers = [line.split()[0] for line in env.lines()]
     assert numbers == ["1", "2", "3"], env.lines()  # exactly three: no step ran twice
+    # The tool keys on run_id:run_step:tool_call_id. The recovered run has the run id the
+    # first worker drew, so the key of a step that runs again stays the same.
+    run_ids = {line.split()[1].rsplit(":", 2)[0] for line in env.lines()}
+    assert len(run_ids) == 1, env.lines()
 
 
 def test_kill_and_resume_pro_mode(env: Env, client: tuple[RuntimeConfig, TaskEngine]) -> None:

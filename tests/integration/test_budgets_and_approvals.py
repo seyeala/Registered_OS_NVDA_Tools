@@ -1,4 +1,5 @@
-"""WP13: budgets, max_minutes and approvals through the DBOS engine, worker in-process.
+"""WP13: budgets, max_minutes and approvals through the DBOS engine, worker in-process (with
+``ENGINE=temporal``: through the Temporal engine, see tests/conftest.py).
 
 Agents are scripted FunctionModels (tests/scripted_models.py):
 
@@ -27,14 +28,16 @@ from agent_runtime.contracts import (
     ModeDef,
     PendingApproval,
     RuntimeConfig,
+    TaskEngine,
     TaskRequest,
     TaskState,
     TaskStatus,
     ToolEntry,
 )
 from agent_runtime.engine import dbos_engine
-from agent_runtime.engine.dbos_engine import DBOSEngine, map_state
+from agent_runtime.engine.dbos_engine import map_state
 from tests import scripted_models
+from tests.conftest import ENGINE_UNDER_TEST, engine_class, engine_module
 from tests.scripted_models import NOTE, NOTE_2
 
 PENDING_NOTE = PendingApproval(tool_call_id="note-1", tool_name="save_note", args={"text": NOTE})
@@ -108,25 +111,25 @@ def cfg(sample_config: RuntimeConfig) -> RuntimeConfig:
     )
 
 
-def start_worker(cfg: RuntimeConfig, url: str) -> Iterator[DBOSEngine]:
-    eng = engine.create(cfg, url, name="dbos")
-    assert isinstance(eng, DBOSEngine)
+def start_worker(cfg: RuntimeConfig, url: str) -> Iterator[TaskEngine]:
+    eng = engine.create(cfg, url, name=ENGINE_UNDER_TEST)
+    assert isinstance(eng, engine_class())
     eng.start()
     try:
         yield eng
     finally:
-        eng.shutdown()
+        eng.shutdown()  # type: ignore[attr-defined]
 
 
 @pytest.fixture
-def worker(cfg: RuntimeConfig, system_database_url: str) -> Iterator[DBOSEngine]:
+def worker(cfg: RuntimeConfig, system_database_url: str) -> Iterator[TaskEngine]:
     scripted_models.CALLS.clear()
     yield from start_worker(cfg, system_database_url)
     scripted_models.CALLS.clear()
 
 
 def wait_for(
-    eng: DBOSEngine, task_id: str, check: Callable[[TaskStatus], bool], timeout: float = 60
+    eng: TaskEngine, task_id: str, check: Callable[[TaskStatus], bool], timeout: float = 60
 ) -> TaskStatus:
     deadline = time.monotonic() + timeout
     while not check(status := eng.status(task_id)):
@@ -139,7 +142,7 @@ def settled(status: TaskStatus) -> bool:
     return status.state not in (TaskState.queued, TaskState.running, TaskState.waiting)
 
 
-def submit(eng: DBOSEngine, cfg: RuntimeConfig, agent: str, mode: str = "standard", **kw) -> str:
+def submit(eng: TaskEngine, cfg: RuntimeConfig, agent: str, mode: str = "standard", **kw) -> str:
     request = TaskRequest(agent=agent, input="go", mode=mode, **kw)
     return api.create(request, config=cfg, engine=eng).task_id
 
@@ -152,7 +155,7 @@ def lines(path: Path) -> list[str]:
 
 
 def test_budget_stops_task_with_error_naming_the_limit(
-    worker: DBOSEngine, cfg: RuntimeConfig, counter: Path
+    worker: TaskEngine, cfg: RuntimeConfig, counter: Path
 ) -> None:
     task_id = submit(worker, cfg, "test.looper", mode="tight")
     status = wait_for(worker, task_id, settled)
@@ -170,7 +173,7 @@ def test_budget_stops_task_with_error_naming_the_limit(
 
 
 def test_budget_override_applies_to_the_task(
-    worker: DBOSEngine, cfg: RuntimeConfig, counter: Path
+    worker: TaskEngine, cfg: RuntimeConfig, counter: Path
 ) -> None:
     overrides = {"budgets.tool_calls_limit": 2, "budgets.request_limit": 10}
     task_id = submit(worker, cfg, "test.looper", mode="tight", overrides=overrides)
@@ -183,7 +186,7 @@ def test_budget_override_applies_to_the_task(
 
 
 def test_sample_budgets_leave_room_for_normal_tasks(
-    worker: DBOSEngine, cfg: RuntimeConfig
+    worker: TaskEngine, cfg: RuntimeConfig
 ) -> None:
     for mode in ("standard", "pro"):
         task_id = submit(worker, cfg, "demo.assistant", mode=mode)
@@ -194,13 +197,13 @@ def test_sample_budgets_leave_room_for_normal_tasks(
 
 
 def test_max_minutes_times_the_task_out(
-    worker: DBOSEngine,
+    worker: TaskEngine,
     cfg: RuntimeConfig,
     counter: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     # One "minute" is two seconds here; each tool call takes half a second.
-    monkeypatch.setattr(dbos_engine, "SECONDS_PER_MINUTE", 2)
+    monkeypatch.setattr(engine_module(), "SECONDS_PER_MINUTE", 2)
     monkeypatch.setenv("COUNTER_SLEEP", "0.5")
     task_id = submit(worker, cfg, "test.looper", max_minutes=1)
 
@@ -219,7 +222,7 @@ def test_max_minutes_times_the_task_out(
 
 
 def test_cancel_before_the_deadline_is_not_a_timeout(
-    worker: DBOSEngine, cfg: RuntimeConfig, counter: Path, monkeypatch: pytest.MonkeyPatch
+    worker: TaskEngine, cfg: RuntimeConfig, counter: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setenv("COUNTER_SLEEP", "0.5")
     task_id = submit(worker, cfg, "test.looper", max_minutes=60)
@@ -227,7 +230,7 @@ def test_cancel_before_the_deadline_is_not_a_timeout(
     assert api.cancel(task_id, engine=worker).state is TaskState.cancelled
 
 
-def test_max_minutes_must_be_positive(worker: DBOSEngine, cfg: RuntimeConfig) -> None:
+def test_max_minutes_must_be_positive(worker: TaskEngine, cfg: RuntimeConfig) -> None:
     from agent_runtime.contracts import ConfigError
 
     with pytest.raises(ConfigError, match="max_minutes must be a whole number >= 1"):
@@ -242,7 +245,7 @@ def waiting(status: TaskStatus) -> bool:
 
 
 def test_gated_tool_runs_only_after_approval(
-    worker: DBOSEngine, cfg: RuntimeConfig, notes: Path
+    worker: TaskEngine, cfg: RuntimeConfig, notes: Path
 ) -> None:
     task_id = submit(worker, cfg, "test.notary")
     status = wait_for(worker, task_id, waiting)
@@ -277,7 +280,7 @@ def test_gated_tool_runs_only_after_approval(
         api.approve(task_id, approve=["note-1"], engine=worker)
 
 
-def test_denied_tool_never_runs(worker: DBOSEngine, cfg: RuntimeConfig, notes: Path) -> None:
+def test_denied_tool_never_runs(worker: TaskEngine, cfg: RuntimeConfig, notes: Path) -> None:
     task_id = submit(worker, cfg, "test.notary")
     wait_for(worker, task_id, waiting)
 
@@ -292,13 +295,13 @@ def test_denied_tool_never_runs(worker: DBOSEngine, cfg: RuntimeConfig, notes: P
 @pytest.fixture
 def quick_approval_worker(
     cfg: RuntimeConfig, system_database_url: str, monkeypatch: pytest.MonkeyPatch
-) -> Iterator[DBOSEngine]:
-    monkeypatch.setenv(dbos_engine.APPROVAL_TIMEOUT_ENV, "1")
+) -> Iterator[TaskEngine]:
+    monkeypatch.setenv(engine_module().APPROVAL_TIMEOUT_ENV, "1")
     yield from start_worker(cfg, system_database_url)
 
 
 def test_no_decision_in_time_denies_the_call(
-    quick_approval_worker: DBOSEngine, cfg: RuntimeConfig, notes: Path
+    quick_approval_worker: TaskEngine, cfg: RuntimeConfig, notes: Path
 ) -> None:
     task_id = submit(quick_approval_worker, cfg, "test.notary")
     status = wait_for(quick_approval_worker, task_id, settled, timeout=30)
@@ -309,7 +312,7 @@ def test_no_decision_in_time_denies_the_call(
 
 
 def test_cancel_a_waiting_task_ends_its_wait(
-    worker: DBOSEngine, cfg: RuntimeConfig, notes: Path, caplog: pytest.LogCaptureFixture
+    worker: TaskEngine, cfg: RuntimeConfig, notes: Path, caplog: pytest.LogCaptureFixture
 ) -> None:
     task_id = submit(worker, cfg, "test.notary")
     wait_for(worker, task_id, waiting)
@@ -317,60 +320,69 @@ def test_cancel_a_waiting_task_ends_its_wait(
     assert api.cancel(task_id, engine=worker).state is TaskState.cancelled
     # cancel() also ends the wait, so the worker drops the run now, not at the approval
     # timeout.
-    wait_until_dropped(caplog, task_id)
+    wait_until_dropped(caplog, worker, task_id)
     assert worker.status(task_id).state is TaskState.cancelled
     with pytest.raises(ApprovalError, match=r"not waiting for an approval \(state: cancelled\)"):
         api.approve(task_id, approve=["note-1"], engine=worker)
     assert not notes.exists()
 
 
-def dropped(caplog: pytest.LogCaptureFixture, task_id: str) -> bool:
+def dropped(caplog: pytest.LogCaptureFixture, eng: TaskEngine, task_id: str) -> bool:
     """Whether the worker dropped the task's run: DBOS logs that the run no longer owns its
-    (cancelled) workflow once the run's wait ends."""
+    (cancelled) workflow once the run's wait ends. On Temporal the workflow execution has
+    closed: no worker holds the run any more."""
+    if ENGINE_UNDER_TEST == "temporal":
+        _, description = eng._run(eng._describe(task_id))  # type: ignore[attr-defined]
+        return description.status.name != "RUNNING"
     return any(
         task_id in r.getMessage() and "no longer owned" in r.getMessage() for r in caplog.records
     )
 
 
-def wait_until_dropped(caplog: pytest.LogCaptureFixture, task_id: str) -> None:
+def wait_until_dropped(caplog: pytest.LogCaptureFixture, eng: TaskEngine, task_id: str) -> None:
     deadline = time.monotonic() + 30
-    while not dropped(caplog, task_id):
+    while not dropped(caplog, eng, task_id):
         assert time.monotonic() < deadline, "the worker still waits for the cancelled task"
         time.sleep(0.1)
 
 
 def test_cancel_ends_the_wait_of_a_task_that_timed_out_waiting(
-    worker: DBOSEngine,
+    worker: TaskEngine,
     cfg: RuntimeConfig,
     notes: Path,
     caplog: pytest.LogCaptureFixture,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    monkeypatch.setattr(dbos_engine, "SECONDS_PER_MINUTE", 2)
+    monkeypatch.setattr(engine_module(), "SECONDS_PER_MINUTE", 2)
     task_id = submit(worker, cfg, "test.notary", max_minutes=1)
     wait_for(worker, task_id, waiting)
     assert wait_for(worker, task_id, settled, timeout=30).state is TaskState.timed_out
-    # DBOS's timeout does not end the wait (a known limitation, see ADR-0005) ...
-    assert not dropped(caplog, task_id)
+    if ENGINE_UNDER_TEST == "temporal":
+        # Temporal's server ends the workflow at its deadline, wait and all (ADR-0008).
+        assert dropped(caplog, worker, task_id)
+    else:
+        # DBOS's timeout does not end the wait (a known limitation, see ADR-0005) ...
+        assert not dropped(caplog, worker, task_id)
 
-    # ... but cancel() does, and the task still reports that it timed out.
+    # ... but cancel() does (on Temporal it has nothing left to end), and the task still
+    # reports that it timed out.
     assert api.cancel(task_id, engine=worker).state is TaskState.timed_out
-    wait_until_dropped(caplog, task_id)
+    wait_until_dropped(caplog, worker, task_id)
     assert worker.status(task_id).state is TaskState.timed_out
     assert not notes.exists()
 
 
 def test_a_decision_is_final(
-    worker: DBOSEngine, cfg: RuntimeConfig, system_database_url: str, notes: Path
+    worker: TaskEngine, cfg: RuntimeConfig, system_database_url: str, notes: Path
 ) -> None:
     """approve() takes the calls out of pending_approvals at once, and a second decision fails,
     even while no worker runs to pick up the first."""
     task_id = submit(worker, cfg, "test.notary")
     wait_for(worker, task_id, waiting)
-    worker.shutdown()  # nothing picks up the decision for now
+    worker.shutdown()  # type: ignore[attr-defined]  # nothing picks up the decision for now
 
-    client = engine.create(cfg, system_database_url, name="dbos")
-    assert isinstance(client, DBOSEngine)
+    client = engine.create(cfg, system_database_url, name=ENGINE_UNDER_TEST)
+    assert isinstance(client, engine_class())
     try:
         status = api.approve(task_id, approve=["note-1"], engine=client)
         assert status.state is TaskState.running
@@ -380,7 +392,7 @@ def test_a_decision_is_final(
                 api.approve(task_id, engine=client, **decision)
         assert client.status(task_id).pending_approvals == []
     finally:
-        client.shutdown()
+        client.shutdown()  # type: ignore[attr-defined]
     assert not notes.exists()
 
     # A new worker recovers the task, which acts on the first decision.
@@ -391,7 +403,7 @@ def test_a_decision_is_final(
 
 
 def test_each_wait_lists_only_its_own_calls(
-    worker: DBOSEngine, cfg: RuntimeConfig, notes: Path
+    worker: TaskEngine, cfg: RuntimeConfig, notes: Path
 ) -> None:
     """A run that waits twice: once the first wait is decided its call is never listed again,
     and the second wait lists only its own call."""
@@ -420,7 +432,7 @@ def test_each_wait_lists_only_its_own_calls(
 
 
 def test_a_wait_that_ends_withdraws_its_request(
-    quick_approval_worker: DBOSEngine,
+    quick_approval_worker: TaskEngine,
     cfg: RuntimeConfig,
     notes: Path,
     counter: Path,
@@ -449,7 +461,7 @@ def test_a_wait_that_ends_withdraws_its_request(
     assert not notes.exists()
 
 
-def test_approve_unknown_task(worker: DBOSEngine) -> None:
+def test_approve_unknown_task(worker: TaskEngine) -> None:
     with pytest.raises(KeyError, match="no task with id 'nope'"):
         api.approve("nope", approve=["x"], engine=worker)
 
@@ -457,7 +469,7 @@ def test_approve_unknown_task(worker: DBOSEngine) -> None:
 @pytest.fixture
 def gated_mcp_worker(
     sample_config: RuntimeConfig, system_database_url: str
-) -> Iterator[DBOSEngine]:
+) -> Iterator[TaskEngine]:
     """The sample config with the demo MCP tool ``demo.add`` set to ``approval: always``."""
     add = sample_config.tools["demo.add"].model_copy(update={"approval": "always"})
     sample_config.tools["demo.add"] = add
@@ -465,7 +477,7 @@ def gated_mcp_worker(
 
 
 def test_gated_mcp_tool_waits_for_approval(
-    gated_mcp_worker: DBOSEngine, sample_config: RuntimeConfig
+    gated_mcp_worker: TaskEngine, sample_config: RuntimeConfig
 ) -> None:
     # TestModel calls every tool once: word_count runs, add waits.
     task_id = submit(gated_mcp_worker, sample_config, "demo.assistant")
@@ -484,6 +496,7 @@ def test_gated_mcp_tool_waits_for_approval(
 
 
 def test_state_mapping_for_deadlines_and_approvals() -> None:
+    """DBOS's mapping; tests/unit/test_temporal_engine.py covers Temporal's."""
     deadline, slack = 100_000, dbos_engine.DEADLINE_SLACK_MS
     assert map_state("CANCELLED", deadline_ms=deadline, ended_ms=deadline) is TaskState.timed_out
     assert map_state("CANCELLED", deadline_ms=deadline, ended_ms=deadline + 1) is (
