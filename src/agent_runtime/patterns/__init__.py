@@ -7,6 +7,10 @@ limits. ``execute`` sets that up around a pattern and returns the task's usage t
 The limits cap the whole task, not each agent run. With no limits given, a task may make at
 most ``DEFAULT_REQUEST_LIMIT`` model requests across all its agents. The engine passes the limits
 built from the mode's ``budgets`` (``modes.usage_limits``).
+
+A pattern may register a ``check`` that rejects a run it cannot execute (a missing role, a
+parameter out of range). Engines call ``check`` before they accept a task, so such a task is
+refused at submission instead of failing on the worker.
 """
 
 from __future__ import annotations
@@ -31,7 +35,9 @@ from agent_runtime.contracts import (
 
 __all__ = [
     "DEFAULT_REQUEST_LIMIT",
+    "Check",
     "agent_factory",
+    "check",
     "execute",
     "get",
     "names",
@@ -42,6 +48,9 @@ __all__ = [
 ]
 
 _PATTERNS: dict[str, Pattern] = {}
+# Raises ConfigError for a run the pattern cannot execute; see check().
+Check = Callable[[ResolvedRun], None]
+_CHECKS: dict[str, Check] = {}
 
 # The usage and limits shared by every agent run of the task in progress (see task_usage).
 _usage: ContextVar[RunUsage | None] = ContextVar("agent_runtime_task_usage", default=None)
@@ -56,9 +65,13 @@ _CORE_USAGE = ("requests", "tool_calls", "input_tokens", "output_tokens")
 DEFAULT_REQUEST_LIMIT = 50
 
 
-def register(name: str) -> Callable[[Pattern], Pattern]:
+def register(name: str, check: Check | None = None) -> Callable[[Pattern], Pattern]:
+    """Register a pattern under ``name``, with an optional ``check`` of the runs it is given."""
+
     def deco(fn: Pattern) -> Pattern:
         _PATTERNS[name] = fn
+        if check is not None:
+            _CHECKS[name] = check
         return fn
 
     return deco
@@ -73,6 +86,15 @@ def get(name: str) -> Pattern:
         return _PATTERNS[name]
     except KeyError:
         raise ConfigError(f"unknown pattern {name!r}; valid patterns: {names()}") from None
+
+
+def check(run: ResolvedRun) -> None:
+    """Raise ConfigError if ``run`` cannot run: its mode names an unknown pattern, or the
+    pattern's check rejects it (for example a parameter out of range)."""
+    get(run.mode.pattern)
+    pattern_check = _CHECKS.get(run.mode.pattern)
+    if pattern_check is not None:
+        pattern_check(run)
 
 
 def agent_factory(config: RuntimeConfig, engine: TaskEngine) -> AgentFactory:

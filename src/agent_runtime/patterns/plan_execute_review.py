@@ -12,7 +12,8 @@ Flow: plan, draft, review. While the reviewer asks for a revision and review rou
 the executor revises the draft with the reviewer's feedback and the reviewer looks again.
 ``review_rounds`` (a run parameter, else ``roles.reviewer.rounds``, else 1) is the most
 revisions the executor may make; so the reviewer runs at most ``review_rounds + 1`` times.
-A value above ``roles.reviewer.max_rounds`` is a ConfigError, raised before any agent runs.
+A value above ``roles.reviewer.max_rounds`` is a ConfigError, raised when the task is submitted
+(the pattern's ``check``), so such a task is never accepted.
 Without ``max_rounds`` only the task's usage limits bound the loop. The final draft is
 returned whether or not it was approved.
 
@@ -106,7 +107,15 @@ def _revise_prompt(task: str, plan: str, draft: str, feedback: str) -> str:
     )
 
 
-@register("plan_execute_review")
+def check(run: ResolvedRun) -> None:
+    """Raise ConfigError unless the mode names a planner and a reviewer and ``review_rounds``
+    is valid."""
+    _role_agent(run, "planner")
+    _role_agent(run, "reviewer")
+    review_rounds(run)
+
+
+@register("plan_execute_review", check=check)
 async def plan_execute_review(run: ResolvedRun, agent_for: AgentFactory) -> str:
     planner = agent_for(_role_agent(run, "planner"))
     executor = agent_for(_role_agent(run, "executor", default=run.agent.id))

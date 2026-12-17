@@ -319,6 +319,7 @@ class DBOSEngine:
         return self._client
 
     def submit(self, run: ResolvedRun, task_id: str) -> str:
+        patterns.check(run)  # refuse a task its pattern cannot run, before it is queued
         options: EnqueueOptions = {
             "queue_name": QUEUE,
             "workflow_name": WORKFLOW_NAME,
