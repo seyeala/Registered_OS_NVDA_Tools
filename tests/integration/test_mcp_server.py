@@ -6,6 +6,9 @@ runs in this process on a temporary SQLite file that both share.
 
 from __future__ import annotations
 
+import os
+import re
+import signal
 import subprocess
 import sys
 import time
@@ -27,15 +30,36 @@ from tests.conftest import SAMPLE_CONFIG
 ROOT = Path(__file__).resolve().parents[2]
 TOOLS = {"agent_task.create", "agent_task.status", "agent_task.cancel", "agent_task.result"}
 SERVER = [sys.executable, "-m", "agent_runtime.mcp_server"]
-# Runs the server, then reports its exit code on stderr. The stdio client kills the server if
-# it has not exited within a short grace period after disconnecting, and then nothing is printed.
+# The server's main(), with DBOSEngine.shutdown wrapped to report on stderr what it released.
+PROBED_SERVER = """\
+import os, sys
+from agent_runtime import mcp_server
+from agent_runtime.engine.dbos_engine import DBOSEngine
+
+shutdown = DBOSEngine.shutdown
+
+def reporting_shutdown(self):
+    opened = self._client is not None
+    shutdown(self)
+    print(f"engine shutdown: client opened={opened} released={self._client is None}",
+          file=sys.stderr, flush=True)
+
+DBOSEngine.shutdown = reporting_shutdown
+print(f"server pid {os.getpid()}", file=sys.stderr, flush=True)
+mcp_server.main()
+"""
+# Runs the probed server, then reports its exit code on stderr. The stdio client kills the
+# server if it has not exited within a short grace period after disconnecting, and then no
+# exit code is printed.
 REPORTING_SERVER = [
     sys.executable,
     "-c",
     "import subprocess, sys; "
-    "code = subprocess.call([sys.executable, '-m', 'agent_runtime.mcp_server']); "
+    "code = subprocess.call([sys.executable, '-c', sys.argv[1]]); "
     "print(f'server exit code {code}', file=sys.stderr)",
+    PROBED_SERVER,
 ]
+RELEASED = "engine shutdown: client opened=True released=True"
 
 
 def server_env(url: str, config_dir: Path = SAMPLE_CONFIG) -> dict[str, str]:
@@ -74,6 +98,19 @@ async def mcp_client(
     with anyio.fail_after(120):
         async with Client(stdio_client(params, errlog=errlog)) as client:
             yield client
+
+
+async def wait_for_log(log: TextIO, text: str, timeout: float = 60) -> str:
+    """Poll the server log until it contains ``text``; return the whole log.
+
+    Reads the file by name: the server shares ``log``'s file offset, so seeking it while the
+    server runs would make the server overwrite its own output.
+    """
+    deadline = time.monotonic() + timeout
+    while text not in (content := Path(log.name).read_text()):
+        assert time.monotonic() < deadline, f"{text!r} not in server log:\n{content}"
+        await anyio.sleep(0.1)
+    return content
 
 
 async def call(client: Client, tool: str, **args: Any) -> dict[str, Any]:
@@ -161,7 +198,7 @@ async def test_errors_are_tool_errors(worker: str, server_log: TextIO) -> None:
     assert "Traceback" not in server_log.read()
 
 
-async def test_server_exits_and_releases_the_engine_on_disconnect(
+async def test_disconnect_releases_the_engine_and_exits(
     worker: str, server_log: TextIO
 ) -> None:
     async with mcp_client(worker, server_log, REPORTING_SERVER) as client:
@@ -170,6 +207,23 @@ async def test_server_exits_and_releases_the_engine_on_disconnect(
 
     server_log.seek(0)
     log = server_log.read()
+    assert RELEASED in log
+    assert "server exit code 0" in log
+    assert "Traceback" not in log
+
+
+@pytest.mark.parametrize("signum", [signal.SIGTERM, signal.SIGINT], ids=["SIGTERM", "SIGINT"])
+async def test_stop_signal_releases_the_engine_and_exits(
+    worker: str, server_log: TextIO, signum: signal.Signals
+) -> None:
+    async with mcp_client(worker, server_log, REPORTING_SERVER) as client:
+        await call(client, "agent_task.create", agent="demo.assistant", input="x")
+        # Signal the server while the client still holds its stdin open, as a host may.
+        pid = int(re.search(r"server pid (\d+)", await wait_for_log(server_log, "server pid"))[1])
+        os.kill(pid, signum)
+        log = await wait_for_log(server_log, "server exit code")
+
+    assert RELEASED in log
     assert "server exit code 0" in log
     assert "Traceback" not in log
 
