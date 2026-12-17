@@ -24,7 +24,7 @@ import sys
 from collections.abc import Callable
 from typing import Any
 
-from fastmcp.client.transports import StdioTransport
+from fastmcp.client.transports import SSETransport, StdioTransport, StreamableHttpTransport
 from pydantic_ai.mcp import MCPToolset
 from pydantic_ai.toolsets import AbstractToolset, FunctionToolset
 
@@ -108,25 +108,40 @@ def _python(entry: ToolEntry, checkpoint: Checkpoint) -> AbstractToolset[Any]:
 
 @register_kind("mcp")
 def _mcp(entry: ToolEntry, checkpoint: Checkpoint) -> AbstractToolset[Any]:
+    """The transport is the one ``transport`` names (default ``stdio``), never one guessed from
+    the URL. ``credential_ref`` is sent as a bearer token, so it applies only to ``http``,
+    ``streamable-http`` and ``sse``."""
     transport = entry.transport or "stdio"
-    auth = resolve_secret(entry.credential_ref) if entry.credential_ref else None
+    client: Any
     if transport == "stdio":
         if not entry.target:
             raise ConfigError(f"stdio MCP tool {entry.id!r} needs a target command")
+        if entry.credential_ref:
+            raise ConfigError(
+                f"stdio MCP tool {entry.id!r}: credential_ref applies only to the http, "
+                "streamable-http and sse transports"
+            )
         argv = shlex.split(entry.target)
         if argv[0] == "python":
             # Run the server with this interpreter, so it sees the same environment.
             argv[0] = sys.executable
-        client: Any = StdioTransport(command=argv[0], args=argv[1:])
+        # The server's stderr goes to the process's own stderr, not to whatever sys.stderr is
+        # when the server starts: a host that swaps sys.stderr for an object with no file
+        # descriptor (a test runner capturing output) would otherwise fail every start.
+        client = StdioTransport(command=argv[0], args=argv[1:], log_file=sys.__stderr__)
     elif transport in ("http", "streamable-http", "sse"):
         url = os.environ.get(entry.endpoint_env or "")
         if not url:
             raise ConfigError(f"MCP tool {entry.id!r} needs endpoint_env set to a URL")
-        client = url
+        auth = resolve_secret(entry.credential_ref) if entry.credential_ref else None
+        if transport == "sse":
+            client = SSETransport(url, auth=auth, sse_read_timeout=entry.timeout_seconds)
+        else:
+            client = StreamableHttpTransport(url, auth=auth)
     else:
         raise ConfigError(f"MCP tool {entry.id!r}: unsupported transport {transport!r}")
     # The id must be unique and stable: DBOS derives step names from it.
-    toolset = MCPToolset(client, id=entry.id, auth=auth, read_timeout=entry.timeout_seconds)
+    toolset = MCPToolset(client, id=entry.id, read_timeout=entry.timeout_seconds)
     return toolset.approval_required() if requires_approval(entry) else toolset
 
 
