@@ -9,6 +9,7 @@ from pydantic import BaseModel, ValidationError
 
 from agent_runtime.contracts import (
     AgentDef,
+    ArtifactRef,
     ModeDef,
     ModelEntry,
     PendingApproval,
@@ -20,11 +21,21 @@ from agent_runtime.contracts import (
     TaskState,
     TaskStatus,
     ToolEntry,
+    WorkspaceInfo,
+    WorkspaceJobHandle,
+    WorkspaceJobKind,
+    WorkspaceJobRequest,
+    WorkspaceJobStatus,
+    WorkspaceProfile,
 )
 
 NOW = datetime(2026, 12, 17, 12, 0, tzinfo=UTC)
 AGENT = AgentDef(id="demo.assistant", instructions="Be brief.", model_profile="test/chat")
 MODE = ModeDef(id="standard", pattern="single")
+JOB_KIND = WorkspaceJobKind(name="report", effects="read", cancellation="verified")
+HANDLE = WorkspaceJobHandle(
+    workspace="ws.example", job_id="j1", parent_task_id="t1", kind="report", idempotency_key="k"
+)
 
 VALID: list[BaseModel] = [
     TaskRequest(agent="demo.assistant", input="hi", overrides={"a": 1}, idempotency_key="k"),
@@ -67,6 +78,19 @@ VALID: list[BaseModel] = [
     RuntimeConfig(
         providers={}, tools={}, agents={"demo.assistant": AGENT}, modes={"standard@1": MODE}
     ),
+    WorkspaceProfile(
+        id="ws.example", adapter="pkg.module:factory", credential_ref="env://WS_TOKEN"
+    ),
+    JOB_KIND,
+    WorkspaceInfo(workspace="ws.example", interface_version=1, job_kinds=[JOB_KIND]),
+    WorkspaceJobRequest(
+        parent_task_id="t1", idempotency_key="k", kind="report", input={"n": 1}
+    ),
+    HANDLE,
+    WorkspaceJobStatus(
+        handle=HANDLE, state=TaskState.waiting, native_state="AwaitingApproval", updated_at=NOW
+    ),
+    ArtifactRef(ref="j1/out.txt", name="out.txt", size_bytes=3, digest="sha256:abc"),
 ]
 
 INVALID: list[tuple[type[BaseModel], dict]] = [
@@ -82,6 +106,14 @@ INVALID: list[tuple[type[BaseModel], dict]] = [
     (ModeDef, {"id": "m", "pattern": "single", "budgets": {"tokens": "lots"}}),
     (ResolvedRun, {"agent": {"id": "a"}, "mode": MODE.model_dump(), "params": {}, "input": "x"}),
     (RuntimeConfig, {"providers": {}, "tools": {}, "agents": {}}),
+    (WorkspaceProfile, {"id": "ws"}),
+    (WorkspaceJobKind, {"name": "report", "effects": "read", "cancellation": "maybe"}),
+    (WorkspaceInfo, {"workspace": "ws", "job_kinds": []}),
+    (WorkspaceJobRequest, {"parent_task_id": "t1", "idempotency_key": "", "kind": "report"}),
+    (WorkspaceJobHandle, {"workspace": "ws", "job_id": "j1", "kind": "report"}),
+    (WorkspaceJobStatus, {"handle": HANDLE.model_dump(), "state": "paused",
+                          "native_state": "Paused", "updated_at": NOW}),
+    (ArtifactRef, {"ref": "j1/out.txt", "size_bytes": "big"}),
 ]
 
 
