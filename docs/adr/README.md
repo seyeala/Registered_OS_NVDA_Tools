@@ -13,3 +13,4 @@ Each record has: **Status** (proposed, accepted, superseded), **Date**, **Contex
 | [0005](0005-budgets-time-limits-and-approvals.md) | Task time limits and tool approvals in the contracts | Proposed |
 | [0006](0006-postgres-compose-profiles.md) | SQLite stays the default; Postgres through Compose profiles | Proposed |
 | [0007](0007-workspace-adapter-interface.md) | Public workspace adapter interface | Proposed |
+| [0009](0009-nvidia-retrieval-tool-kinds.md) | NVIDIA embedding and rerank endpoints as tool kinds | Proposed |
