@@ -141,6 +141,34 @@ async def test_bad_review_rounds(cfg: RuntimeConfig, agent_for: AgentFactory, ba
         await run(cfg, agent_for, overrides={"review_rounds": bad})
 
 
+async def test_review_rounds_above_mode_maximum_is_rejected(
+    cfg: RuntimeConfig, agent_for: AgentFactory, calls: list[str]
+) -> None:
+    # pro.v1: roles.reviewer.max_rounds is 3. The check runs before any agent does.
+    with pytest.raises(ConfigError, match=r"review_rounds 4 is more than mode 'pro@1' allows"):
+        await run(cfg, agent_for, overrides={"review_rounds": 4})
+    assert calls == []
+
+
+async def test_without_max_rounds_only_task_limits_bound_the_loop(
+    cfg: RuntimeConfig, agent_for: AgentFactory, calls: list[str]
+) -> None:
+    pro = cfg.mode("pro")
+    reviewer = {k: v for k, v in pro.roles["reviewer"].items() if k != "max_rounds"}
+    cfg.modes["pro@1"] = pro.model_copy(update={"roles": {**pro.roles, "reviewer": reviewer}})
+    output, _ = await run(cfg, agent_for, overrides={"review_rounds": 10})
+    assert output == "draft v3"  # the picky reviewer approves v3, long before 10 rounds
+
+
+@pytest.mark.parametrize("bad", [-1, "three", True])
+async def test_bad_max_rounds(cfg: RuntimeConfig, agent_for: AgentFactory, bad: Any) -> None:
+    pro = cfg.mode("pro")
+    reviewer = {**pro.roles["reviewer"], "max_rounds": bad}
+    cfg.modes["pro@1"] = pro.model_copy(update={"roles": {**pro.roles, "reviewer": reviewer}})
+    with pytest.raises(ConfigError, match="roles.reviewer.max_rounds must be a whole number"):
+        await run(cfg, agent_for)
+
+
 async def test_child_agents_share_task_limits(
     cfg: RuntimeConfig, agent_for: AgentFactory, calls: list[str]
 ) -> None:
@@ -148,6 +176,33 @@ async def test_child_agents_share_task_limits(
     with pytest.raises(UsageLimitExceeded):
         await run(cfg, agent_for, usage_limits=UsageLimits(request_limit=3))
     assert calls == ["planner", "writer", "picky"]
+
+
+async def test_default_request_limit_caps_the_whole_task(
+    agent_for: AgentFactory, calls: list[str]
+) -> None:
+    # With no limits given, the cap counts every child agent's requests together.
+    cap = patterns.DEFAULT_REQUEST_LIMIT
+    planner, writer = agent_for("demo.planner"), agent_for("demo.assistant")
+    with patterns.task_usage() as usage:
+        for i in range(cap):
+            await patterns.run_agent(planner if i % 2 else writer, "go")
+        with pytest.raises(UsageLimitExceeded, match=f"request_limit of {cap}"):
+            await patterns.run_agent(planner, "one more")
+    assert usage.requests == cap
+    assert len(calls) == cap
+
+
+async def test_execute_applies_the_default_request_limit(
+    cfg: RuntimeConfig,
+    agent_for: AgentFactory,
+    calls: list[str],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(patterns, "DEFAULT_REQUEST_LIMIT", 4)
+    with pytest.raises(UsageLimitExceeded, match="request_limit of 4"):
+        await run(cfg, agent_for)  # pro.v1 needs 5 requests
+    assert calls == ["planner", "writer", "picky", "writer"]
 
 
 async def test_run_agent_shares_usage_only_inside_a_task(agent_for: AgentFactory) -> None:

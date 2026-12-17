@@ -43,7 +43,15 @@ def test_pinned_version(sample_config: RuntimeConfig) -> None:
     assert modes.label(resolve(sample_config, mode="pro@1")) == "pro@1"
 
 
-@pytest.mark.parametrize("ref,message", [("pro@9", "unknown mode"), ("pro@x", "whole number")])
+@pytest.mark.parametrize(
+    "ref,message",
+    [
+        ("pro@9", "unknown mode"),
+        ("pro@x", "whole number"),
+        ("pro@\u00b2", "whole number"),  # superscript two: str.isdigit() accepts it, int() not
+        ("pro@\u0663", "whole number"),  # Arabic-Indic three: ASCII digits only
+    ],
+)
 def test_bad_mode_reference(sample_config: RuntimeConfig, ref: str, message: str) -> None:
     with pytest.raises(ConfigError, match=message):
         resolve(sample_config, mode=ref)
@@ -57,7 +65,7 @@ def test_param_override_goes_to_params(sample_config: RuntimeConfig) -> None:
 
 def test_role_override_changes_a_copy_of_the_mode(sample_config: RuntimeConfig) -> None:
     run = resolve(sample_config, **{"roles.reviewer.agent": "demo.planner"})
-    assert run.mode.roles["reviewer"] == {"agent": "demo.planner", "rounds": 1}
+    assert run.mode.roles["reviewer"] == {"agent": "demo.planner", "rounds": 1, "max_rounds": 3}
     assert run.params == {}
     assert sample_config.mode("pro").roles["reviewer"]["agent"] == "demo.reviewer"  # unchanged
 
@@ -88,6 +96,39 @@ def test_standard_allows_no_overrides(sample_config: RuntimeConfig) -> None:
 def test_role_override_must_name_a_known_agent(sample_config: RuntimeConfig) -> None:
     with pytest.raises(ConfigError, match="role 'reviewer' names unknown agent 'ghost'"):
         resolve(sample_config, **{"roles.reviewer.agent": "ghost"})
+
+
+@pytest.mark.parametrize("value", [None, "", 5, ["demo.planner"], {"id": "demo.planner"}])
+def test_role_override_must_be_an_agent_id(sample_config: RuntimeConfig, value: Any) -> None:
+    with pytest.raises(ConfigError, match="role 'reviewer': agent must be an agent id"):
+        resolve(sample_config, **{"roles.reviewer.agent": value})
+
+
+def test_role_override_may_not_widen_the_tool_set(sample_config: RuntimeConfig) -> None:
+    # demo.planner has no tools; demo.assistant has three.
+    request = TaskRequest(
+        agent="demo.planner",
+        input="x",
+        mode="pro",
+        overrides={"roles.reviewer.agent": "demo.assistant"},
+    )
+    with pytest.raises(ConfigError) as err:
+        modes.resolve(request, sample_config)
+    assert "role 'reviewer' agent 'demo.assistant' has tools" in str(err.value)
+    assert "never widen" in str(err.value)
+
+    # The same reviewer is fine when the task's agent has those tools.
+    run = resolve(sample_config, **{"roles.reviewer.agent": "demo.assistant"})
+    assert run.mode.roles["reviewer"]["agent"] == "demo.assistant"
+
+
+def test_mode_role_may_not_widen_the_tool_set(sample_config: RuntimeConfig) -> None:
+    mode = ModeDef(id="m", pattern="single", roles={"helper": {"agent": "demo.assistant"}})
+    cfg = with_mode(sample_config, mode)
+    with pytest.raises(ConfigError, match="never widen"):
+        modes.resolve(TaskRequest(agent="demo.planner", input="x", mode="m"), cfg)
+    # Narrowing is fine: pro's planner and reviewer have no tools.
+    assert modes.label(resolve(cfg, mode="pro")) == "pro@1"
 
 
 def test_override_can_add_a_role(sample_config: RuntimeConfig) -> None:

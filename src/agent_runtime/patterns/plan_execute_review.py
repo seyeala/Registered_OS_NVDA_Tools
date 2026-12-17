@@ -5,13 +5,16 @@ Roles come from the mode's ``roles``, each a mapping with an ``agent`` id:
 - ``planner`` (required): writes a plan for the task.
 - ``executor`` (optional): carries out the plan; defaults to the task's own agent.
 - ``reviewer`` (required): judges the draft. Its optional ``rounds`` sets the default number
-  of review rounds.
+  of review rounds, and its optional ``max_rounds`` the most a ``review_rounds`` parameter
+  may ask for.
 
 Flow: plan, draft, review. While the reviewer asks for a revision and review rounds remain,
 the executor revises the draft with the reviewer's feedback and the reviewer looks again.
 ``review_rounds`` (a run parameter, else ``roles.reviewer.rounds``, else 1) is the most
 revisions the executor may make; so the reviewer runs at most ``review_rounds + 1`` times.
-The final draft is returned whether or not it was approved.
+A value above ``roles.reviewer.max_rounds`` is a ConfigError, raised before any agent runs.
+Without ``max_rounds`` only the task's usage limits bound the loop. The final draft is
+returned whether or not it was approved.
 
 Reviewer convention: the reply starts with ``APPROVE`` when the draft is acceptable, or with
 ``REVISE`` followed by the feedback when it is not. A reply that starts with neither counts as
@@ -60,14 +63,27 @@ def _role_agent(run: ResolvedRun, name: str, default: str | None = None) -> str:
     return agent_id
 
 
-def review_rounds(run: ResolvedRun) -> int:
-    """``review_rounds`` param, else ``roles.reviewer.rounds``, else 1."""
-    value = run.params.get("review_rounds", _role(run, "reviewer").get("rounds"))
-    if value is None:
-        return DEFAULT_REVIEW_ROUNDS
+def _whole_number(name: str, value: Any) -> int:
     if isinstance(value, bool) or not isinstance(value, int) or value < 0:
-        raise ConfigError(f"review_rounds must be a whole number >= 0, got {value!r}")
+        raise ConfigError(f"{name} must be a whole number >= 0, got {value!r}")
     return value
+
+
+def review_rounds(run: ResolvedRun) -> int:
+    """``review_rounds`` param, else ``roles.reviewer.rounds``, else 1; at most
+    ``roles.reviewer.max_rounds`` when the mode sets it."""
+    reviewer = _role(run, "reviewer")
+    value = run.params.get("review_rounds", reviewer.get("rounds"))
+    rounds = DEFAULT_REVIEW_ROUNDS if value is None else _whole_number("review_rounds", value)
+    if reviewer.get("max_rounds") is not None:
+        most = _whole_number("roles.reviewer.max_rounds", reviewer["max_rounds"])
+        if rounds > most:
+            raise ConfigError(
+                f"review_rounds {rounds} is more than mode '{run.mode.id}@{run.mode.version}' "
+                "allows "
+                f"(roles.reviewer.max_rounds: {most})"
+            )
+    return rounds
 
 
 def _execute_prompt(task: str, plan: str) -> str:

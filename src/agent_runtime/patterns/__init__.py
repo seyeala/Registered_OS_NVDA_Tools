@@ -3,6 +3,10 @@
 Every agent run inside a pattern goes through ``run_agent``, so all the agents of one task
 (planner, executor, reviewer, ...) count against one shared usage total and one set of usage
 limits. ``execute`` sets that up around a pattern and returns the task's usage totals.
+
+The limits cap the whole task, not each agent run. With no limits given, a task may make at
+most ``DEFAULT_REQUEST_LIMIT`` model requests across all its agents (WP13 will map a mode's
+``budgets`` to these limits).
 """
 
 from __future__ import annotations
@@ -26,6 +30,7 @@ from agent_runtime.contracts import (
 )
 
 __all__ = [
+    "DEFAULT_REQUEST_LIMIT",
     "agent_factory",
     "execute",
     "get",
@@ -44,6 +49,11 @@ _limits: ContextVar[UsageLimits | None] = ContextVar("agent_runtime_task_limits"
 
 # Always reported, so a TaskResult has the same keys whatever the provider returns.
 _CORE_USAGE = ("requests", "tool_calls", "input_tokens", "output_tokens")
+
+# Model requests one task may make, across every agent it runs, when no limits are given.
+# pydantic_ai's own default (``UsageLimits().request_limit``), stated here because the usage is
+# shared: it caps the task as a whole, not each agent run.
+DEFAULT_REQUEST_LIMIT = 50
 
 
 def register(name: str) -> Callable[[Pattern], Pattern]:
@@ -83,8 +93,13 @@ def agent_factory(config: RuntimeConfig, engine: TaskEngine) -> AgentFactory:
 
 @contextmanager
 def task_usage(usage_limits: UsageLimits | None = None) -> Iterator[RunUsage]:
-    """Share one ``RunUsage`` (and optional ``UsageLimits``) across every ``run_agent`` call
-    made inside the block, so child agents count against one task total."""
+    """Share one ``RunUsage`` and one ``UsageLimits`` across every ``run_agent`` call made
+    inside the block, so child agents count against one task total and one task limit.
+
+    Without ``usage_limits`` the task may make ``DEFAULT_REQUEST_LIMIT`` requests in all.
+    """
+    if usage_limits is None:
+        usage_limits = UsageLimits(request_limit=DEFAULT_REQUEST_LIMIT)
     usage = RunUsage()
     usage_token = _usage.set(usage)
     limits_token = _limits.set(usage_limits)
@@ -101,7 +116,8 @@ async def run_agent(
     """Run ``agent`` once on ``prompt`` and return its text output.
 
     Inside ``task_usage`` the run adds to the task's shared usage and is held to the task's
-    limits (``usage_limits`` replaces them for this run). Outside it, the run has its own usage.
+    limits (``usage_limits`` replaces them for this run). Outside it, the run has its own usage
+    and pydantic_ai's default limits.
     Patterns must run agents one after another, never concurrently: durable engines replay a
     workflow's steps in the order they started.
     """
@@ -128,7 +144,8 @@ async def execute(
 ) -> tuple[str, dict[str, int]]:
     """Run the mode's pattern with one shared usage; return its output and usage totals.
 
-    ``usage_limits`` applies to the whole task, across every child agent.
+    ``usage_limits`` applies to the whole task, across every child agent; without it, the
+    task may make ``DEFAULT_REQUEST_LIMIT`` requests in all.
     """
     pattern = get(run.mode.pattern)
     with task_usage(usage_limits) as usage:

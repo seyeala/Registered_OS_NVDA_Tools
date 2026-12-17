@@ -68,6 +68,15 @@ def test_mode_role_names_unknown_agent(cfg_dir: Path) -> None:
         config.load(cfg_dir)
 
 
+def test_mode_role_agent_must_be_an_id(cfg_dir: Path) -> None:
+    pro = cfg_dir / "modes" / "pro.v1.yaml"
+    pro.write_text(pro.read_text().replace("agent: demo.planner", "agent: [demo.planner]"))
+    with pytest.raises(
+        ConfigError, match=r"mode 'pro@1' role 'planner': agent must be an agent id, got \["
+    ):
+        config.load(cfg_dir)
+
+
 def test_invalid_field_is_readable(cfg_dir: Path) -> None:
     (cfg_dir / "modes" / "bad.v1.yaml").write_text("id: bad\n")
     with pytest.raises(ConfigError, match=r"ModeDef 'bad': pattern: Field required"):
