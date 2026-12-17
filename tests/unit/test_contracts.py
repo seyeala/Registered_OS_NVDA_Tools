@@ -1,0 +1,95 @@
+"""WP1: every contract model round-trips through JSON and rejects one invalid example."""
+
+from __future__ import annotations
+
+from datetime import UTC, datetime
+
+import pytest
+from pydantic import BaseModel, ValidationError
+
+from agent_runtime.contracts import (
+    AgentDef,
+    ModeDef,
+    ModelEntry,
+    ProviderProfile,
+    ResolvedRun,
+    TaskRequest,
+    TaskResult,
+    TaskState,
+    TaskStatus,
+    ToolEntry,
+)
+
+NOW = datetime(2026, 12, 17, 12, 0, tzinfo=UTC)
+AGENT = AgentDef(id="demo.assistant", instructions="Be brief.", model_profile="test/chat")
+MODE = ModeDef(id="standard", pattern="single")
+
+VALID: list[BaseModel] = [
+    TaskRequest(agent="demo.assistant", input="hi", overrides={"a": 1}, idempotency_key="k"),
+    TaskStatus(
+        task_id="t1",
+        state=TaskState.running,
+        agent="demo.assistant",
+        mode="standard@1",
+        created_at=NOW,
+        updated_at=NOW,
+        last_progress="step 1",
+    ),
+    TaskResult(task_id="t1", state=TaskState.completed, output="done", usage={"requests": 2}),
+    ModelEntry(id_env="NVIDIA_CHAT_MODEL", capabilities=["chat"]),
+    ProviderProfile(
+        id="nvidia-catalog",
+        adapter="openai-compatible",
+        base_url_env="NVIDIA_BASE_URL",
+        credential_ref="env://NVIDIA_API_KEY",
+        access_class="prototype",
+        models=[ModelEntry(id_env="NVIDIA_CHAT_MODEL", capabilities=["chat"])],
+    ),
+    ToolEntry(id="demo.word_count", kind="python", target="m:f", effects="read", status="enabled"),
+    AGENT,
+    MODE,
+    ResolvedRun(agent=AGENT, mode=MODE, params={"x": 1}, input="hi"),
+]
+
+INVALID: list[tuple[type[BaseModel], dict]] = [
+    (TaskRequest, {"input": "missing agent"}),
+    (TaskStatus, {"task_id": "t", "state": "sleeping", "agent": "a", "mode": "m",
+                  "created_at": NOW, "updated_at": NOW}),
+    (TaskResult, {"task_id": "t", "state": "completed", "usage": {"requests": "many"}}),
+    (ModelEntry, {"capabilities": "chat"}),
+    (ProviderProfile, {"id": "p", "adapter": "x", "access_class": "free"}),
+    (ToolEntry, {"id": "t", "kind": "rest", "effects": "read"}),
+    (AgentDef, {"id": "a", "model_profile": "p/chat"}),
+    (ModeDef, {"id": "m", "pattern": "single", "budgets": {"tokens": "lots"}}),
+    (ResolvedRun, {"agent": {"id": "a"}, "mode": MODE.model_dump(), "params": {}, "input": "x"}),
+]
+
+
+@pytest.mark.parametrize("model", VALID, ids=lambda m: type(m).__name__)
+def test_round_trip(model: BaseModel) -> None:
+    again = type(model).model_validate_json(model.model_dump_json())
+    assert again == model
+
+
+@pytest.mark.parametrize("cls,data", INVALID, ids=lambda x: getattr(x, "__name__", ""))
+def test_rejects_invalid(cls: type[BaseModel], data: dict) -> None:
+    with pytest.raises(ValidationError):
+        cls.model_validate(data)
+
+
+def test_every_model_is_covered() -> None:
+    import agent_runtime.contracts as c
+
+    models = {
+        name for name in c.__all__
+        if isinstance(getattr(c, name), type) and issubclass(getattr(c, name), BaseModel)
+    }
+    assert {type(m).__name__ for m in VALID} == models
+    assert {cls.__name__ for cls, _ in INVALID} == models
+
+
+def test_task_states_match_build_plan() -> None:
+    assert [s.value for s in TaskState] == [
+        "queued", "running", "waiting", "completed", "failed",
+        "cancelled", "timed_out", "reconciliation_required",
+    ]
