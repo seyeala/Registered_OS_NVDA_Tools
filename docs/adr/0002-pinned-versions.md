@@ -14,6 +14,7 @@ BUILD_PLAN WP0 asks for the latest stable versions to be pinned in `uv.lock` and
 | Package | Version | Why it is here |
 |---|---|---|
 | pydantic-ai (and pydantic-ai-slim) | 2.82.0 | Agent harness, models, MCP client, DBOS integration |
+| pydantic-evals | 2.82.0 | Mode evaluation task sets (WP12); dev dependency, already pulled in by pydantic-ai |
 | dbos | 3.8.0 | Durable engine (via the `dbos` extra) |
 | mcp | 2.3.0 | MCP protocol library (pulled in by pydantic-ai) |
 | openai | 3.72.0 | OpenAI-compatible model client (pulled in by pydantic-ai) |
