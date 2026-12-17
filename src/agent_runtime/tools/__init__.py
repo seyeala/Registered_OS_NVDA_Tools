@@ -1,6 +1,15 @@
 """Tool registry: tool kind -> loader that returns a pydantic_ai toolset.
 
 This is the only module that imports MCP client classes.
+
+Approval (``ToolEntry.approval``):
+
+- ``always``: every call is deferred until someone approves or denies it (pydantic_ai's
+  ``requires_approval`` for python tools, ``ApprovalRequiredToolset`` for MCP tools). The
+  engine supplies the capability that waits for the decision (``durability_capabilities``);
+  without one, an agent run that calls such a tool ends without running it.
+- ``never``: calls run at once.
+- ``policy``: treated as ``never`` until a policy engine exists.
 """
 
 from __future__ import annotations
@@ -19,7 +28,14 @@ from pydantic_ai.toolsets import AbstractToolset, FunctionToolset
 from agent_runtime.config import resolve_secret
 from agent_runtime.contracts import AgentDef, ConfigError, RuntimeConfig, ToolEntry
 
-__all__ = ["Checkpoint", "Loader", "build_toolsets", "kinds", "register_kind"]
+__all__ = [
+    "Checkpoint",
+    "Loader",
+    "build_toolsets",
+    "kinds",
+    "register_kind",
+    "requires_approval",
+]
 
 Checkpoint = Callable[[Callable[..., Any]], Callable[..., Any]]
 Loader = Callable[[ToolEntry, Checkpoint], AbstractToolset[Any]]
@@ -59,6 +75,12 @@ def build_toolsets(
     return out
 
 
+def requires_approval(entry: ToolEntry) -> bool:
+    """Whether calls to the tool wait for a decision: only ``approval: always`` (``policy`` is
+    treated as ``never`` until a policy engine exists)."""
+    return entry.approval == "always"
+
+
 def _import_target(target: str) -> Callable[..., Any]:
     module_name, sep, attr = target.partition(":")
     if not sep:
@@ -77,7 +99,7 @@ def _python(entry: ToolEntry, checkpoint: Checkpoint) -> AbstractToolset[Any]:
     if entry.effects != "read":
         # Side effects must be recorded so a recovered task does not repeat them.
         fn = checkpoint(fn)
-    return FunctionToolset([fn], id=entry.id)
+    return FunctionToolset([fn], id=entry.id, requires_approval=requires_approval(entry))
 
 
 @register_kind("mcp")
@@ -100,4 +122,5 @@ def _mcp(entry: ToolEntry, checkpoint: Checkpoint) -> AbstractToolset[Any]:
     else:
         raise ConfigError(f"MCP tool {entry.id!r}: unsupported transport {transport!r}")
     # The id must be unique and stable: DBOS derives step names from it.
-    return MCPToolset(client, id=entry.id, auth=auth, read_timeout=entry.timeout_seconds)
+    toolset = MCPToolset(client, id=entry.id, auth=auth, read_timeout=entry.timeout_seconds)
+    return toolset.approval_required() if requires_approval(entry) else toolset

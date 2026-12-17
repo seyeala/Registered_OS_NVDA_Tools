@@ -11,6 +11,7 @@ from agent_runtime.contracts import (
     AgentDef,
     ModeDef,
     ModelEntry,
+    PendingApproval,
     ProviderProfile,
     ResolvedRun,
     RuntimeConfig,
@@ -36,6 +37,18 @@ VALID: list[BaseModel] = [
         updated_at=NOW,
         last_progress="step 1",
     ),
+    TaskStatus(
+        task_id="t2",
+        state=TaskState.waiting,
+        agent="demo.scribe",
+        mode="standard@1",
+        created_at=NOW,
+        updated_at=NOW,
+        pending_approvals=[
+            PendingApproval(tool_call_id="c1", tool_name="save_note", args={"text": "hi"})
+        ],
+    ),
+    PendingApproval(tool_call_id="c1", tool_name="save_note"),
     TaskResult(task_id="t1", state=TaskState.completed, output="done", usage={"requests": 2}),
     ModelEntry(id_env="NVIDIA_CHAT_MODEL", capabilities=["chat"]),
     ProviderProfile(
@@ -50,6 +63,7 @@ VALID: list[BaseModel] = [
     AGENT,
     MODE,
     ResolvedRun(agent=AGENT, mode=MODE, params={"x": 1}, input="hi"),
+    ResolvedRun(agent=AGENT, mode=MODE, params={}, input="hi", max_minutes=5),
     RuntimeConfig(
         providers={}, tools={}, agents={"demo.assistant": AGENT}, modes={"standard@1": MODE}
     ),
@@ -60,6 +74,7 @@ INVALID: list[tuple[type[BaseModel], dict]] = [
     (TaskStatus, {"task_id": "t", "state": "sleeping", "agent": "a", "mode": "m",
                   "created_at": NOW, "updated_at": NOW}),
     (TaskResult, {"task_id": "t", "state": "completed", "usage": {"requests": "many"}}),
+    (PendingApproval, {"tool_call_id": "c1", "args": {}}),
     (ModelEntry, {"capabilities": "chat"}),
     (ProviderProfile, {"id": "p", "adapter": "x", "access_class": "free"}),
     (ToolEntry, {"id": "t", "kind": "rest", "effects": "read"}),

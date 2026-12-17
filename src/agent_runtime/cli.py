@@ -9,7 +9,7 @@ import typer
 from pydantic import BaseModel
 
 from agent_runtime import api, config, engine
-from agent_runtime.contracts import ConfigError, TaskRequest
+from agent_runtime.contracts import ApprovalError, ConfigError, TaskRequest
 
 app = typer.Typer(help="Submit and manage durable agent tasks.", no_args_is_help=True)
 
@@ -25,7 +25,7 @@ def _run(fn, *args: Any, **kwargs: Any) -> None:
         cfg = config.load(config.config_dir())
         eng = engine.create(cfg, config.database_url())
         _emit(fn(*args, cfg=cfg, eng=eng, **kwargs))
-    except (ConfigError, KeyError) as exc:
+    except (ApprovalError, ConfigError, KeyError) as exc:
         _emit({"error": str(exc).strip("'\"")})
         raise typer.Exit(1) from None
     finally:
@@ -70,6 +70,27 @@ def cancel(task_id: str) -> None:
 def result(task_id: str) -> None:
     """Show a task's result."""
     _run(lambda cfg, eng: api.result(task_id, engine=eng))
+
+
+@app.command("approve")
+def approve_cmd(
+    task_id: str,
+    approve: Annotated[
+        list[str] | None, typer.Option("--approve", help="Tool call id to approve (repeatable)")
+    ] = None,
+    deny: Annotated[
+        list[str] | None, typer.Option("--deny", help="Tool call id to deny (repeatable)")
+    ] = None,
+) -> None:
+    """Approve or deny the pending tool calls of a waiting task; prints its status.
+
+    Every call listed in the task's pending_approvals must be approved or denied.
+    """
+    _run(
+        lambda cfg, eng: api.approve(
+            task_id, approve=approve or [], deny=deny or [], engine=eng
+        )
+    )
 
 
 if __name__ == "__main__":

@@ -4,6 +4,10 @@
 - ``writer`` replies ``draft v1``, or ``draft v<N+1>`` when asked to revise ``draft v<N>``.
 - ``picky`` asks for a revision until it sees ``draft v3``, then approves.
 - ``approver`` approves anything.
+- ``notary`` calls ``save_note`` once (tool call id ``note-1``), then reports what the tool
+  returned: ``save_note said: <content>``, which shows whether the call ran or was denied.
+- ``looper`` calls ``append_count`` once per turn and never answers, so only a usage limit or
+  a time limit stops it.
 
 Every call is appended to ``CALLS`` as the script's name, so tests can count role calls.
 The adapter builds the script named by the model entry's ``id``.
@@ -14,7 +18,14 @@ from __future__ import annotations
 import re
 from collections.abc import Callable
 
-from pydantic_ai.messages import ModelMessage, ModelResponse, TextPart, UserPromptPart
+from pydantic_ai.messages import (
+    ModelMessage,
+    ModelResponse,
+    TextPart,
+    ToolCallPart,
+    ToolReturnPart,
+    UserPromptPart,
+)
 from pydantic_ai.models.function import AgentInfo, FunctionModel
 
 from agent_runtime import models
@@ -58,11 +69,34 @@ def approver(messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
     return _reply("approver", "**APPROVE**")
 
 
+NOTE = "remember the milk"
+
+
+def _tool_returns(messages: list[ModelMessage]) -> list[ToolReturnPart]:
+    return [p for m in messages for p in m.parts if isinstance(p, ToolReturnPart)]
+
+
+def notary(messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
+    CALLS.append("notary")
+    returns = _tool_returns(messages)
+    if not returns:
+        return ModelResponse(parts=[ToolCallPart("save_note", {"text": NOTE}, "note-1")])
+    return ModelResponse(parts=[TextPart(f"save_note said: {returns[-1].content}")])
+
+
+def looper(messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
+    CALLS.append("looper")
+    n = len(_tool_returns(messages)) + 1
+    return ModelResponse(parts=[ToolCallPart("append_count", {"n": n}, f"count-{n}")])
+
+
 SCRIPTS: dict[str, Script] = {
     "planner": planner,
     "writer": writer,
     "picky": picky,
     "approver": approver,
+    "notary": notary,
+    "looper": looper,
 }
 
 

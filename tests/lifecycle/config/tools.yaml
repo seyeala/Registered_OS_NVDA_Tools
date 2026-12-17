@@ -6,3 +6,12 @@ tools:
     idempotency: keyed
     approval: never
     status: enabled
+
+  # The same tool, but every call waits for agent_task.approve.
+  - id: test.gated_count
+    kind: python
+    target: tests.lifecycle.counter_tool:append_count
+    effects: write
+    idempotency: keyed
+    approval: always
+    status: enabled

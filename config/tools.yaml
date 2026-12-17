@@ -21,3 +21,13 @@ tools:
     effects: read
     approval: never
     status: proposed
+
+  # Writes a line to $AGENT_RT_DEMO_NOTES. Every call waits for agent_task.approve
+  # (or `agent-rt approve`) before it runs.
+  - id: demo.save_note
+    kind: python
+    target: agent_runtime.demo.tools:save_note
+    effects: write
+    idempotency: keyed
+    approval: always
+    status: enabled

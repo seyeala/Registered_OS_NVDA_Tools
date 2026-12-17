@@ -29,6 +29,14 @@ class TaskRequest(BaseModel):
     max_minutes: int | None = None
 
 
+class PendingApproval(BaseModel):
+    """A tool call that waits for a decision before it runs (its tool has ``approval: always``)."""
+
+    tool_call_id: str
+    tool_name: str
+    args: dict[str, Any] = {}
+
+
 class TaskStatus(BaseModel):
     task_id: str
     state: TaskState
@@ -38,6 +46,7 @@ class TaskStatus(BaseModel):
     updated_at: datetime
     last_progress: str | None = None
     error: str | None = None
+    pending_approvals: list[PendingApproval] = []  # set while the state is waiting
 
 
 class TaskResult(BaseModel):

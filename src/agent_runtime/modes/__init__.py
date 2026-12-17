@@ -7,16 +7,24 @@ actually runs; every other path becomes a pattern parameter in ``ResolvedRun.par
 
 Every agent the effective mode's roles name must be known, and must have no tool the task's
 agent lacks: a mode may narrow the tool set but never widen it.
+
+Budgets: the effective mode's ``budgets`` must pass ``config.budget_errors`` (keys are
+pydantic_ai ``UsageLimits`` field names), so a ``budgets.<key>`` override is checked like the
+loaded configuration. ``usage_limits`` turns them into the task's ``UsageLimits``.
+
+``max_minutes`` from the request bounds the whole task; it must be a whole number >= 1.
 """
 
 from __future__ import annotations
 
 import copy
+from decimal import Decimal
 from typing import Any
 
 from pydantic import ValidationError
+from pydantic_ai import UsageLimits
 
-from agent_runtime.config import mode_role_errors
+from agent_runtime.config import budget_errors, mode_role_errors
 from agent_runtime.contracts import (
     AgentDef,
     ConfigError,
@@ -26,7 +34,7 @@ from agent_runtime.contracts import (
     TaskRequest,
 )
 
-__all__ = ["MODE_FIELDS", "label", "parse_mode", "resolve"]
+__all__ = ["MODE_FIELDS", "label", "parse_mode", "resolve", "usage_limits"]
 
 # Top-level mode fields an override may change. Anything else is a pattern parameter.
 MODE_FIELDS = ("roles", "budgets")
@@ -79,8 +87,37 @@ def resolve(request: TaskRequest, config: RuntimeConfig) -> ResolvedRun:
     role_errors = mode_role_errors(effective, config.agents)
     if role_errors:
         raise ConfigError(f"{'; '.join(role_errors)}; known agents: {sorted(config.agents)}")
+    problems = budget_errors(effective)
+    if problems:
+        raise ConfigError(f"invalid budgets for mode {name!r}: {'; '.join(problems)}")
     _check_tools_not_widened(effective, agent, config)
-    return ResolvedRun(agent=agent, mode=effective, params=params, input=request.input)
+    max_minutes = request.max_minutes
+    if max_minutes is not None and (isinstance(max_minutes, bool) or max_minutes < 1):
+        raise ConfigError(f"max_minutes must be a whole number >= 1, got {max_minutes!r}")
+    return ResolvedRun(
+        agent=agent, mode=effective, params=params, input=request.input, max_minutes=max_minutes
+    )
+
+
+def usage_limits(run: ResolvedRun) -> UsageLimits | None:
+    """The task's usage limits, from its mode's ``budgets``; ``None`` when the mode sets none.
+
+    The limits cap the whole task, across every agent the pattern runs. Limits the budgets leave
+    out keep pydantic_ai's ``UsageLimits`` defaults: at most 50 requests, the rest unlimited. With
+    ``None``, the pattern's own default request limit applies (also 50).
+    """
+    budgets = run.mode.budgets
+    if not budgets:
+        return None
+    problems = budget_errors(run.mode)
+    if problems:
+        raise ConfigError("; ".join(problems))
+    return UsageLimits(
+        **{
+            key: Decimal(str(value)) if key == "cost_limit" else int(value)
+            for key, value in budgets.items()
+        }
+    )
 
 
 def _check_tools_not_widened(mode: ModeDef, agent: AgentDef, config: RuntimeConfig) -> None:

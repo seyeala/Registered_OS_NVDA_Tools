@@ -4,6 +4,12 @@ agents:
     model_profile: test/chat
     tools: [demo.word_count, demo.add, demo.shout]
 
+  # Its one tool needs approval, so its tasks wait (state "waiting") until the call is decided.
+  - id: demo.scribe
+    instructions: Save the note you are given with the save_note tool, then confirm briefly.
+    model_profile: test/chat
+    tools: [demo.save_note]
+
   # Roles of the plan_execute_review pattern (mode "pro"). The executor is the task's agent.
   - id: demo.planner
     instructions: >-

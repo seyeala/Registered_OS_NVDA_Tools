@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import os
 import uuid
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterator, Mapping
 from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit
@@ -38,6 +38,8 @@ class FakeEngine:
         raise NotImplementedError
     def cancel(self, task_id: str) -> None: ...
     def result(self, task_id: str) -> TaskResult:
+        raise NotImplementedError
+    def approve(self, task_id: str, decisions: Mapping[str, bool]) -> None:
         raise NotImplementedError
     def durability_capabilities(self) -> list[Any]:
         return []

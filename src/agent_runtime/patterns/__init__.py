@@ -5,8 +5,8 @@ Every agent run inside a pattern goes through ``run_agent``, so all the agents o
 limits. ``execute`` sets that up around a pattern and returns the task's usage totals.
 
 The limits cap the whole task, not each agent run. With no limits given, a task may make at
-most ``DEFAULT_REQUEST_LIMIT`` model requests across all its agents (WP13 will map a mode's
-``budgets`` to these limits).
+most ``DEFAULT_REQUEST_LIMIT`` model requests across all its agents. The engine passes the limits
+built from the mode's ``budgets`` (``modes.usage_limits``).
 """
 
 from __future__ import annotations
@@ -92,15 +92,20 @@ def agent_factory(config: RuntimeConfig, engine: TaskEngine) -> AgentFactory:
 
 
 @contextmanager
-def task_usage(usage_limits: UsageLimits | None = None) -> Iterator[RunUsage]:
+def task_usage(
+    usage_limits: UsageLimits | None = None, usage: RunUsage | None = None
+) -> Iterator[RunUsage]:
     """Share one ``RunUsage`` and one ``UsageLimits`` across every ``run_agent`` call made
     inside the block, so child agents count against one task total and one task limit.
 
     Without ``usage_limits`` the task may make ``DEFAULT_REQUEST_LIMIT`` requests in all.
+    ``usage`` is the total to count into (a new one if not given); the caller can read it after
+    the block, even when an agent run failed.
     """
     if usage_limits is None:
         usage_limits = UsageLimits(request_limit=DEFAULT_REQUEST_LIMIT)
-    usage = RunUsage()
+    if usage is None:
+        usage = RunUsage()
     usage_token = _usage.set(usage)
     limits_token = _limits.set(usage_limits)
     try:
@@ -140,15 +145,20 @@ def usage_totals(usage: RunUsage) -> dict[str, int]:
 
 
 async def execute(
-    run: ResolvedRun, agent_for: AgentFactory, *, usage_limits: UsageLimits | None = None
+    run: ResolvedRun,
+    agent_for: AgentFactory,
+    *,
+    usage_limits: UsageLimits | None = None,
+    usage: RunUsage | None = None,
 ) -> tuple[str, dict[str, int]]:
     """Run the mode's pattern with one shared usage; return its output and usage totals.
 
     ``usage_limits`` applies to the whole task, across every child agent; without it, the
-    task may make ``DEFAULT_REQUEST_LIMIT`` requests in all.
+    task may make ``DEFAULT_REQUEST_LIMIT`` requests in all. Pass ``usage`` to read what the
+    task spent when the pattern raises, for example on hitting a limit.
     """
     pattern = get(run.mode.pattern)
-    with task_usage(usage_limits) as usage:
+    with task_usage(usage_limits, usage) as usage:
         output = await pattern(run, agent_for)
     return output, usage_totals(usage)
 

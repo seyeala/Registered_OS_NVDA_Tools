@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import dataclasses
+import math
 import os
 from collections.abc import Callable, Mapping
 from pathlib import Path
@@ -9,6 +11,7 @@ from typing import Any
 
 import yaml
 from pydantic import BaseModel, ValidationError
+from pydantic_ai import UsageLimits
 
 from agent_runtime.contracts import (
     AgentDef,
@@ -20,14 +23,24 @@ from agent_runtime.contracts import (
 )
 
 __all__ = [
+    "BUDGET_KEYS",
     "ConfigError",
     "RuntimeConfig",
+    "budget_errors",
     "config_dir",
     "database_url",
     "load",
     "mode_role_errors",
     "resolve_secret",
 ]
+
+# A mode's ``budgets`` keys: the limit fields of pydantic_ai's ``UsageLimits`` (request_limit,
+# tool_calls_limit, input_tokens_limit, output_tokens_limit, total_tokens_limit, ...).
+BUDGET_KEYS: tuple[str, ...] = tuple(
+    f.name for f in dataclasses.fields(UsageLimits) if f.name.endswith("_limit")
+)
+# The one budget that may be fractional (US dollars); every other budget is a count.
+_FRACTIONAL_BUDGETS = ("cost_limit",)
 
 
 def _read(path: Path, key: str | None, errors: list[str]) -> list[dict[str, Any]]:
@@ -106,6 +119,7 @@ def load(directory: str | Path) -> RuntimeConfig:
             errors.append(f"agent {agent.id!r}: {problem}")
     for mode in cfg.modes.values():
         errors += mode_role_errors(mode, cfg.agents)
+        errors += budget_errors(mode)
 
     if errors:
         listed = "\n  - ".join(errors)
@@ -127,6 +141,30 @@ def mode_role_errors(mode: ModeDef, agents: Mapping[str, AgentDef]) -> list[str]
             errors.append(f"{where}: agent must be an agent id, got {agent_id!r}")
         elif agent_id not in agents:
             errors.append(f"{where} names unknown agent {agent_id!r}")
+    return errors
+
+
+def budget_errors(mode: ModeDef) -> list[str]:
+    """Problems with ``mode``'s budgets: each key must be one of ``BUDGET_KEYS`` and each value
+    a finite number >= 0, a whole number except for ``cost_limit``. An ``overridable`` path
+    ``budgets.<key>`` must name one of ``BUDGET_KEYS`` too."""
+    errors: list[str] = []
+    label = f"{mode.id}@{mode.version}"
+    for key, value in mode.budgets.items():
+        where = f"mode {label!r} budgets.{key}"
+        if key not in BUDGET_KEYS:
+            errors.append(f"{where}: unknown budget; valid budgets: {list(BUDGET_KEYS)}")
+        elif not math.isfinite(value) or value < 0:
+            errors.append(f"{where}: must be a number >= 0, got {value!r}")
+        elif key not in _FRACTIONAL_BUDGETS and value != int(value):
+            errors.append(f"{where}: must be a whole number, got {value!r}")
+    for path in mode.overridable:
+        head, _, key = path.partition(".")
+        if head == "budgets" and key and key not in BUDGET_KEYS:
+            errors.append(
+                f"mode {label!r} overridable {path!r} names unknown budget {key!r}; "
+                f"valid budgets: {list(BUDGET_KEYS)}"
+            )
     return errors
 
 

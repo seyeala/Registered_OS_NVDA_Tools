@@ -1,6 +1,7 @@
-"""MCP front end: the four ``api`` functions as MCP tools.
+"""MCP front end: the ``api`` functions as MCP tools.
 
-Tools: ``agent_task.create``, ``agent_task.status``, ``agent_task.cancel``, ``agent_task.result``.
+Tools: ``agent_task.create``, ``agent_task.status``, ``agent_task.cancel``, ``agent_task.result``,
+``agent_task.approve``.
 Run: ``python -m agent_runtime.mcp_server`` or ``agent-rt-mcp`` (stdio transport). The server
 is a client of the engine: it submits and reads tasks; a separate worker runs them.
 
@@ -9,8 +10,9 @@ so the blocking engine calls never run on the event loop. Engine calls are seria
 because ``TaskEngine`` implementations are not required to be thread-safe.
 
 The server releases the engine client when the client disconnects (stdin closes) and on
-SIGTERM or SIGINT. Errors other than an unknown agent, mode, override or task id reach the
-client as the SDK's generic tool error and are logged here with a traceback.
+SIGTERM or SIGINT. Errors other than an unknown agent, mode, override or task id, or an
+approval the task cannot take, reach the client as the SDK's generic tool error and are logged
+here with a traceback.
 """
 
 from __future__ import annotations
@@ -29,6 +31,7 @@ from mcp.server.mcpserver.exceptions import ToolError
 
 from agent_runtime import api, config, engine
 from agent_runtime.contracts import (
+    ApprovalError,
     ConfigError,
     RuntimeConfig,
     TaskEngine,
@@ -45,7 +48,9 @@ STOP_SIGNALS = (signal.SIGTERM, signal.SIGINT)
 INSTRUCTIONS = (
     "Submit durable agent tasks and track them. agent_task.create returns at once with a "
     "task_id; poll agent_task.status while the state is queued, running or waiting, then read "
-    "agent_task.result. Cancellation takes effect at the task's next step boundary."
+    "agent_task.result. Cancellation takes effect at the task's next step boundary. A task in "
+    "state waiting lists tool calls in pending_approvals; it continues once "
+    "agent_task.approve approves or denies every one of them."
 )
 
 
@@ -73,7 +78,7 @@ def build_server(
         with lock:
             try:
                 return fn()
-            except (ConfigError, KeyError) as exc:
+            except (ApprovalError, ConfigError, KeyError) as exc:
                 raise ToolError(_message(exc)) from None
 
     @server.tool(name="agent_task.create")
@@ -111,6 +116,16 @@ def build_server(
     def result(task_id: str) -> TaskResult:
         """Return a task's result. The output is set once the state is completed."""
         return call(lambda: api.result(task_id, engine=eng))
+
+    @server.tool(name="agent_task.approve")
+    def approve(
+        task_id: str, approve: list[str] | None = None, deny: list[str] | None = None
+    ) -> TaskStatus:
+        """Approve or deny, by tool_call_id, the pending_approvals of a task in state waiting.
+        Every pending call must be approved or denied. Returns the task's status."""
+        return call(
+            lambda: api.approve(task_id, approve=approve or [], deny=deny or [], engine=eng)
+        )
 
     return server
 
