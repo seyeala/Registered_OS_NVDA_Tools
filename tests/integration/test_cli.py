@@ -12,10 +12,9 @@ from typer.testing import CliRunner
 
 from agent_runtime import engine
 from agent_runtime.cli import app
-from agent_runtime.contracts import RuntimeConfig
+from agent_runtime.contracts import RuntimeConfig, TaskEngine
 from agent_runtime.demo.tools import NOTES_ENV
-from agent_runtime.engine.dbos_engine import DBOSEngine
-from tests.conftest import SAMPLE_CONFIG
+from tests.conftest import ENGINE_UNDER_TEST, SAMPLE_CONFIG, engine_class
 
 runner = CliRunner()
 
@@ -23,16 +22,16 @@ runner = CliRunner()
 @pytest.fixture
 def worker(
     sample_config: RuntimeConfig, system_database_url: str, monkeypatch: pytest.MonkeyPatch
-) -> Iterator[DBOSEngine]:
+) -> Iterator[TaskEngine]:
     monkeypatch.setenv("DBOS_SYSTEM_DATABASE_URL", system_database_url)
     monkeypatch.setenv("AGENT_RT_CONFIG", str(SAMPLE_CONFIG))
-    eng = engine.create(sample_config, system_database_url, name="dbos")
-    assert isinstance(eng, DBOSEngine)
+    eng = engine.create(sample_config, system_database_url, name=ENGINE_UNDER_TEST)
+    assert isinstance(eng, engine_class())
     eng.start()
     try:
         yield eng
     finally:
-        eng.shutdown()
+        eng.shutdown()  # type: ignore[attr-defined]
 
 
 def cli(*args: str) -> dict:
@@ -41,7 +40,7 @@ def cli(*args: str) -> dict:
     return json.loads(out.stdout)
 
 
-def test_create_status_result_cancel(worker: DBOSEngine) -> None:
+def test_create_status_result_cancel(worker: TaskEngine) -> None:
     created = cli("create", "--agent", "demo.assistant", "--input", "hello there", "--key", "k1")
     task_id = created["task_id"]
     assert created["mode"] == "standard@1"
@@ -63,20 +62,20 @@ def test_create_status_result_cancel(worker: DBOSEngine) -> None:
     assert again["task_id"] == task_id
 
 
-def test_unknown_task_is_a_json_error(worker: DBOSEngine) -> None:
+def test_unknown_task_is_a_json_error(worker: TaskEngine) -> None:
     out = runner.invoke(app, ["status", "nope"])
     assert out.exit_code == 1
     assert "no task with id" in json.loads(out.stdout)["error"]
 
 
-def test_unknown_agent_is_a_json_error(worker: DBOSEngine) -> None:
+def test_unknown_agent_is_a_json_error(worker: TaskEngine) -> None:
     out = runner.invoke(app, ["create", "--agent", "ghost", "--input", "x"])
     assert out.exit_code == 1
     assert "unknown agent 'ghost'" in json.loads(out.stdout)["error"]
 
 
 def test_approve_a_waiting_task(
-    worker: DBOSEngine, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    worker: TaskEngine, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """WP13: demo.scribe's save_note needs approval; approve it from the CLI."""
     notes = tmp_path / "notes.txt"

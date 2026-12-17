@@ -6,7 +6,7 @@ readme = "README.md"
 requires-python = ">=3.12,<3.13"
 dependencies = [
     "httpx2",
-    "pydantic-ai[dbos]",
+    "pydantic-ai[dbos,temporal]",
     "pyyaml",
     "typer",
 ]

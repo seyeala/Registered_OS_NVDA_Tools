@@ -2,10 +2,13 @@
 
 from __future__ import annotations
 
+import asyncio
+import importlib
 import os
 import uuid
 from collections.abc import Callable, Iterator, Mapping
 from pathlib import Path
+from types import ModuleType
 from typing import Any
 from urllib.parse import urlsplit
 
@@ -24,6 +27,23 @@ SAMPLE_CONFIG = Path(__file__).resolve().parents[1] / "config"
 # engine tests run against Postgres instead of SQLite (see docs/POSTGRES.md). Its database part
 # is ignored: each test names its own, and DBOS creates and drops it via the `postgres` database.
 TEST_DATABASE_ENV = "AGENT_RT_TEST_DATABASE_URL"
+
+# The engine the engine tests run on: DBOS by default; with ENGINE=temporal, the Temporal engine
+# against the server at $TEMPORAL_ADDRESS (e.g. a dev server), one fresh namespace per test (see
+# the ``temporal_scope`` fixture). Worker and CLI subprocesses inherit both variables.
+ENGINE_UNDER_TEST = os.environ.get("ENGINE") or "dbos"
+ENGINE_CLASSES = {"dbos": "DBOSEngine", "temporal": "TemporalEngine"}
+TEMPORAL_ADDRESS_ENV = "TEMPORAL_ADDRESS"
+
+
+def engine_module() -> ModuleType:
+    """The module of the engine under test (``agent_runtime.engine.<name>_engine``)."""
+    return importlib.import_module(f"agent_runtime.engine.{ENGINE_UNDER_TEST}_engine")
+
+
+def engine_class() -> type:
+    """The class of the engine under test."""
+    return getattr(engine_module(), ENGINE_CLASSES[ENGINE_UNDER_TEST])
 
 
 class FakeEngine:
@@ -95,9 +115,45 @@ def _drop_postgres(url: str) -> None:
     DBOS.reset_system_database(system_database_url=url)
 
 
+async def _register_namespace(address: str, namespace: str) -> None:
+    """Register ``namespace`` on the Temporal server at ``address`` (a test fixture's helper)."""
+    from google.protobuf.duration_pb2 import Duration
+    from temporalio.api.workflowservice.v1 import RegisterNamespaceRequest
+    from temporalio.client import Client
+
+    client = await Client.connect(address)
+    await client.workflow_service.register_namespace(
+        RegisterNamespaceRequest(
+            namespace=namespace, workflow_execution_retention_period=Duration(seconds=24 * 3600)
+        )
+    )
+
+
 @pytest.fixture
-def system_database_url(tmp_path: Path) -> Iterator[str]:
+def temporal_scope(monkeypatch: pytest.MonkeyPatch) -> str | None:
+    """With ENGINE=temporal: a fresh namespace on the test server, set as $TEMPORAL_NAMESPACE
+    for this test and the processes it starts, so no task outlives its test. Else ``None``.
+
+    Like ``system_database_url`` for DBOS. The namespaces are not deleted: the test server is
+    a throwaway dev server.
+    """
+    if ENGINE_UNDER_TEST != "temporal":
+        return None
+    address = os.environ.get(TEMPORAL_ADDRESS_ENV)
+    if not address:
+        pytest.fail(f"ENGINE=temporal needs {TEMPORAL_ADDRESS_ENV}, a Temporal server for tests")
+    namespace = f"agent-rt-test-{uuid.uuid4().hex[:16]}"
+    asyncio.run(_register_namespace(address, namespace))
+    monkeypatch.setenv("TEMPORAL_NAMESPACE", namespace)
+    return namespace
+
+
+@pytest.fixture
+def system_database_url(tmp_path: Path, temporal_scope: str | None) -> Iterator[str]:
     """The engine's system database for one test.
+
+    With ENGINE=temporal the engine keeps its state on the Temporal server instead, in the
+    namespace ``temporal_scope`` set up; the URL is then unused.
 
     By default a SQLite file in ``tmp_path``. With ``$AGENT_RT_TEST_DATABASE_URL`` set to a
     Postgres server URL, a uniquely named database on that server, dropped afterwards.
