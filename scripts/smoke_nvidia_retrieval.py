@@ -4,8 +4,9 @@ real endpoints.
 For each tools.yaml entry of kind nvidia-embedding or nvidia-rerank, whatever its status,
 builds the tool as the runtime does and has a scripted model call it once, through an agent,
 with a fixed question and three passages, one of which answers it. PASS: the call succeeds,
-the result has the documented shape, and the answering passage comes first. Entries whose
-env vars are not set are SKIP. Not part of the automated test suite.
+the result has the documented shape, and the answering passage comes first. SKIP: an env var
+the entry names is unset or empty. Anything else, an invalid URL or entry included, is FAIL.
+Not part of the automated test suite.
 
     uv run python scripts/smoke_nvidia_retrieval.py [--tool ID ...]
 
@@ -34,7 +35,7 @@ from pydantic_ai.models.function import AgentInfo, FunctionModel
 
 from agent_runtime import config, tools
 from agent_runtime.contracts import AgentDef, ConfigError, RuntimeConfig, ToolEntry
-from agent_runtime.tools.nvidia_retrieval import tool_name
+from agent_runtime.tools.nvidia_retrieval import env_vars, tool_name
 
 KINDS = {"nvidia-embedding": "similarity", "nvidia-rerank": "logit"}  # kind -> score field
 QUESTION = "Which planet is known as the Red Planet?"
@@ -63,6 +64,12 @@ def call_once(name: str) -> FunctionModel:
 
 
 async def check(entry: ToolEntry, cfg: RuntimeConfig) -> tuple[str, str]:
+    try:
+        unset = [name for name in env_vars(entry) if not os.environ.get(name)]
+    except ConfigError as exc:  # the entry itself is wrong
+        return "FAIL", str(exc)
+    if unset:
+        return "SKIP", f"not set: {', '.join(unset)}"
     # The live check comes before an entry is enabled, so build it as if it were.
     enabled = entry.model_copy(update={"status": "enabled"})
     probe_cfg = cfg.model_copy(update={"tools": {**cfg.tools, entry.id: enabled}})
@@ -72,7 +79,7 @@ async def check(entry: ToolEntry, cfg: RuntimeConfig) -> tuple[str, str]:
     try:
         toolsets = tools.build_toolsets(probe, probe_cfg, lambda fn: fn)
     except ConfigError as exc:
-        return "SKIP", str(exc)
+        return "FAIL", str(exc)
     agent = Agent(call_once(tool_name(entry.id)), name=probe.id, toolsets=toolsets)
     try:
         result = await agent.run("go")

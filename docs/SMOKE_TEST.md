@@ -37,7 +37,7 @@ Record pass/fail per provider here, with the date and model ID. Keep raw logs, e
 
 A manual check that the two NVIDIA retrieval tools in `config/tools.yaml` work against the real endpoints: `nvidia.semantic_search` (kind `nvidia-embedding`) and `nvidia.rerank` (kind `nvidia-rerank`), see ADR-0009. Like the provider check above, it uses the owner's key and is not part of the automated tests. The offline contract tests (`tests/unit/test_nvidia_retrieval.py`) run this script's check against a local fake endpoint.
 
-Both entries have `status: tested` until this check is recorded. Then set `status: enabled` for each entry that passed, in a pull request that adds its row below.
+Both entries have `status: tested` until this check is recorded. Then set `status: enabled` for each entry that passed, in a pull request that adds its row below. Enabling an entry does not make its variables necessary elsewhere: they are read when the tool is called, so a worker without them still starts, and a call of the tool fails with a message naming the unset variable.
 
 ### Run it
 
@@ -53,7 +53,7 @@ Both entries have `status: tested` until this check is recorded. Then set `statu
    uv run python scripts/smoke_nvidia_retrieval.py
    ```
 
-   Add `--tool nvidia.rerank` to check one tool only. Tools whose variables are unset are reported as `SKIP`.
+   Add `--tool nvidia.rerank` to check one tool only. A tool is reported as `SKIP` when a variable its entry names is unset or empty; any other configuration problem, such as a URL that is not http(s), is a `FAIL`.
 
 ### What it checks
 

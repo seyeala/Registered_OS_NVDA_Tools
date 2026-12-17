@@ -19,13 +19,14 @@ the ``-infer`` pages of the embedding and reranking models):
 
 The endpoint (the full URL the request is posted to), the model id and the API key come from
 the entry's ``endpoint_env``, ``model_env`` and ``credential_ref``: no model, host or path is
-named here. The model sees each tool under a name made from its entry id, so two entries of
-one kind can serve one agent.
+named here. They are read when the tool is called, not when it is built, so a worker whose
+environment lacks them still starts; only calls of that tool fail. The model sees each tool
+under a name made from its entry id, so two entries of one kind can serve one agent.
 
-Every failure the model can act on (an HTTP error, no answer within the entry's
-``timeout_seconds``, an unreachable endpoint, a response that does not have the documented
-shape) is raised as ``ToolFailed``: the model gets the message as the tool's result and the
-run goes on. Messages never contain the URL or the key.
+Every failure the model can act on (an unset variable, an HTTP error, no answer within the
+entry's ``timeout_seconds``, an unreachable endpoint, a response that does not have the
+documented shape) is raised as ``ToolFailed``: the model gets the message as the tool's result
+and the run goes on. Messages never contain the URL or the key.
 """
 
 from __future__ import annotations
@@ -46,7 +47,7 @@ from pydantic_ai import ToolFailed
 from agent_runtime.config import resolve_secret
 from agent_runtime.contracts import ConfigError, ToolEntry
 
-__all__ = ["Endpoint", "embedding_tool", "endpoint", "rerank_tool", "tool_name"]
+__all__ = ["Endpoint", "embedding_tool", "endpoint", "env_vars", "rerank_tool", "tool_name"]
 
 # Inputs longer than the model's context are cut at the end instead of rejected. Every
 # embedding and reranking model checked accepts "END"; their defaults differ (ADR-0009).
@@ -63,7 +64,7 @@ Result = list[dict[str, Any]]
 
 @dataclass(frozen=True)
 class Endpoint:
-    """One entry's endpoint, resolved from the environment when its tool is built."""
+    """One entry's endpoint, resolved from the environment each time its tool is called."""
 
     tool: str  # the tool name the model sees
     url: str
@@ -84,25 +85,45 @@ def tool_name(entry_id: str) -> str:
     return name
 
 
-def endpoint(entry: ToolEntry) -> Endpoint:
-    """Resolve ``entry``'s URL, model id and key. Raises ``ConfigError`` naming what is unset."""
+def env_vars(entry: ToolEntry) -> list[str]:
+    """The env vars ``entry``'s tool reads when it is called: its ``endpoint_env``, its
+    ``model_env`` and, if it has a ``credential_ref``, the variable that names. Reads none of
+    them. Raises ``ConfigError`` if the entry lacks ``endpoint_env`` or ``model_env``, or its
+    ``credential_ref`` is not ``env://NAME``."""
     where = f"{entry.kind} tool {entry.id!r}"
     if not entry.endpoint_env:
         raise ConfigError(f"{where} needs endpoint_env (the env var holding the endpoint URL)")
     if not entry.model_env:
         raise ConfigError(f"{where} needs model_env (the env var holding the model id)")
-    url = _env(entry, entry.endpoint_env, "endpoint URL")
+    names = [entry.endpoint_env, entry.model_env]
+    if entry.credential_ref:
+        # The only scheme config.resolve_secret supports.
+        scheme, sep, name = entry.credential_ref.partition("://")
+        if not sep or scheme != "env" or not name:
+            raise ConfigError(
+                f"{where}: unsupported credential_ref {entry.credential_ref!r}; "
+                "expected 'env://NAME'"
+            )
+        names.append(name)
+    return names
+
+
+def endpoint(entry: ToolEntry) -> Endpoint:
+    """Resolve ``entry``'s URL, model id and key from the environment. Raises ``ConfigError``
+    naming what is unset or invalid; a message never contains a variable's value."""
+    url_var, model_var = env_vars(entry)[:2]
+    url = _env(url_var, "endpoint URL")
     try:
         parsed = httpx2.URL(url)
         valid = parsed.scheme in ("http", "https") and bool(parsed.host)
     except httpx2.InvalidURL:
         valid = False
     if not valid:  # the value is not echoed: it may be a private address
-        raise ConfigError(f"tool {entry.id!r}: {entry.endpoint_env} must be an http(s) URL")
+        raise ConfigError(f"{url_var} must be an http(s) URL")
     return Endpoint(
         tool=tool_name(entry.id),
         url=url,
-        model=_env(entry, entry.model_env, "model id"),
+        model=_env(model_var, "model id"),
         api_key=resolve_secret(entry.credential_ref) if entry.credential_ref else None,
         timeout_seconds=entry.timeout_seconds,
     )
@@ -110,7 +131,7 @@ def endpoint(entry: ToolEntry) -> Endpoint:
 
 def embedding_tool(entry: ToolEntry) -> Callable[..., Awaitable[Result]]:
     """The ``semantic_search`` tool of an ``nvidia-embedding`` entry."""
-    ep = endpoint(entry)
+    name = _check(entry)
 
     async def semantic_search(query: Text, passages: Passages, top_k: Count = 5) -> Result:
         """Find the passages closest in meaning to a query, using an embedding model.
@@ -124,6 +145,7 @@ def embedding_tool(entry: ToolEntry) -> Callable[..., Awaitable[Result]]:
             passages: The texts to search, for example chunks of a document.
             top_k: How many passages to return.
         """
+        ep = _resolve(entry, name)
 
         async def send(client: httpx2.AsyncClient) -> tuple[list[float], list[list[float]]]:
             (query_vector,) = await _embed(client, ep, [query], "query")
@@ -139,12 +161,12 @@ def embedding_tool(entry: ToolEntry) -> Callable[..., Awaitable[Result]]:
             for i in best
         ]
 
-    return _named(semantic_search, entry, ep)
+    return _named(semantic_search, entry, name)
 
 
 def rerank_tool(entry: ToolEntry) -> Callable[..., Awaitable[Result]]:
     """The ``rerank`` tool of an ``nvidia-rerank`` entry."""
-    ep = endpoint(entry)
+    name = _check(entry)
 
     async def rerank(query: Text, passages: Passages, top_n: Count = 5) -> Result:
         """Order passages by how relevant they are to a query, using a reranking model.
@@ -159,6 +181,7 @@ def rerank_tool(entry: ToolEntry) -> Callable[..., Awaitable[Result]]:
             passages: The candidate texts to order.
             top_n: How many passages to return.
         """
+        ep = _resolve(entry, name)
         body = {
             "model": ep.model,
             "query": {"text": query},
@@ -183,21 +206,35 @@ def rerank_tool(entry: ToolEntry) -> Callable[..., Awaitable[Result]]:
             {"index": i, "logit": round(scored[i], _DIGITS), "text": passages[i]} for i in best
         ]
 
-    return _named(rerank, entry, ep)
+    return _named(rerank, entry, name)
 
 
 # -- helpers -------------------------------------------------------------------------------
 
 
-def _env(entry: ToolEntry, name: str, what: str) -> str:
+def _check(entry: ToolEntry) -> str:
+    """The checks that need no environment, run when the tool is built. Returns its name."""
+    env_vars(entry)
+    return tool_name(entry.id)
+
+
+def _resolve(entry: ToolEntry, tool: str) -> Endpoint:
+    """``endpoint(entry)`` when the tool is called: a configuration error reaches the model."""
+    try:
+        return endpoint(entry)
+    except ConfigError as exc:
+        raise ToolFailed(f"{tool}: the tool is not configured: {exc}") from exc
+
+
+def _env(name: str, what: str) -> str:
     value = os.environ.get(name)
     if not value:
-        raise ConfigError(f"tool {entry.id!r}: environment variable {name!r} ({what}) is not set")
+        raise ConfigError(f"environment variable {name!r} ({what}) is not set")
     return value
 
 
-def _named[F: Callable[..., Any]](fn: F, entry: ToolEntry, ep: Endpoint) -> F:
-    fn.__name__ = ep.tool  # the tool name the model sees
+def _named[F: Callable[..., Any]](fn: F, entry: ToolEntry, tool: str) -> F:
+    fn.__name__ = tool  # the tool name the model sees
     # A durable engine names the checkpointed step after the function's qualified name, so
     # each entry gets its own step name, stable as long as the entry id is.
     fn.__qualname__ = f"{entry.kind}[{entry.id}]"

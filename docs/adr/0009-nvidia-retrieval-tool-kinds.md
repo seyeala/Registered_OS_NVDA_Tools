@@ -44,7 +44,9 @@ BUILD_PLAN WP16: "Register embedding and rerank endpoints as tools. Done when: e
    - `timeout_seconds`.
    - `approval`.
 
-   An unset variable, a missing `endpoint_env` or `model_env`, or a URL that is not http(s) is a `ConfigError` when the toolset is built, as for the other kinds. These errors name the variable, never its value.
+   **When configuration is checked.** What needs no environment is checked when the toolset is built and is a `ConfigError`: a missing `endpoint_env` or `model_env`, a `credential_ref` that is not `env://NAME`, and an id too long for a tool name. The variables themselves (URL, model id, key) are read each time the tool is called. An unset variable or a URL that is not http(s) is then a tool failure (item 6) that names the variable, never its value.
+
+   This differs from the `mcp` kind, which resolves its variables when it is built. The engine builds every configured agent before it launches (`agents.build_all`), and `demo.researcher` lists both entries. If the variables were read at build time, enabling the entries would stop the worker, and every agent in it, from starting on any machine without all five NVIDIA variables, the offline test suite included. Read at call time, a machine without them still starts, and only calls of these tools fail, with a message the model can pass on.
 
 3. **What the model gets.**
    - **`nvidia-embedding` gives a `semantic_search(query, passages, top_k=5)` tool.** A raw vector is thousands of floats per text (2048 for nemotron-3.5-embed-1b). A language model cannot use that, it would fill the model's context, and there is no vector store to keep it in. The tool embeds the query with `input_type: query` and the passages with `input_type: passage`, the asymmetric use NVIDIA documents. That takes two requests, because `input_type` applies to a whole request. It then ranks the passages by cosine similarity and returns the best `top_k` as `{index, similarity, text}`.
@@ -57,6 +59,7 @@ BUILD_PLAN WP16: "Register embedding and rerank endpoints as tools. Done when: e
 5. **HTTP.** A small client on `httpx2`, Pydantic AI's own HTTP library, now declared as a direct dependency (listed in ADR-0002). Both kinds share it. The reasons are in the Context: provider classes must stay out of `tools/`, `OpenAIEmbeddingModel` does not ask for floats and retries by default, and the reranker needs a client anyway.
 
 6. **Errors reach the model as `ToolFailed`**, the run goes on, and messages never contain the URL or the key:
+   - **An unset variable or a URL that is not http(s)** names the variable (item 2). No request is sent.
    - **An HTTP error** gives the status, the reason phrase and NVIDIA's detail. The detail is read from each documented shape (422 list, 402 `detail`, 400 `message`), from problem-details `title`/`detail`, and from OpenAI-style `error.message`; anything else is passed on as text. It is cut to 500 characters.
    - **Any status other than 200** is an error, including 202 (an asynchronous result, which the tool does not poll).
    - **No answer within `timeout_seconds`.** One deadline (`asyncio.timeout`) covers every request of the call, and the HTTP client has the same timeout. The upstream tool timeout is not used, because an expired call would use up the retry budget and then end the run.
@@ -91,8 +94,8 @@ BUILD_PLAN WP16: "Register embedding and rerank endpoints as tools. Done when: e
   - **Request shape:** URL path; `Authorization: Bearer` from `credential_ref` (and none without one); `Content-Type` and `Accept`; the exact JSON body.
   - **Response parsing:** embeddings placed by `index`; rankings sorted.
   - **Errors:** seven HTTP error shapes for each kind; 13 malformed embedding bodies and 8 malformed rerank bodies; the deadline, alone and across both embedding requests; an unreachable endpoint.
-  - **Configuration:** config errors; tool names; two entries of one kind; `approval: always`.
+  - **Configuration:** build-time config errors; with the entries enabled and no NVIDIA variable set, every configured agent still builds (`agents.build_all`) and a call fails naming the unset variable; entries with any status other than `enabled` are not loaded; tool names; two entries of one kind; `approval: always`.
   - **Agents:** a `FunctionModel` agent and a `TestModel` agent call both tools through the registry. A failure reaches the model and the run goes on.
-  - **Live-check script:** run against the fake, it reports PASS, FAIL and SKIP.
+  - **Live-check script:** run against the fake, it reports PASS, FAIL and SKIP. SKIP only when a variable the entry names is unset; a misconfigured entry or URL is FAIL.
 - `tests/integration/test_nvidia_retrieval_dbos.py` (DBOS engine, worker in-process): every call is a recorded step named after its entry, and a `ToolFailed` is recorded and reaches the model. A task forked from the step after the tool calls sends no request again. As a control, one forked from the rerank step sends the rerank request again.
 - **Not verified:** any real endpoint. The recorded live check is the owner's step (`docs/SMOKE_TEST.md`).

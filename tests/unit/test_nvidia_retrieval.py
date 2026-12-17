@@ -15,7 +15,7 @@ import socket
 import time
 from pathlib import Path
 from types import ModuleType
-from typing import Any
+from typing import Any, get_args
 
 import pytest
 from pydantic_ai import Agent, DeferredToolRequests, ToolFailed
@@ -30,8 +30,8 @@ from pydantic_ai.models.function import AgentInfo, FunctionModel
 from pydantic_ai.models.test import TestModel
 from pydantic_ai.toolsets import FunctionToolset
 
-from agent_runtime import tools
-from agent_runtime.contracts import ConfigError, RuntimeConfig
+from agent_runtime import agents, tools
+from agent_runtime.contracts import ConfigError, RuntimeConfig, ToolEntry
 from agent_runtime.tools import nvidia_retrieval
 from tests.conftest import FakeEngine
 from tests.fake_nim import (
@@ -58,6 +58,7 @@ ENV_VARS = (
     "NVIDIA_API_KEY",
 )
 NOT_THE_DOCUMENTED_SHAPE = "response does not have the documented shape"
+NOT_ENABLED = [s for s in get_args(ToolEntry.model_fields["status"].annotation) if s != "enabled"]
 
 
 @pytest.fixture
@@ -93,11 +94,7 @@ def cosine(a: list[float], b: list[float]) -> float:
 # -- registration --------------------------------------------------------------------------
 
 
-def test_sample_entries_are_registered_and_not_enabled(
-    sample_config: RuntimeConfig, fake_engine: FakeEngine, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    for name in ENV_VARS:
-        monkeypatch.delenv(name, raising=False)
+def test_sample_entries_are_registered(sample_config: RuntimeConfig) -> None:
     expected = {
         EMBED: ("nvidia-embedding", "NVIDIA_EMBED_URL", "NVIDIA_EMBED_MODEL"),
         RERANK: ("nvidia-rerank", "NVIDIA_RERANK_URL", "NVIDIA_RERANK_MODEL"),
@@ -107,13 +104,21 @@ def test_sample_entries_are_registered_and_not_enabled(
         assert (entry.kind, entry.endpoint_env, entry.model_env) == (kind, url_env, model_env)
         assert entry.credential_ref == "env://NVIDIA_API_KEY"
         assert (entry.effects, entry.approval) == ("read", "never")
-        # Enabled only once the owner has recorded the live check (docs/SMOKE_TEST.md).
-        assert entry.status == "tested"
     assert sample_config.agents["demo.researcher"].tools == [EMBED, RERANK]
-    # Not enabled: not loaded, and nothing is resolved, so no env var is needed.
+
+
+@pytest.mark.parametrize("status", NOT_ENABLED)
+def test_entries_are_not_loaded_while_not_enabled(
+    sample_config: RuntimeConfig, fake_engine: FakeEngine, status: str
+) -> None:
+    """Whatever status the shipped entries have: the test sets it."""
+    for tool_id in (EMBED, RERANK):
+        entry = sample_config.tools[tool_id]
+        sample_config.tools[tool_id] = entry.model_copy(update={"status": status})
     assert tools.build_toolsets(
         sample_config.agents["demo.researcher"], sample_config, fake_engine.checkpoint
     ) == []
+    assert fake_engine.checkpointed == []
 
 
 def test_enabled_entries_load_as_named_checkpointed_tools(
@@ -130,9 +135,21 @@ def test_enabled_entries_load_as_named_checkpointed_tools(
     assert names == {EMBED: f"nvidia-embedding[{EMBED}]", RERANK: f"nvidia-rerank[{RERANK}]"}
 
 
+def test_enabled_entries_build_without_their_env_vars(
+    enabled: RuntimeConfig, fake_engine: FakeEngine, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Enabling the shipped entries does not tie every agent's build (and so worker start)
+    to the NVIDIA variables: only calls of the tools fail, naming what is unset."""
+    for name in ENV_VARS:
+        monkeypatch.delenv(name, raising=False)
+    built = agents.build_all(enabled, fake_engine)
+    assert set(built) == set(enabled.agents)
+    assert "nvidia_rerank" in fake_engine.checkpointed
+
+
 @pytest.mark.parametrize("tool_id", [EMBED, RERANK])
 @pytest.mark.parametrize("unset", ["url", "model", "key"])
-def test_unset_env_var_is_a_config_error_naming_it(
+async def test_unset_env_var_is_a_tool_failure_naming_it(
     enabled: RuntimeConfig, nim: FakeNim, monkeypatch: pytest.MonkeyPatch, tool_id: str, unset: str
 ) -> None:
     entry = enabled.tools[tool_id]
@@ -143,27 +160,40 @@ def test_unset_env_var_is_a_config_error_naming_it(
     }[unset]
     assert name
     monkeypatch.delenv(name)
-    with pytest.raises(ConfigError, match=name):
-        toolsets(enabled, FakeEngine())
+    fn = tool_function(enabled, tool_id)  # builds without it
+    with pytest.raises(ToolFailed) as err:
+        await fn(query=QUESTION, passages=PASSAGES)
+    assert err.value.message.startswith(nvidia_retrieval.tool_name(tool_id) + ": ")
+    assert f"environment variable {name!r}" in err.value.message
+    assert API_KEY not in err.value.message
+    assert nim.requests == []
 
 
 @pytest.mark.parametrize("field", ["endpoint_env", "model_env"])
 def test_entry_without_endpoint_or_model_env_is_a_config_error(
-    enabled: RuntimeConfig, nim: FakeNim, field: str
+    enabled: RuntimeConfig, field: str
 ) -> None:
     enabled.tools[RERANK] = enabled.tools[RERANK].model_copy(update={field: None})
     with pytest.raises(ConfigError, match=f"needs {field}"):
         toolsets(enabled, FakeEngine())
 
 
+@pytest.mark.parametrize("ref", ["NVIDIA_API_KEY", "vault://nvidia", "env://"])
+def test_unsupported_credential_ref_is_a_config_error(enabled: RuntimeConfig, ref: str) -> None:
+    enabled.tools[RERANK] = enabled.tools[RERANK].model_copy(update={"credential_ref": ref})
+    with pytest.raises(ConfigError, match="unsupported credential_ref"):
+        toolsets(enabled, FakeEngine())
+
+
 @pytest.mark.parametrize("url", ["private-host/x", "ftp://private-host/x", "http:///private"])
-def test_endpoint_must_be_an_http_url(
+async def test_endpoint_must_be_an_http_url(
     enabled: RuntimeConfig, nim: FakeNim, monkeypatch: pytest.MonkeyPatch, url: str
 ) -> None:
     monkeypatch.setenv("NVIDIA_RERANK_URL", url)
-    with pytest.raises(ConfigError, match="NVIDIA_RERANK_URL must be an http") as err:
-        toolsets(enabled, FakeEngine())
-    assert "private" not in str(err.value)  # the value is not echoed: it may be private
+    with pytest.raises(ToolFailed, match="NVIDIA_RERANK_URL must be an http") as err:
+        await call(enabled, RERANK)
+    assert "private" not in err.value.message  # the value is not echoed: it may be private
+    assert nim.requests == []
 
 
 def test_endpoint_repr_hides_the_key(enabled: RuntimeConfig, nim: FakeNim) -> None:
@@ -423,7 +453,13 @@ async def test_test_model_agent_calls_both_tools(
     result = await agent.run("go")
     names = {t.name for t in model.last_model_request_parameters.function_tools}
     assert names == {"nvidia_semantic_search", "nvidia_rerank"}
-    assert {r.tool_name for r in _returns(result.all_messages())} == names
+    returns = _returns(result.all_messages())
+    assert {r.tool_name for r in returns} == names
+    assert [r.outcome for r in returns] == ["success", "success"], [r.content for r in returns]
+    score = {"nvidia_semantic_search": "similarity", "nvidia_rerank": "logit"}
+    for r in returns:
+        assert r.content and all(set(hit) == {"index", score[r.tool_name], "text"}
+                                 for hit in r.content)
 
 
 def reporter(messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
@@ -481,11 +517,15 @@ async def test_live_check_script_passes_on_a_well_behaved_endpoint(
 ) -> None:
     """The script checks entries that are not enabled yet: that is when it is needed."""
     for tool_id in (EMBED, RERANK):
+        entry = sample_config.tools[tool_id]
+        sample_config.tools[tool_id] = entry.model_copy(update={"status": "tested"})
+    before = sample_config.model_dump()
+    for tool_id in (EMBED, RERANK):
         verdict, detail = await smoke.check(sample_config.tools[tool_id], sample_config)
         assert verdict == "PASS", detail
     # One tool call each: two embedding requests (question, passages), one rerank request.
     assert [r.path for r in nim.requests] == [EMBED_PATH, EMBED_PATH, RERANK_PATH]
-    assert sample_config.tools[EMBED].status == "tested"  # the script changed nothing
+    assert sample_config.model_dump() == before  # the script changed nothing
 
 
 async def test_live_check_script_reports_fail_and_skip(
@@ -502,6 +542,31 @@ async def test_live_check_script_reports_fail_and_skip(
     verdict, detail = await smoke.check(sample_config.tools[RERANK], sample_config)
     assert verdict == "FAIL" and "passage 1 should come first" in detail
 
+    monkeypatch.setenv("NVIDIA_RERANK_MODEL", "")  # set but empty: unset
     monkeypatch.delenv("NVIDIA_RERANK_URL")
     verdict, detail = await smoke.check(sample_config.tools[RERANK], sample_config)
-    assert verdict == "SKIP" and "NVIDIA_RERANK_URL" in detail
+    assert (verdict, detail) == ("SKIP", "not set: NVIDIA_RERANK_URL, NVIDIA_RERANK_MODEL")
+    assert len(nim.requests) == 2  # no request for the skipped check
+
+
+@pytest.mark.parametrize(
+    "problem",
+    ["url not http", "no model_env", "unsupported credential_ref"],
+)
+async def test_live_check_script_fails_on_a_misconfigured_entry(
+    sample_config: RuntimeConfig, nim: FakeNim, monkeypatch: pytest.MonkeyPatch, problem: str
+) -> None:
+    """Only an unset variable is SKIP: any other configuration problem is FAIL (exit code 1)."""
+    entry = sample_config.tools[RERANK]
+    if problem == "url not http":
+        monkeypatch.setenv("NVIDIA_RERANK_URL", "not-a-url/reranking")
+        expected = "NVIDIA_RERANK_URL must be an http(s) URL"
+    elif problem == "no model_env":
+        entry = entry.model_copy(update={"model_env": None})
+        expected = "needs model_env"
+    else:
+        entry = entry.model_copy(update={"credential_ref": "NVIDIA_API_KEY"})
+        expected = "unsupported credential_ref"
+    verdict, detail = await smoke.check(entry, sample_config)
+    assert verdict == "FAIL" and expected in detail, detail
+    assert nim.requests == []

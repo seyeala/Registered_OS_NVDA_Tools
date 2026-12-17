@@ -33,10 +33,11 @@ tools:
     status: enabled
 
   # NVIDIA retrieval endpoints as tools (ADR-0009). The endpoint URL, model id and key come
-  # from the env vars named here; .env.example lists them. Status "tested": the offline
-  # contract tests pass (tests/unit/test_nvidia_retrieval.py). Each becomes "enabled" only
-  # after the owner runs scripts/smoke_nvidia_retrieval.py and records the result in
-  # docs/SMOKE_TEST.md.
+  # from the env vars named here; .env.example lists them. They are read when the tool is
+  # called, so an enabled entry does not stop a worker without them from starting: only its
+  # calls fail, naming the unset variable. Status "tested": the offline contract tests pass
+  # (tests/unit/test_nvidia_retrieval.py). Each becomes "enabled" only after the owner runs
+  # scripts/smoke_nvidia_retrieval.py and records the result in docs/SMOKE_TEST.md.
   - id: nvidia.semantic_search
     kind: nvidia-embedding
     endpoint_env: NVIDIA_EMBED_URL
