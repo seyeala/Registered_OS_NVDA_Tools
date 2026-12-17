@@ -1,6 +1,6 @@
 # ADR-0001: P1 compares two durable engines on one harness
 
-**Status:** Proposed  
+**Status:** Accepted (2026-12-17): DBOS is the engine  
 **Date:** 2026-12-16
 
 ## Context
@@ -20,6 +20,16 @@ P1 compares exactly two arms with the same harness and the same agent code:
 - **B:** Pydantic AI + Temporal
 
 The reference task, scoring sheet, timebox and decision rule are defined in section 14 of the plan. As of plan v0.3, a one-day spike on arm A runs first; arm B is run only if the spike exposes a gap or before any production use. NeMo Fabric moves to P5 as an optional integration. NeMo Helix is limited to an optional one-day look.
+
+### Outcome (2026-12-17)
+
+**Arm A, Pydantic AI + DBOS, is the engine.** Both arms pass the same engine-parametrised lifecycle and integration tests (see Evidence). A is chosen because it:
+
+- needs only a database (SQLite by default, Postgres for shared use), with no extra server to run, upgrade and back up, which fits the small-instance goal;
+- resumed faster after a worker kill in the WP15 measurements (median 5.1 s from kill to the next tool call, against 14.1 s for B);
+- has less engine code to maintain (294 against 513 lines of non-comment code, as measured in the Evidence table) and a smaller idle worker (173 against 204 MiB).
+
+`ENGINE` stays `dbos` by default. The Temporal engine (ADR-0008) stays in the repository as a tested alternative and keeps its CI job, so it can be revisited if a gap appears, for example a need for activity retries or Temporal's tooling.
 
 ## Consequences
 

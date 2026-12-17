@@ -21,7 +21,7 @@ What remains for the repository owner, because it needs keys or a machine this r
 - **Real-provider evaluation (WP12).** `pro@1` can be enabled only with a recorded `scripts/eval_modes.py` run on real providers ([ADR-0004](docs/adr/0004-mode-enabling-needs-a-recorded-run.md)). The same run replaces the offline record `standard@1` is allowed for now.
 - **WSL2 check (WP14).** The Postgres and Compose steps for Windows with WSL2 are written but not verified ([docs/POSTGRES.md](docs/POSTGRES.md)).
 
-The architecture decision records are all still Proposed.
+ADR-0001 is Accepted: DBOS is the engine. The other architecture decision records are still Proposed.
 
 ## Quick start
 
