@@ -12,6 +12,7 @@ dependencies = [
 
 [project.scripts]
 agent-rt = "agent_runtime.cli:app"
+agent-rt-mcp = "agent_runtime.mcp_server:main"
 
 [dependency-groups]
 dev = [
