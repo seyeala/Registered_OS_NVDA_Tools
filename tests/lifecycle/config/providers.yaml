@@ -1,0 +1,7 @@
+providers:
+  - id: counting
+    adapter: counting
+    access_class: local
+    models:
+      - id: counting
+        capabilities: [chat]

@@ -1,0 +1,122 @@
+"""WP8: a task survives SIGKILL of its worker, and no checkpointed step runs twice.
+
+The worker runs as a subprocess; this test process is the client. A FunctionModel agent
+calls a checkpointed, idempotent tool three times. The worker is killed during the first
+call; a new worker recovers the task and finishes it.
+"""
+
+from __future__ import annotations
+
+import os
+import subprocess
+import sys
+import time
+from collections.abc import Callable, Iterator
+from pathlib import Path
+
+import pytest
+
+from agent_runtime import api, config, engine
+from agent_runtime.contracts import RuntimeConfig, TaskEngine, TaskRequest, TaskState
+
+ROOT = Path(__file__).resolve().parents[2]
+CONFIG = Path(__file__).resolve().parent / "config"
+
+
+class Env:
+    def __init__(self, tmp: Path, sleep: float) -> None:
+        self.counter = tmp / "counter.txt"
+        self.url = f"sqlite:///{tmp / 'sys.sqlite'}"
+        self.vars = {
+            **os.environ,
+            "AGENT_RT_CONFIG": str(CONFIG),
+            "DBOS_SYSTEM_DATABASE_URL": self.url,
+            "COUNTER_FILE": str(self.counter),
+            "COUNTER_SLEEP": str(sleep),
+        }
+        self.procs: list[subprocess.Popen[str]] = []
+
+    def start_worker(self) -> subprocess.Popen[str]:
+        proc = subprocess.Popen(
+            [sys.executable, "-m", "tests.lifecycle.worker_entry"],
+            cwd=ROOT,
+            env=self.vars,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
+            text=True,
+        )
+        self.procs.append(proc)
+        assert proc.stdout is not None
+        deadline = time.monotonic() + 60
+        for line in proc.stdout:
+            if "worker ready" in line:
+                return proc
+            assert time.monotonic() < deadline, "worker did not start"
+        raise AssertionError(f"worker exited with {proc.wait()} before it was ready")
+
+    def lines(self) -> list[str]:
+        return self.counter.read_text().splitlines() if self.counter.exists() else []
+
+
+@pytest.fixture
+def env(tmp_path: Path, request: pytest.FixtureRequest) -> Iterator[Env]:
+    e = Env(tmp_path, sleep=getattr(request, "param", 2.0))
+    yield e
+    for proc in e.procs:
+        if proc.poll() is None:
+            proc.kill()
+        proc.wait()
+
+
+@pytest.fixture
+def client(env: Env) -> Iterator[tuple[RuntimeConfig, TaskEngine]]:
+    cfg = config.load(CONFIG)
+    eng = engine.create(cfg, env.url)
+    yield cfg, eng
+    eng.shutdown()  # type: ignore[attr-defined]
+
+
+def wait_until(check: Callable[[], bool], timeout: float, what: str) -> None:
+    deadline = time.monotonic() + timeout
+    while not check():
+        assert time.monotonic() < deadline, f"timed out waiting for {what}"
+        time.sleep(0.1)
+
+
+def test_kill_and_resume(env: Env, client: tuple[RuntimeConfig, TaskEngine]) -> None:
+    cfg, eng = client
+    first = env.start_worker()
+    task = api.create(TaskRequest(agent="test.counter", input="go"), config=cfg, engine=eng)
+
+    # Kill the worker while the first tool call is sleeping inside its step.
+    wait_until(lambda: len(env.lines()) == 1, 60, "the first tool call")
+    first.kill()
+    first.wait()
+    assert eng.status(task.task_id).state is TaskState.running  # nobody finished it
+
+    env.start_worker()
+    wait_until(
+        lambda: eng.status(task.task_id).state is TaskState.completed, 120, "task completion"
+    )
+
+    result = api.result(task.task_id, engine=eng)
+    assert result.output == "counted 3"
+    numbers = [line.split()[0] for line in env.lines()]
+    assert numbers == ["1", "2", "3"], env.lines()  # exactly three: no step ran twice
+
+
+@pytest.mark.parametrize("env", [5.0], indirect=True)
+def test_cancel_running_task(env: Env, client: tuple[RuntimeConfig, TaskEngine]) -> None:
+    cfg, eng = client
+    env.start_worker()
+    task = api.create(TaskRequest(agent="test.counter", input="go"), config=cfg, engine=eng)
+    wait_until(lambda: len(env.lines()) == 1, 60, "the first tool call")
+
+    status = api.cancel(task.task_id, engine=eng)
+    assert status.state is TaskState.cancelled
+
+    # Cancellation is cooperative: the running step finishes, the next one never starts.
+    time.sleep(7)
+    assert eng.status(task.task_id).state is TaskState.cancelled
+    assert len(env.lines()) == 1
+    assert api.result(task.task_id, engine=eng).output is None

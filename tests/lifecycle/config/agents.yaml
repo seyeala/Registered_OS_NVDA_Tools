@@ -1,0 +1,5 @@
+agents:
+  - id: test.counter
+    instructions: Count to three with the tool.
+    model_profile: counting/chat
+    tools: [test.append_count]
