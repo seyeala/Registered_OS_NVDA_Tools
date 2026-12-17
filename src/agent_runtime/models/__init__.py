@@ -85,12 +85,22 @@ def _secret(provider: ProviderProfile) -> str | None:
     return resolve_secret(provider.credential_ref) if provider.credential_ref else None
 
 
+# What an openai-compatible profile with no credential_ref sends as its key. The OpenAI client
+# needs one; given none, it would read $OPENAI_API_KEY and send that key to the profile's URL.
+NO_API_KEY = "api-key-not-set"
+
+
 @register("openai-compatible")
 def _openai_compatible(provider: ProviderProfile, entry: ModelEntry) -> Model:
+    """The base URL comes only from ``base_url_env`` and the key only from ``credential_ref``:
+    never from $OPENAI_BASE_URL or $OPENAI_API_KEY, which the OpenAI client reads otherwise."""
+    if provider.base_url_env is None:
+        raise ConfigError(f"openai-compatible provider {provider.id!r} needs base_url_env")
     return OpenAIChatModel(
         model_name(entry),
         provider=OpenAIProvider(
-            base_url=_env(provider.base_url_env, "base URL"), api_key=_secret(provider)
+            base_url=_env(provider.base_url_env, "base URL"),
+            api_key=_secret(provider) or NO_API_KEY,
         ),
     )
 

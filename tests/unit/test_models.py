@@ -51,3 +51,29 @@ def test_missing_model_id_env(sample_config: RuntimeConfig, fake_env: None,
     monkeypatch.delenv("NVIDIA_CHAT_MODEL")
     with pytest.raises(ConfigError, match="'NVIDIA_CHAT_MODEL'"):
         models.build("nvidia-catalog/chat", sample_config)
+
+
+def test_openai_compatible_sends_only_its_own_key_to_its_own_url(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A keyless profile (a local server, say) does not send $OPENAI_API_KEY, and a profile
+    with no base_url_env does not fall back to $OPENAI_BASE_URL or OpenAI's own URL."""
+    monkeypatch.setenv("OPENAI_API_KEY", "fake-unrelated-openai-key")
+    monkeypatch.setenv("OPENAI_BASE_URL", "http://127.0.0.1:8/elsewhere")
+    monkeypatch.setenv("LOCAL_BASE_URL", "http://127.0.0.1:9/v1")
+    local = {
+        "id": "local", "adapter": "openai-compatible", "base_url_env": "LOCAL_BASE_URL",
+        "access_class": "local", "models": [{"id": "x", "capabilities": ["chat"]}],
+    }
+    cfg = RuntimeConfig(
+        providers={"local": ProviderProfile.model_validate(local)}, tools={}, agents={}, modes={}
+    )
+    model = models.build("local/chat", cfg)
+    assert isinstance(model, OpenAIChatModel)
+    assert model.base_url.startswith("http://127.0.0.1:9/v1")
+    assert model.client.api_key == "api-key-not-set"
+
+    del local["base_url_env"]
+    cfg.providers["local"] = ProviderProfile.model_validate(local)
+    with pytest.raises(ConfigError, match="provider 'local' needs base_url_env"):
+        models.build("local/chat", cfg)
