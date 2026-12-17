@@ -16,7 +16,7 @@ All work packages of the [build plan](docs/BUILD_PLAN.md), WP0–WP17, are built
 
 What remains for the repository owner, because it needs keys or a machine this repository does not have:
 
-- **Live provider check (WP9).** Run `scripts/smoke_live.py` against NVIDIA Build and DeepSeek and record pass or fail in [docs/SMOKE_TEST.md](docs/SMOKE_TEST.md). Written, not run.
+- **Live provider check (WP9).** Passed on NVIDIA Build on 2026-12-17 ([docs/SMOKE_TEST.md](docs/SMOKE_TEST.md)); DeepSeek not yet run (needs a key).
 - **NVIDIA live check (WP16).** Run `scripts/smoke_nvidia_retrieval.py`, record the result in [docs/SMOKE_TEST.md](docs/SMOKE_TEST.md), then set the two `nvidia.*` tool entries to `enabled`. Written, not run.
 - **Real-provider evaluation (WP12).** `pro@1` can be enabled only with a recorded `scripts/eval_modes.py` run on real providers ([ADR-0004](docs/adr/0004-mode-enabling-needs-a-recorded-run.md)). The same run replaces the offline record `standard@1` is allowed for now.
 - **WSL2 check (WP14).** The Postgres and Compose steps for Windows with WSL2 are written but not verified ([docs/POSTGRES.md](docs/POSTGRES.md)).

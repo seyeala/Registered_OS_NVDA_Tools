@@ -30,8 +30,8 @@ Record pass/fail per provider here, with the date and model ID. Keep raw logs, e
 
 | Date | Provider | Model | Result |
 |---|---|---|---|
-| — | nvidia-catalog | — | not yet run |
-| — | deepseek | — | not yet run |
+| 2026-12-17 | nvidia-catalog | nvidia/nemotron-3.5-super-vl-120b-a12b | PASS (4 messages: both tools called, answer states 42 and 5) |
+| 2026-12-17 | deepseek | — | not run (no key; skipped) |
 
 ## NVIDIA retrieval tools (WP16)
 
