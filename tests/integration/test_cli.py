@@ -5,7 +5,6 @@ from __future__ import annotations
 import json
 import time
 from collections.abc import Iterator
-from pathlib import Path
 
 import pytest
 from typer.testing import CliRunner
@@ -21,12 +20,11 @@ runner = CliRunner()
 
 @pytest.fixture
 def worker(
-    sample_config: RuntimeConfig, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    sample_config: RuntimeConfig, system_database_url: str, monkeypatch: pytest.MonkeyPatch
 ) -> Iterator[DBOSEngine]:
-    url = f"sqlite:///{tmp_path / 'sys.sqlite'}"
-    monkeypatch.setenv("DBOS_SYSTEM_DATABASE_URL", url)
+    monkeypatch.setenv("DBOS_SYSTEM_DATABASE_URL", system_database_url)
     monkeypatch.setenv("AGENT_RT_CONFIG", str(SAMPLE_CONFIG))
-    eng = engine.create(sample_config, url, name="dbos")
+    eng = engine.create(sample_config, system_database_url, name="dbos")
     assert isinstance(eng, DBOSEngine)
     eng.start()
     try:

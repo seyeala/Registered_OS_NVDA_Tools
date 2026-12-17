@@ -3,9 +3,11 @@
 from __future__ import annotations
 
 import os
-from collections.abc import Callable
+import uuid
+from collections.abc import Callable, Iterator
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlsplit
 
 import pytest
 
@@ -16,6 +18,10 @@ from agent_runtime.contracts import ResolvedRun, RuntimeConfig, TaskResult, Task
 os.environ["PYDANTIC_AI_NO_VERSION_CHECK"] = "1"
 
 SAMPLE_CONFIG = Path(__file__).resolve().parents[1] / "config"
+
+# A Postgres server URL, e.g. postgresql://USER:PASSWORD@localhost:5432/postgres. When set,
+# engine tests run against Postgres instead of SQLite (see docs/POSTGRES.md).
+TEST_DATABASE_ENV = "AGENT_RT_TEST_DATABASE_URL"
 
 
 class FakeEngine:
@@ -47,3 +53,39 @@ def sample_config() -> RuntimeConfig:
 @pytest.fixture
 def fake_engine() -> FakeEngine:
     return FakeEngine()
+
+
+def fresh_database_url(server: str) -> str:
+    """``server`` with its database replaced by a new, unique ``agent_rt_test_*`` name."""
+    parts = urlsplit(server)
+    if not parts.scheme.startswith("postgresql"):
+        raise ValueError(f"{TEST_DATABASE_ENV} must be a postgresql:// URL")
+    return parts._replace(path=f"/agent_rt_test_{uuid.uuid4().hex[:16]}").geturl()
+
+
+def _drop_postgres(url: str) -> None:
+    """Drop the system database ``url`` names (DROP DATABASE IF EXISTS ... WITH (FORCE))."""
+    from dbos import DBOS
+
+    DBOS.reset_system_database(system_database_url=url)
+
+
+@pytest.fixture
+def system_database_url(tmp_path: Path) -> Iterator[str]:
+    """The engine's system database for one test.
+
+    By default a SQLite file in ``tmp_path``. With ``$AGENT_RT_TEST_DATABASE_URL`` set to a
+    Postgres server URL, a uniquely named database on that server, dropped afterwards.
+    DBOS creates the database when the first worker launches (connecting to the server's
+    ``postgres`` database to do so), so the user needs the CREATEDB privilege.
+    """
+    server = os.environ.get(TEST_DATABASE_ENV)
+    if not server:
+        yield f"sqlite:///{tmp_path / 'sys.sqlite'}"
+        return
+    url = fresh_database_url(server)
+    _drop_postgres(url)  # fails fast if the server is unreachable; a no-op otherwise
+    try:
+        yield url
+    finally:
+        _drop_postgres(url)

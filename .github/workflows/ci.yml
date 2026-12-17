@@ -13,3 +13,29 @@ jobs:
       - run: uv sync --locked
       - run: uv run ruff check
       - run: uv run pytest
+
+  # WP14: the engine tests (lifecycle kill-and-resume, DBOS integration, CLI) on Postgres.
+  # Each test creates and drops its own database on this server (tests/conftest.py).
+  postgres:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_USER: agent_rt
+          # Ephemeral container that lives only for this job: no password needed.
+          POSTGRES_HOST_AUTH_METHOD: trust
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U agent_rt"
+          --health-interval 2s
+          --health-timeout 5s
+          --health-retries 30
+    env:
+      AGENT_RT_TEST_DATABASE_URL: postgresql://agent_rt@localhost:5432/postgres
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v6
+      - run: uv sync --locked
+      - run: uv run pytest -v tests/lifecycle tests/integration
