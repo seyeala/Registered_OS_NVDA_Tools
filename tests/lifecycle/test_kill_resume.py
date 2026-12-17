@@ -1,8 +1,13 @@
-"""WP8: a task survives SIGKILL of its worker, and no checkpointed step runs twice.
+"""WP8: a task survives SIGKILL of its worker, and no completed step runs again.
 
 The worker runs as a subprocess; this test process is the client. A FunctionModel agent
-calls a checkpointed, idempotent tool three times. The worker is killed during the first
-call; a new worker recovers the task and finishes it.
+calls a checkpointed, idempotent tool three times. The worker is killed during the second
+call, after the first has completed; a new worker recovers the task and finishes it. The
+interrupted call runs again (recovery repeats an unfinished step), the completed one does not.
+
+Two files record the tool's calls. The counter file has one line per step, keyed so that a
+step that runs again adds none: it shows the tool is idempotent. The execution log has one
+line per execution, with the worker's pid: it shows which steps ran again, and where.
 
 WP13: a task waiting for an approval survives SIGKILL too, and is not asked again.
 
@@ -39,6 +44,7 @@ CONFIG = Path(__file__).resolve().parent / "config"
 class Env:
     def __init__(self, tmp: Path, url: str, sleep: float) -> None:
         self.counter = tmp / "counter.txt"
+        self.exec_log = tmp / "executions.txt"
         self.asks = tmp / "asks.txt"
         self.url = url
         self.vars = {
@@ -46,6 +52,7 @@ class Env:
             "AGENT_RT_CONFIG": str(CONFIG),
             "DBOS_SYSTEM_DATABASE_URL": self.url,
             "COUNTER_FILE": str(self.counter),
+            "COUNTER_EXEC_LOG": str(self.exec_log),
             "COUNTER_SLEEP": str(sleep),
             "ASK_LOG": str(self.asks),
         }
@@ -71,6 +78,17 @@ class Env:
 
     def lines(self) -> list[str]:
         return self.counter.read_text().splitlines() if self.counter.exists() else []
+
+    def executions(self) -> list[tuple[str, int]]:
+        """``(n, pid)`` for every execution of the tool, in order, never deduplicated."""
+        if not self.exec_log.exists():
+            return []
+        rows = [line.split() for line in self.exec_log.read_text().splitlines()]
+        return [(n, int(pid)) for n, pid in rows]
+
+    def ran(self, proc: subprocess.Popen[str]) -> list[str]:
+        """The call numbers the worker ``proc`` executed, in order."""
+        return [n for n, pid in self.executions() if pid == proc.pid]
 
     def asked(self) -> list[str]:
         """One line per call of the worker's approval handler."""
@@ -109,21 +127,25 @@ def test_kill_and_resume(env: Env, client: tuple[RuntimeConfig, TaskEngine]) -> 
     first = env.start_worker()
     task = api.create(TaskRequest(agent="test.counter", input="go"), config=cfg, engine=eng)
 
-    # Kill the worker while the first tool call is sleeping inside its step.
-    wait_until(lambda: len(env.lines()) == 1, 60, "the first tool call")
+    # Kill the worker while the second tool call is sleeping inside its step; the first call
+    # has completed, so its step is recorded.
+    wait_until(lambda: len(env.lines()) == 2, 60, "the second tool call")
     first.kill()
     first.wait()
     assert eng.status(task.task_id).state is TaskState.running  # nobody finished it
+    assert env.ran(first) == ["1", "2"]
 
-    env.start_worker()
+    second = env.start_worker()
     wait_until(
         lambda: eng.status(task.task_id).state is TaskState.completed, 120, "task completion"
     )
 
     result = api.result(task.task_id, engine=eng)
     assert result.output == "counted 3"
+    # No completed step ran again: the new worker ran the interrupted call and the last one.
+    assert env.ran(second) == ["2", "3"], env.executions()
     numbers = [line.split()[0] for line in env.lines()]
-    assert numbers == ["1", "2", "3"], env.lines()  # exactly three: no step ran twice
+    assert numbers == ["1", "2", "3"], env.lines()  # the call that ran again wrote no line
     # The tool keys on run_id:run_step:tool_call_id. The recovered run has the run id the
     # first worker drew, so the key of a step that runs again stays the same.
     run_ids = {line.split()[1].rsplit(":", 2)[0] for line in env.lines()}
@@ -144,16 +166,20 @@ def test_kill_and_resume_pro_mode(env: Env, client: tuple[RuntimeConfig, TaskEng
     first.kill()
     first.wait()
     assert eng.status(task.task_id).state is TaskState.running
+    assert env.ran(first) == ["1", "2", "3", "1"]
 
-    env.start_worker()
+    second = env.start_worker()
     wait_until(
         lambda: eng.status(task.task_id).state is TaskState.completed, 120, "task completion"
     )
 
     result = api.result(task.task_id, engine=eng)
     assert result.output == "counted 3"
+    # No completed step ran again: not the draft's calls, only the revision's, from the
+    # interrupted one on.
+    assert env.ran(second) == ["1", "2", "3"], env.executions()
     numbers = [line.split()[0] for line in env.lines()]
-    assert numbers == ["1", "2", "3", "1", "2", "3"], env.lines()  # no step ran twice
+    assert numbers == ["1", "2", "3", "1", "2", "3"], env.lines()
     # Rebuilt from recorded steps after the restart: planner 1 + executor 4 + reviewer 1,
     # twice for executor and reviewer.
     assert result.usage["requests"] == 1 + 4 + 1 + 4 + 1
@@ -206,7 +232,8 @@ def test_waiting_task_survives_restart(env: Env, client: tuple[RuntimeConfig, Ta
     api.approve(task.task_id, approve=["count-1"], engine=eng)
     wait_for_state(eng, task.task_id, TaskState.completed, 60)
     assert api.result(task.task_id, engine=eng).output == "tool said: recorded 1"
-    assert [line.split()[0] for line in env.lines()] == ["1"]  # ran once, after approval
+    assert [line.split()[0] for line in env.lines()] == ["1"]
+    assert [n for n, _ in env.executions()] == ["1"]  # ran once, after approval
     assert env.asked() == ["['count-1']"]
 
 
