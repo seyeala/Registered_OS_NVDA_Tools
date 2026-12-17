@@ -84,7 +84,8 @@ def approve_cmd(
 ) -> None:
     """Approve or deny the pending tool calls of a waiting task; prints its status.
 
-    Every call listed in the task's pending_approvals must be approved or denied.
+    Every call listed in the task's pending_approvals must be approved or denied. A decision
+    is final; the task continues once its worker picks it up.
     """
     _run(
         lambda cfg, eng: api.approve(

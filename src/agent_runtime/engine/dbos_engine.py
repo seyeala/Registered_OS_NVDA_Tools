@@ -12,9 +12,10 @@ first records the usage spent so far (the ``usage`` event), which ``result()`` r
 
 Time limit: ``ResolvedRun.max_minutes`` becomes the DBOS workflow timeout. It bounds the whole
 task, every agent and every approval wait included, and starts when a worker dequeues the task.
-When it expires DBOS cancels the workflow; ``map_state`` reports a workflow cancelled at or
-after its deadline as ``timed_out``. Like any cancellation it takes effect at the next step
-boundary: a step already running (a model request or a tool call) finishes first.
+When it expires DBOS cancels the workflow; ``map_state`` reports a workflow cancelled at (or
+just before, see ``DEADLINE_SLACK_MS``) its deadline as ``timed_out``. Like any cancellation it
+takes effect at the next step boundary: a step already running (a model request or a tool
+call) finishes first.
 
 Approvals: every agent gets a ``HandleDeferredToolCalls`` capability whose handler hands the
 resume token on. When a model calls a tool with ``approval: always``, the run waits durably for
@@ -22,11 +23,18 @@ a DBOS message (see pydantic_ai's "Waiting for approvals and answers" on DBOS). 
 in a recorded DBOS step, so a recovered task keeps waiting without asking again; from that step
 it publishes the pending calls and the token as the ``approval`` event (DBOS allows setting an
 event from a step). While the event is set and the workflow runs, the task is ``waiting`` and
-its status lists the calls. ``approve()`` resolves the token with the decisions; once the wait
-ends, workflow code clears the event. With no decision within the approval timeout
+its status lists the calls. ``approve()`` resolves the token with the decisions and records the
+token as decided in the workflow's attributes: from then on status no longer lists the calls,
+and a second decision fails, even before a worker picks the first one up. Once the wait ends,
+workflow code clears the event. With no decision within the approval timeout
 (``$AGENT_RT_APPROVAL_TIMEOUT_SECONDS``, default one day) the calls are denied and the model is
 told so. The token stays on the engine's side: status shows only tool names, arguments and
 tool call ids. Anyone with access to the system database can resolve a wait, so protect it.
+
+A decision binds the task's current wait and its tool call ids, not the exact proposal the
+approver saw: if a wait ends without ``approve()`` (timeout, cancel) and the model repeats a
+call with the same id and other arguments, a decision sent on an old status applies to the new
+call. Two clients deciding the same wait at the same moment race; the first message stored wins.
 """
 
 from __future__ import annotations
@@ -68,12 +76,17 @@ WORKFLOW_NAME = "agent_runtime.run_task"
 PROGRESS_EVENT = "progress"
 USAGE_EVENT = "usage"  # usage spent by a task whose pattern failed
 APPROVAL_EVENT = "approval"  # {"token": ..., "calls": [...]} while a run waits for a decision
+# Workflow attribute: the token of the wait approve() last sent a decision for.
+DECIDED_ATTRIBUTE = "agent_rt_approval_decided"
 # Names the wait's recorded steps ("{agent}__external_event.approval" and ".ask"). Changing it
 # breaks recovery of tasks that are waiting.
 APPROVAL_WAIT = "approval"
 APPROVAL_TIMEOUT_ENV = "AGENT_RT_APPROVAL_TIMEOUT_SECONDS"
 DEFAULT_APPROVAL_TIMEOUT_SECONDS = 24 * 60 * 60
 SECONDS_PER_MINUTE = 60  # max_minutes -> DBOS workflow timeout
+# A workflow cancelled this close before its deadline counts as timed out: the deadline comes
+# from the worker's clock, the cancellation time from the database's (see map_state).
+DEADLINE_SLACK_MS = 2000
 # Pinned so a client enqueues for the version the worker serves. Bump it when the workflow
 # code changes in a way that would break recovery of tasks already in flight.
 APP_VERSION = "1"
@@ -171,6 +184,13 @@ def map_state(
     cancels a workflow whose timeout (``max_minutes``) expires, and a workflow cancelled at or
     after its deadline timed out. ``awaiting_approval`` is true while a running workflow has
     published tool calls that wait for a decision.
+
+    The two times come from different clocks: DBOS sets the deadline from the dequeuing
+    worker's clock and stamps a cancellation (its timeout sweep, about once a second, or a
+    user's) with the system database's clock. ``DEADLINE_SLACK_MS`` absorbs a difference of up
+    to that much between them; in exchange, a user cancellation that lands within it before the
+    deadline also reports ``timed_out``. Clocks further apart can report a timeout as
+    ``cancelled``.
     """
     if dbos_status == "ERROR" and type(error).__name__ == "RunTimedOut":
         return TaskState.timed_out
@@ -178,7 +198,7 @@ def map_state(
         dbos_status == "CANCELLED"
         and deadline_ms is not None
         and ended_ms is not None
-        and ended_ms >= deadline_ms
+        and ended_ms >= deadline_ms - DEADLINE_SLACK_MS
     ):
         return TaskState.timed_out
     if dbos_status == "PENDING" and awaiting_approval:
@@ -205,6 +225,11 @@ _STOPPED = (
 
 def _ts(ms: int | None) -> datetime:
     return datetime.fromtimestamp((ms or 0) / 1000, tz=UTC)
+
+
+def _decided(wf: Any) -> str | None:
+    """The token of the wait ``approve()`` last sent a decision for."""
+    return (wf.attributes or {}).get(DECIDED_ATTRIBUTE)
 
 
 def approval_timeout() -> float:
@@ -301,11 +326,21 @@ class DBOSEngine:
             raise KeyError(f"no task with id {task_id!r}")
         return found[0]
 
+    def _request(self, task_id: str) -> dict[str, Any] | None:
+        """The approval request the task last published and has not withdrawn, if any.
+
+        The event outlives the workflow: a task cancelled or timed out while it waited keeps it.
+        """
+        return self.client.get_event(task_id, APPROVAL_EVENT, timeout_seconds=0) or None
+
     def _approval(self, wf: Any) -> dict[str, Any] | None:
-        """The published approval request of a running workflow, if it waits for one."""
+        """The approval request a running workflow waits on, unless it is already decided."""
         if wf.status != "PENDING":
             return None
-        return self.client.get_event(wf.workflow_id, APPROVAL_EVENT, timeout_seconds=0) or None
+        request = self._request(wf.workflow_id)
+        if request is None or request["token"] == _decided(wf):
+            return None
+        return request
 
     def _state(self, wf: Any, approval: dict[str, Any] | None) -> TaskState:
         return map_state(
@@ -334,14 +369,16 @@ class DBOSEngine:
         )
 
     def cancel(self, task_id: str) -> None:
-        wf = self._workflow(task_id)  # raises KeyError for an unknown id
-        approval = self._approval(wf)
+        self._workflow(task_id)  # raises KeyError for an unknown id
         self.client.cancel_workflow(task_id)
-        if approval is not None:
-            # End the wait now: otherwise the worker holds the cancelled run until the
-            # approval timeout. The run stops at its next step.
+        # Then end a wait the run may be parked in: otherwise the worker holds the cancelled
+        # run until the approval timeout. Read the request only now: DBOS refuses to start a
+        # wait for a cancelled workflow, and a run already parked published its request
+        # first. This also ends the wait of a task that timed out while it waited.
+        request = self._request(task_id)
+        if request is not None:
             asyncio.run(
-                fail_external_event(approval["token"], "the task was cancelled", client=self.client)
+                fail_external_event(request["token"], "the task was cancelled", client=self.client)
             )
 
     def result(self, task_id: str) -> TaskResult:
@@ -364,12 +401,19 @@ class DBOSEngine:
     def approve(self, task_id: str, decisions: Mapping[str, bool]) -> None:
         """Approve (``True``) or deny (``False``) every pending tool call of a waiting task.
 
-        The first decision sent for a wait is the one the task acts on; a second ``approve``
-        before the task has picked up the first has no effect.
+        A decision is final. Once it is sent the task no longer lists the calls as pending,
+        and a second ``approve`` for the same wait fails, even before a worker has picked up
+        the first. Only two calls at the same moment can both pass; the first one stored wins.
         """
         wf = self._workflow(task_id)  # raises KeyError for an unknown id
         approval = self._approval(wf)
         if approval is None:
+            request = self._request(task_id) if wf.status == "PENDING" else None
+            if request is not None and request["token"] == _decided(wf):
+                raise ApprovalError(
+                    f"the pending tool calls of task {task_id!r} are already decided; the "
+                    "task continues once a worker picks up the decision"
+                )
             state = self._state(wf, approval).value
             raise ApprovalError(
                 f"task {task_id!r} is not waiting for an approval (state: {state})"
@@ -389,3 +433,7 @@ class DBOSEngine:
             )
         answer = {"approvals": {call_id: bool(decisions[call_id]) for call_id in pending}}
         asyncio.run(resolve_external_event(approval["token"], answer, client=self.client))
+        # Then mark the wait decided. In this order a failed send leaves the wait open.
+        self.client.update_workflow_attributes(
+            task_id, {DECIDED_ATTRIBUTE: approval["token"]}, merge=True
+        )

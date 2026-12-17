@@ -50,7 +50,8 @@ INSTRUCTIONS = (
     "task_id; poll agent_task.status while the state is queued, running or waiting, then read "
     "agent_task.result. Cancellation takes effect at the task's next step boundary. A task in "
     "state waiting lists tool calls in pending_approvals; it continues once "
-    "agent_task.approve approves or denies every one of them."
+    "agent_task.approve approves or denies every one of them. A decision is final: the calls "
+    "leave pending_approvals at once, so do not send it again."
 )
 
 
@@ -122,7 +123,8 @@ def build_server(
         task_id: str, approve: list[str] | None = None, deny: list[str] | None = None
     ) -> TaskStatus:
         """Approve or deny, by tool_call_id, the pending_approvals of a task in state waiting.
-        Every pending call must be approved or denied. Returns the task's status."""
+        Every pending call must be approved or denied. A decision is final. Returns the task's
+        status."""
         return call(
             lambda: api.approve(task_id, approve=approve or [], deny=deny or [], engine=eng)
         )

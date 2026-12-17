@@ -55,8 +55,10 @@ def approve(
 ) -> TaskStatus:
     """Approve and deny the pending tool calls of a waiting task, by tool call id.
 
-    Every pending call (``TaskStatus.pending_approvals``) must be approved or denied. Returns
-    the status right after the decision is sent; the task picks it up and moves on shortly.
+    Every pending call (``TaskStatus.pending_approvals``) must be approved or denied. A decision
+    is final: the calls leave ``pending_approvals`` at once and deciding them again fails.
+    Returns the status right after the decision is sent; the task picks it up and moves on
+    shortly, so ``last_progress`` can lag behind for a moment.
     """
     approved, denied = list(approve), list(deny)
     both = sorted(set(approved) & set(denied))

@@ -4,6 +4,8 @@ Agents are scripted FunctionModels (tests/scripted_models.py):
 
 - ``test.notary`` calls ``demo.save_note`` (``approval: always``) once, then reports what the
   tool returned, so the output shows whether the call ran or was denied.
+- ``test.notary2`` calls ``demo.save_note`` twice in turn, so its run waits twice.
+- ``test.clerk`` calls ``demo.save_note``, then the counting tool, then reports both returns.
 - ``test.looper`` calls a checkpointed counting tool every turn and never answers, so only a
   budget or a time limit stops it.
 
@@ -33,7 +35,7 @@ from agent_runtime.contracts import (
 from agent_runtime.engine import dbos_engine
 from agent_runtime.engine.dbos_engine import DBOSEngine, map_state
 from tests import scripted_models
-from tests.scripted_models import NOTE
+from tests.scripted_models import NOTE, NOTE_2
 
 PENDING_NOTE = PendingApproval(tool_call_id="note-1", tool_name="save_note", args={"text": NOTE})
 
@@ -72,6 +74,18 @@ def cfg(sample_config: RuntimeConfig) -> RuntimeConfig:
             instructions="Save the note.",
             model_profile="scripted/notary",
             tools=["demo.save_note"],
+        ),
+        AgentDef(
+            id="test.notary2",
+            instructions="Save two notes.",
+            model_profile="scripted/notary2",
+            tools=["demo.save_note"],
+        ),
+        AgentDef(
+            id="test.clerk",
+            instructions="Save the note, then count.",
+            model_profile="scripted/clerk",
+            tools=["demo.save_note", "test.count"],
         ),
         AgentDef(
             id="test.looper",
@@ -302,20 +316,136 @@ def test_cancel_a_waiting_task_ends_its_wait(
 
     assert api.cancel(task_id, engine=worker).state is TaskState.cancelled
     # cancel() also ends the wait, so the worker drops the run now, not at the approval
-    # timeout: DBOS logs that the run no longer owns its (cancelled) workflow.
-    def dropped() -> bool:
-        return any(
-            task_id in r.getMessage() and "no longer owned" in r.getMessage()
-            for r in caplog.records
-        )
-
-    deadline = time.monotonic() + 30
-    while not dropped():
-        assert time.monotonic() < deadline, "the worker still waits for the cancelled task"
-        time.sleep(0.1)
+    # timeout.
+    wait_until_dropped(caplog, task_id)
     assert worker.status(task_id).state is TaskState.cancelled
     with pytest.raises(ApprovalError, match=r"not waiting for an approval \(state: cancelled\)"):
         api.approve(task_id, approve=["note-1"], engine=worker)
+    assert not notes.exists()
+
+
+def dropped(caplog: pytest.LogCaptureFixture, task_id: str) -> bool:
+    """Whether the worker dropped the task's run: DBOS logs that the run no longer owns its
+    (cancelled) workflow once the run's wait ends."""
+    return any(
+        task_id in r.getMessage() and "no longer owned" in r.getMessage() for r in caplog.records
+    )
+
+
+def wait_until_dropped(caplog: pytest.LogCaptureFixture, task_id: str) -> None:
+    deadline = time.monotonic() + 30
+    while not dropped(caplog, task_id):
+        assert time.monotonic() < deadline, "the worker still waits for the cancelled task"
+        time.sleep(0.1)
+
+
+def test_cancel_ends_the_wait_of_a_task_that_timed_out_waiting(
+    worker: DBOSEngine,
+    cfg: RuntimeConfig,
+    notes: Path,
+    caplog: pytest.LogCaptureFixture,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(dbos_engine, "SECONDS_PER_MINUTE", 2)
+    task_id = submit(worker, cfg, "test.notary", max_minutes=1)
+    wait_for(worker, task_id, waiting)
+    assert wait_for(worker, task_id, settled, timeout=30).state is TaskState.timed_out
+    # DBOS's timeout does not end the wait (a known limitation, see ADR-0005) ...
+    assert not dropped(caplog, task_id)
+
+    # ... but cancel() does, and the task still reports that it timed out.
+    assert api.cancel(task_id, engine=worker).state is TaskState.timed_out
+    wait_until_dropped(caplog, task_id)
+    assert worker.status(task_id).state is TaskState.timed_out
+    assert not notes.exists()
+
+
+def test_a_decision_is_final(
+    worker: DBOSEngine, cfg: RuntimeConfig, system_database_url: str, notes: Path
+) -> None:
+    """approve() takes the calls out of pending_approvals at once, and a second decision fails,
+    even while no worker runs to pick up the first."""
+    task_id = submit(worker, cfg, "test.notary")
+    wait_for(worker, task_id, waiting)
+    worker.shutdown()  # nothing picks up the decision for now
+
+    client = engine.create(cfg, system_database_url, name="dbos")
+    assert isinstance(client, DBOSEngine)
+    try:
+        status = api.approve(task_id, approve=["note-1"], engine=client)
+        assert status.state is TaskState.running
+        assert status.pending_approvals == []
+        for decision in ({"deny": ["note-1"]}, {"approve": ["note-1"]}):
+            with pytest.raises(ApprovalError, match="already decided"):
+                api.approve(task_id, engine=client, **decision)
+        assert client.status(task_id).pending_approvals == []
+    finally:
+        client.shutdown()
+    assert not notes.exists()
+
+    # A new worker recovers the task, which acts on the first decision.
+    for eng in start_worker(cfg, system_database_url):
+        assert wait_for(eng, task_id, settled).state is TaskState.completed
+        assert api.result(task_id, engine=eng).output == f"save_note said: saved note: {NOTE}"
+    assert [line.split("\t")[0] for line in lines(notes)] == [NOTE]
+
+
+def test_each_wait_lists_only_its_own_calls(
+    worker: DBOSEngine, cfg: RuntimeConfig, notes: Path
+) -> None:
+    """A run that waits twice: once the first wait is decided its call is never listed again,
+    and the second wait lists only its own call."""
+    task_id = submit(worker, cfg, "test.notary2")
+    assert wait_for(worker, task_id, waiting).pending_approvals == [PENDING_NOTE]
+
+    seen = [api.approve(task_id, approve=["note-1"], engine=worker)]
+
+    def second_wait(status: TaskStatus) -> bool:
+        seen.append(status)
+        return bool(status.pending_approvals)
+
+    status = wait_for(worker, task_id, second_wait)
+    assert status.state is TaskState.waiting
+    assert status.pending_approvals == [
+        PendingApproval(tool_call_id="note-2", tool_name="save_note", args={"text": NOTE_2})
+    ]
+    assert all(PENDING_NOTE not in s.pending_approvals for s in seen)
+    assert [line.split("\t")[0] for line in lines(notes)] == [NOTE]  # the approved call ran
+
+    api.approve(task_id, deny=["note-2"], engine=worker)
+    assert wait_for(worker, task_id, settled).state is TaskState.completed
+    output = api.result(task_id, engine=worker).output
+    assert output == f"saved note: {NOTE} | The tool call was denied."
+    assert [line.split("\t")[0] for line in lines(notes)] == [NOTE]
+
+
+def test_a_wait_that_ends_withdraws_its_request(
+    quick_approval_worker: DBOSEngine,
+    cfg: RuntimeConfig,
+    notes: Path,
+    counter: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """When a wait ends without approve() (here: the approval timeout), the run goes on and its
+    status no longer lists the calls, nor does approve() accept a decision for them."""
+    monkeypatch.setenv("COUNTER_SLEEP", "3")
+    eng = quick_approval_worker
+    task_id = submit(eng, cfg, "test.clerk")
+
+    deadline = time.monotonic() + 30
+    while not lines(counter):  # the next tool has started, so the wait is over
+        assert time.monotonic() < deadline, f"the counting tool never ran: {eng.status(task_id)}"
+        time.sleep(0.05)
+    status = eng.status(task_id)
+    assert status.state is TaskState.running
+    assert status.pending_approvals == []
+    with pytest.raises(ApprovalError, match=r"not waiting for an approval \(state: running\)"):
+        api.approve(task_id, approve=["note-1"], engine=eng)
+
+    assert wait_for(eng, task_id, settled).state is TaskState.completed
+    output = api.result(task_id, engine=eng).output or ""
+    assert output.startswith("No decision on this tool call arrived")
+    assert output.endswith(" | recorded 1")
     assert not notes.exists()
 
 
@@ -354,8 +484,20 @@ def test_gated_mcp_tool_waits_for_approval(
 
 
 def test_state_mapping_for_deadlines_and_approvals() -> None:
-    assert map_state("CANCELLED", deadline_ms=1000, ended_ms=1001) is TaskState.timed_out
-    assert map_state("CANCELLED", deadline_ms=1000, ended_ms=999) is TaskState.cancelled
+    deadline, slack = 100_000, dbos_engine.DEADLINE_SLACK_MS
+    assert map_state("CANCELLED", deadline_ms=deadline, ended_ms=deadline) is TaskState.timed_out
+    assert map_state("CANCELLED", deadline_ms=deadline, ended_ms=deadline + 1) is (
+        TaskState.timed_out
+    )
+    # The database's clock may run behind the worker's: a cancellation stamped up to the
+    # slack before the deadline is still the timeout; one stamped earlier is a user's.
+    assert map_state("CANCELLED", deadline_ms=deadline, ended_ms=deadline - slack) is (
+        TaskState.timed_out
+    )
+    assert map_state("CANCELLED", deadline_ms=deadline, ended_ms=deadline - slack - 1) is (
+        TaskState.cancelled
+    )
+    assert map_state("CANCELLED", ended_ms=deadline) is TaskState.cancelled  # no time limit
     assert map_state("CANCELLED") is TaskState.cancelled
     assert map_state("PENDING", awaiting_approval=True) is TaskState.waiting
     assert map_state("PENDING") is TaskState.running
