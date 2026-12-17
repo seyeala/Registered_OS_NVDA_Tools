@@ -3,3 +3,11 @@ agents:
     instructions: Count to three with the tool.
     model_profile: counting/chat
     tools: [test.append_count]
+
+  - id: test.planner
+    instructions: Plan the task.
+    model_profile: scripted/planner
+
+  - id: test.reviewer
+    instructions: Reply APPROVE or REVISE with feedback.
+    model_profile: scripted/picky

@@ -105,6 +105,36 @@ def test_kill_and_resume(env: Env, client: tuple[RuntimeConfig, TaskEngine]) -> 
     assert numbers == ["1", "2", "3"], env.lines()  # exactly three: no step ran twice
 
 
+def test_kill_and_resume_pro_mode(env: Env, client: tuple[RuntimeConfig, TaskEngine]) -> None:
+    """WP11: a multi-agent task recovers too. Planner, executor and reviewer run one after
+    another in one workflow; the worker dies during the executor's second run (the revision)."""
+    cfg, eng = client
+    first = env.start_worker()
+    request = TaskRequest(agent="test.counter", input="go", mode="pro")
+    task = api.create(request, config=cfg, engine=eng)
+    assert task.mode == "pro@1"
+
+    # Lines 1-3 come from the first draft; line 4 is the revision's first tool call.
+    wait_until(lambda: len(env.lines()) == 4, 90, "the revision's first tool call")
+    first.kill()
+    first.wait()
+    assert eng.status(task.task_id).state is TaskState.running
+
+    env.start_worker()
+    wait_until(
+        lambda: eng.status(task.task_id).state is TaskState.completed, 120, "task completion"
+    )
+
+    result = api.result(task.task_id, engine=eng)
+    assert result.output == "counted 3"
+    numbers = [line.split()[0] for line in env.lines()]
+    assert numbers == ["1", "2", "3", "1", "2", "3"], env.lines()  # no step ran twice
+    # Rebuilt from recorded steps after the restart: planner 1 + executor 4 + reviewer 1,
+    # twice for executor and reviewer.
+    assert result.usage["requests"] == 1 + 4 + 1 + 4 + 1
+    assert result.usage["tool_calls"] == 6
+
+
 @pytest.mark.parametrize("env", [5.0], indirect=True)
 def test_cancel_running_task(env: Env, client: tuple[RuntimeConfig, TaskEngine]) -> None:
     cfg, eng = client

@@ -1,0 +1,14 @@
+# Plan, execute, then review. The executor is the task's own agent unless roles.executor.agent
+# is set. Proposed until a recorded evaluation run enables it (WP12).
+id: pro
+version: 1
+pattern: plan_execute_review
+roles:
+  planner:
+    agent: demo.planner
+  reviewer:
+    agent: demo.reviewer
+    rounds: 1  # most revisions after a REVISE verdict; the review_rounds override replaces it
+    max_rounds: 3  # the most review_rounds may ask for
+overridable: [review_rounds, roles.reviewer.agent]
+status: proposed

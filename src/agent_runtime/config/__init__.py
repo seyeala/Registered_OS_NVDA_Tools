@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import os
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from pathlib import Path
 from typing import Any
 
@@ -25,6 +25,7 @@ __all__ = [
     "config_dir",
     "database_url",
     "load",
+    "mode_role_errors",
     "resolve_secret",
 ]
 
@@ -103,11 +104,30 @@ def load(directory: str | Path) -> RuntimeConfig:
         problem = _check_profile(agent.model_profile, cfg)
         if problem:
             errors.append(f"agent {agent.id!r}: {problem}")
+    for mode in cfg.modes.values():
+        errors += mode_role_errors(mode, cfg.agents)
 
     if errors:
         listed = "\n  - ".join(errors)
         raise ConfigError(f"invalid configuration in {root}:\n  - {listed}")
     return cfg
+
+
+def mode_role_errors(mode: ModeDef, agents: Mapping[str, AgentDef]) -> list[str]:
+    """Problems with the agents ``mode``'s roles name. A role need not name an agent, but an
+    ``agent`` it gives must be the id of a known agent."""
+    errors: list[str] = []
+    label = f"{mode.id}@{mode.version}"
+    for role, spec in mode.roles.items():
+        if "agent" not in spec:
+            continue
+        where = f"mode {label!r} role {role!r}"
+        agent_id = spec["agent"]
+        if not isinstance(agent_id, str) or not agent_id:
+            errors.append(f"{where}: agent must be an agent id, got {agent_id!r}")
+        elif agent_id not in agents:
+            errors.append(f"{where} names unknown agent {agent_id!r}")
+    return errors
 
 
 def _check_profile(profile_ref: str, cfg: RuntimeConfig) -> str | None:
