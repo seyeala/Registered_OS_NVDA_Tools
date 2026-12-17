@@ -10,30 +10,23 @@ from typing import Any
 import yaml
 from pydantic import BaseModel, ValidationError
 
-from agent_runtime.contracts import AgentDef, ModeDef, ProviderProfile, ToolEntry
+from agent_runtime.contracts import (
+    AgentDef,
+    ConfigError,
+    ModeDef,
+    ProviderProfile,
+    RuntimeConfig,
+    ToolEntry,
+)
 
-__all__ = ["ConfigError", "RuntimeConfig", "load", "resolve_secret"]
-
-
-class ConfigError(Exception):
-    """Configuration is invalid. The message lists every problem found."""
-
-
-class RuntimeConfig(BaseModel):
-    providers: dict[str, ProviderProfile]
-    tools: dict[str, ToolEntry]
-    agents: dict[str, AgentDef]
-    modes: dict[str, ModeDef]  # keyed "id@version"
-
-    def mode(self, mode_id: str, version: int | None = None) -> ModeDef:
-        """Return a mode by id; without a version, the highest version."""
-        found = [m for m in self.modes.values() if m.id == mode_id]
-        if version is not None:
-            found = [m for m in found if m.version == version]
-        if not found:
-            known = sorted(self.modes)
-            raise ConfigError(f"unknown mode {mode_id!r}; known modes: {known}")
-        return max(found, key=lambda m: m.version)
+__all__ = [
+    "ConfigError",
+    "RuntimeConfig",
+    "config_dir",
+    "database_url",
+    "load",
+    "resolve_secret",
+]
 
 
 def _read(path: Path, key: str | None, errors: list[str]) -> list[dict[str, Any]]:
@@ -138,3 +131,16 @@ def resolve_secret(ref: str) -> str:
     if not value:
         raise ConfigError(f"environment variable {name!r} is not set (needed by {ref!r})")
     return value
+
+
+DEFAULT_DATABASE_URL = "sqlite:///agent_runtime.sqlite"
+
+
+def config_dir() -> Path:
+    """The configuration directory: ``$AGENT_RT_CONFIG``, else ``./config``."""
+    return Path(os.environ.get("AGENT_RT_CONFIG") or "config")
+
+
+def database_url() -> str:
+    """The engine's system database: ``$DBOS_SYSTEM_DATABASE_URL``, else a local SQLite file."""
+    return os.environ.get("DBOS_SYSTEM_DATABASE_URL") or DEFAULT_DATABASE_URL

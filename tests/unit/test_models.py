@@ -1,0 +1,53 @@
+"""WP3: model registry builds every adapter offline."""
+
+from __future__ import annotations
+
+import pytest
+from pydantic_ai.models.openai import OpenAIChatModel
+from pydantic_ai.models.test import TestModel
+
+from agent_runtime import models
+from agent_runtime.contracts import ConfigError, ProviderProfile, RuntimeConfig
+
+
+@pytest.fixture
+def fake_env(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("NVIDIA_BASE_URL", "http://127.0.0.1:9/v1")
+    monkeypatch.setenv("NVIDIA_API_KEY", "fake-key")
+    monkeypatch.setenv("NVIDIA_CHAT_MODEL", "fake/nvidia-model")
+    monkeypatch.setenv("DEEPSEEK_API_KEY", "fake-key")
+    monkeypatch.setenv("DEEPSEEK_CHAT_MODEL", "fake-deepseek-model")
+
+
+def test_openai_compatible(sample_config: RuntimeConfig, fake_env: None) -> None:
+    model = models.build("nvidia-catalog/chat", sample_config)
+    assert isinstance(model, OpenAIChatModel)
+    assert model.model_name == "fake/nvidia-model"
+    assert model.base_url.startswith("http://127.0.0.1:9/v1")
+
+
+def test_deepseek(sample_config: RuntimeConfig, fake_env: None) -> None:
+    model = models.build("deepseek/chat", sample_config)
+    assert isinstance(model, OpenAIChatModel)
+    assert model.model_name == "fake-deepseek-model"
+    assert model.system == "deepseek"
+
+
+def test_test_adapter(sample_config: RuntimeConfig) -> None:
+    assert isinstance(models.build("test/chat", sample_config), TestModel)
+
+
+def test_unknown_adapter_lists_valid_names(sample_config: RuntimeConfig) -> None:
+    sample_config.providers["odd"] = ProviderProfile.model_validate(
+        {"id": "odd", "adapter": "carrier-pigeon", "access_class": "local",
+         "models": [{"id": "x", "capabilities": ["chat"]}]}
+    )
+    with pytest.raises(ConfigError, match=r"valid adapters: \['deepseek', 'openai-compatible', "):
+        models.build("odd/chat", sample_config)
+
+
+def test_missing_model_id_env(sample_config: RuntimeConfig, fake_env: None,
+                              monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv("NVIDIA_CHAT_MODEL")
+    with pytest.raises(ConfigError, match="'NVIDIA_CHAT_MODEL'"):
+        models.build("nvidia-catalog/chat", sample_config)

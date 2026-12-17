@@ -2,17 +2,28 @@
 
 from .engine import TaskEngine
 from .pattern import AgentFactory, Pattern
-from .registry import AgentDef, ModeDef, ModelEntry, ProviderProfile, ResolvedRun, ToolEntry
+from .registry import (
+    AgentDef,
+    ConfigError,
+    ModeDef,
+    ModelEntry,
+    ProviderProfile,
+    ResolvedRun,
+    RuntimeConfig,
+    ToolEntry,
+)
 from .task import TaskRequest, TaskResult, TaskState, TaskStatus
 
 __all__ = [
     "AgentDef",
     "AgentFactory",
+    "ConfigError",
     "ModeDef",
     "ModelEntry",
     "Pattern",
     "ProviderProfile",
     "ResolvedRun",
+    "RuntimeConfig",
     "TaskEngine",
     "TaskRequest",
     "TaskResult",

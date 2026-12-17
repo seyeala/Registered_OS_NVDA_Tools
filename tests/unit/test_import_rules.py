@@ -29,9 +29,10 @@ ALLOWED: dict[str, set[str]] = {
     "modes": {"contracts", "config"},
     "engine": {"contracts", "patterns", "modes"},
     "api": {"contracts", "config", "engine", "modes"},
-    "worker": {"api", "config", "engine"},
-    "cli": {"api", "config", "engine"},
-    "mcp_server": {"api", "config", "engine"},
+    # Design rule 1 lets every module import `contracts`; the table omits it for these three.
+    "worker": {"contracts", "api", "config", "engine"},
+    "cli": {"contracts", "api", "config", "engine"},
+    "mcp_server": {"contracts", "api", "config", "engine"},
     "demo": set(),
 }
 
@@ -43,7 +44,7 @@ EXTERNAL_HOMES: dict[str, set[str]] = {
     "pydantic_ai.mcp": {"tools"},
     "pydantic_ai.durable_exec": {"engine"},
     "typer": {"cli"},
-    "fastmcp": {"mcp_server", "demo"},
+    "fastmcp": {"tools", "mcp_server"},
     "mcp": {"mcp_server", "demo"},
 }
 

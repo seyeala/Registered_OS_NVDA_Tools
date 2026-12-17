@@ -65,3 +65,24 @@ class ResolvedRun(BaseModel):
     mode: ModeDef
     params: dict[str, Any]
     input: str
+
+
+class ConfigError(Exception):
+    """Configuration is invalid or incomplete. The message says what to fix."""
+
+
+class RuntimeConfig(BaseModel):
+    providers: dict[str, ProviderProfile]
+    tools: dict[str, ToolEntry]
+    agents: dict[str, AgentDef]
+    modes: dict[str, ModeDef]  # keyed "id@version"
+
+    def mode(self, mode_id: str, version: int | None = None) -> ModeDef:
+        """Return a mode by id; without a version, the highest version."""
+        found = [m for m in self.modes.values() if m.id == mode_id]
+        if version is not None:
+            found = [m for m in found if m.version == version]
+        if not found:
+            known = sorted(self.modes)
+            raise ConfigError(f"unknown mode {mode_id!r}; known modes: {known}")
+        return max(found, key=lambda m: m.version)

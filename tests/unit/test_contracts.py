@@ -13,6 +13,7 @@ from agent_runtime.contracts import (
     ModelEntry,
     ProviderProfile,
     ResolvedRun,
+    RuntimeConfig,
     TaskRequest,
     TaskResult,
     TaskState,
@@ -49,6 +50,9 @@ VALID: list[BaseModel] = [
     AGENT,
     MODE,
     ResolvedRun(agent=AGENT, mode=MODE, params={"x": 1}, input="hi"),
+    RuntimeConfig(
+        providers={}, tools={}, agents={"demo.assistant": AGENT}, modes={"standard@1": MODE}
+    ),
 ]
 
 INVALID: list[tuple[type[BaseModel], dict]] = [
@@ -62,6 +66,7 @@ INVALID: list[tuple[type[BaseModel], dict]] = [
     (AgentDef, {"id": "a", "model_profile": "p/chat"}),
     (ModeDef, {"id": "m", "pattern": "single", "budgets": {"tokens": "lots"}}),
     (ResolvedRun, {"agent": {"id": "a"}, "mode": MODE.model_dump(), "params": {}, "input": "x"}),
+    (RuntimeConfig, {"providers": {}, "tools": {}, "agents": {}}),
 ]
 
 
