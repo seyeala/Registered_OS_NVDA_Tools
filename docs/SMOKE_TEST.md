@@ -32,6 +32,8 @@ Record pass/fail per provider here, with the date and model ID. Keep raw logs, e
 |---|---|---|---|
 | 2026-12-17 | nvidia-catalog | nvidia/nemotron-3.5-super-vl-120b-a12b | PASS (4 messages: both tools called, answer states 42 and 5) |
 | 2026-12-17 | deepseek | — | not run (no key; skipped) |
+| 2026-12-17 | nvidia-catalog | nvidia/nemotron-3-ultra-550b-a55b | PASS (6 messages) |
+| 2026-12-17 | nvidia-catalog | moonshotai/kimi-k3.1-pro | not completed: the free endpoint answered 503 Overloaded on 4 tries |
 
 ## NVIDIA retrieval tools (WP16)
 
