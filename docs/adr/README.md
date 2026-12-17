@@ -7,3 +7,4 @@ Each record has: **Status** (proposed, accepted, superseded), **Date**, **Contex
 | ADR | Title | Status |
 |---|---|---|
 | [0001](0001-p1-two-arm-engine-comparison.md) | P1 compares two durable engines on one harness | Proposed |
+| [0002](0002-pinned-versions.md) | Pinned dependency versions for the day-one spike | Proposed |
