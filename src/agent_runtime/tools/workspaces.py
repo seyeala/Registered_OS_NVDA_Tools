@@ -37,9 +37,19 @@ def names() -> list[str]:
 
 
 def create(profile: WorkspaceProfile) -> WorkspaceAdapter:
-    """Build the adapter ``profile`` names. Contacts nothing: the factory only constructs."""
+    """Build the adapter ``profile`` names. Contacts nothing: the factory only constructs.
+
+    Raises ``ConfigError`` for an unknown name, an import path that does not lead to a
+    callable, a factory that fails with ``TypeError`` or ``ValueError``, or a result that does
+    not implement ``WorkspaceAdapter``.
+    """
     factory = _ADAPTERS.get(profile.adapter) or _import_factory(profile)
-    adapter = factory(profile)
+    try:
+        adapter = factory(profile)
+    except (TypeError, ValueError) as exc:  # a factory with the wrong signature or bad options
+        raise ConfigError(
+            f"workspace {profile.id!r}: adapter {profile.adapter!r} could not be built: {exc}"
+        ) from exc
     if not isinstance(adapter, WorkspaceAdapter):
         raise ConfigError(
             f"workspace {profile.id!r}: adapter {profile.adapter!r} returned "
@@ -56,8 +66,14 @@ def _import_factory(profile: WorkspaceProfile) -> AdapterFactory:
             f"adapters: {names()}, or give an import path 'pkg.module:factory'"
         )
     try:
-        return getattr(importlib.import_module(module_name), attr)
-    except (ImportError, AttributeError) as exc:
+        factory = getattr(importlib.import_module(module_name), attr)
+    except (ImportError, AttributeError, ValueError) as exc:  # ValueError: empty module name
         raise ConfigError(
             f"workspace {profile.id!r}: cannot import adapter {profile.adapter!r}: {exc}"
         ) from exc
+    if not callable(factory):
+        raise ConfigError(
+            f"workspace {profile.id!r}: adapter {profile.adapter!r} is a "
+            f"{type(factory).__name__}, not a factory"
+        )
+    return factory

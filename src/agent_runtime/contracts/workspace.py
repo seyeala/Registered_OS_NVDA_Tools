@@ -2,17 +2,24 @@
 
 A workspace (for example Windows Workspace or CH Workspace) runs jobs with their own
 lifecycle and stores their artifacts. An adapter lets the runtime start such a job for a task,
-follow it, cancel it and list what it produced, without the runtime owning the job. Real
-adapters are private and live outside this repository; see docs/WORKSPACE_ADAPTERS.md.
+follow it, find it again, cancel it and list what it produced, without the runtime owning the
+job. Real adapters are private and live outside this repository; see docs/WORKSPACE_ADAPTERS.md.
 
-Rules every adapter keeps (the contract tests in tests/workspace check them):
+This is not ``pydantic_ai.workspaces``: that is the file and command environment an agent run
+works in. The error base class is named ``WorkspaceAdapterError`` so it cannot be mistaken for
+``pydantic_ai.workspaces.WorkspaceError``.
+
+Rules every adapter keeps (tests/workspace checks what the interface lets it observe; the guide
+lists what only the adapter's author can verify):
 
 - **Correlated.** Every job belongs to one parent task. A handle names the workspace, the
   job and the parent task; an operation on a handle whose job does not exist, belongs to
   another parent task or to another workspace raises ``UnknownJobError``.
 - **Idempotent.** ``submit`` with an idempotency key already used for the same request
   returns the same handle and starts nothing; for a different request it raises
-  ``IdempotencyConflictError``. Resubmitting is also how a lost handle is recovered.
+  ``IdempotencyConflictError``.
+- **Findable.** ``jobs`` lists a parent task's jobs without starting anything, so a task whose
+  submitting step never recorded its handle (a crash, then a cancel) can still cancel them.
 - **Mapped states.** Native job statuses become ``TaskState`` values in one function of the
   adapter; ``native_state`` keeps the workspace's own word for the audit trail.
 - **Cancellation is reported, not assumed.** ``cancel`` acts on the named job only. A job is
@@ -20,6 +27,9 @@ Rules every adapter keeps (the contract tests in tests/workspace check them):
   state is ``reconciliation_required``.
 - **References, not content.** Artifacts are returned as references the workspace's own
   artifact interface resolves under its access rules.
+- **One error type.** Every operation that fails raises ``WorkspaceAdapterError`` or a
+  subclass, including when its credential cannot be resolved and when the adapter's client
+  library fails, so a caller catches one type.
 - **No secrets out.** Credentials come from ``WorkspaceProfile.credential_ref``; their values
   never appear in a returned model or an error message.
 """
@@ -50,17 +60,18 @@ FINAL_JOB_STATES = frozenset(
 )
 
 
-class WorkspaceError(Exception):
-    """A workspace refused or could not complete an operation. The message says why and never
-    contains a credential."""
+class WorkspaceAdapterError(Exception):
+    """A workspace refused or could not complete an operation, or the adapter could not reach
+    it (for example its credential is unavailable). The message says why, may name the
+    credential reference, and never contains a credential value."""
 
 
-class UnknownJobError(WorkspaceError):
+class UnknownJobError(WorkspaceAdapterError):
     """No job matches the handle: it does not exist, or belongs to another parent task or
     another workspace. The two cases are not told apart, so a handle cannot probe for jobs."""
 
 
-class IdempotencyConflictError(WorkspaceError):
+class IdempotencyConflictError(WorkspaceAdapterError):
     """The idempotency key was already used for a different request."""
 
 
@@ -132,13 +143,20 @@ class ArtifactRef(BaseModel):
 
 @runtime_checkable
 class WorkspaceAdapter(Protocol):
+    """Every operation raises ``WorkspaceAdapterError`` (or a subclass) when it fails."""
+
     def describe(self) -> WorkspaceInfo:
         """The workspace id, interface version and job kinds. No side effects."""
         ...
 
     def submit(self, request: WorkspaceJobRequest) -> WorkspaceJobHandle:
         """Start a job for ``request.parent_task_id`` and return at once, without waiting for
-        it. Raises ``WorkspaceError`` for a kind ``describe`` does not list."""
+        it. Raises ``WorkspaceAdapterError`` for a kind ``describe`` does not list."""
+        ...
+
+    def jobs(self, parent_task_id: str) -> list[WorkspaceJobHandle]:
+        """Handles of every job this workspace holds for ``parent_task_id``, in any state, and
+        of no other task. Read-only: it never starts, changes or cancels a job."""
         ...
 
     def status(self, handle: WorkspaceJobHandle) -> WorkspaceJobStatus:
@@ -149,7 +167,8 @@ class WorkspaceAdapter(Protocol):
         """Ask the workspace to stop this job and no other; return its state afterwards.
 
         Repeating it is harmless, and a job already in a final state is left as it is. Raises
-        ``WorkspaceError`` if the job is not final and its kind's cancellation is ``none``.
+        ``WorkspaceAdapterError`` if the job is not final and its kind's cancellation is
+        ``none``; the job then runs on.
         """
         ...
 

@@ -8,7 +8,7 @@ import pytest
 from agent_runtime.contracts import (
     ConfigError,
     TaskState,
-    WorkspaceError,
+    WorkspaceAdapterError,
     WorkspaceJobRequest,
 )
 from agent_runtime.tools import workspaces
@@ -46,7 +46,7 @@ def test_a_job_kind_without_cancellation_refuses_cancel_until_it_ends(
     fake: FakeWorkspaceAdapter,
 ) -> None:
     handle = fake.submit(_request("fake.echo", text="hi"))
-    with pytest.raises(WorkspaceError, match="cannot be cancelled"):
+    with pytest.raises(WorkspaceAdapterError, match="cannot be cancelled"):
         fake.cancel(handle)
     assert fake.status(handle).state is TaskState.running
     assert fake.status(handle).state is TaskState.completed
@@ -65,12 +65,34 @@ def test_a_failed_job_reports_its_error_and_native_state(fake: FakeWorkspaceAdap
     assert fake.artifacts(handle) == []
 
 
+def test_a_cancelled_job_keeps_its_partial_artifact(fake: FakeWorkspaceAdapter) -> None:
+    # Makes the contract suite's partial-results check bite for the fake.
+    handle = fake.submit(_request("fake.wait"))
+    assert fake.artifacts(handle) == []
+    fake.status(handle)
+    stored = fake.artifacts(handle)
+    assert [artifact.name for artifact in stored] == ["progress.txt"]
+    assert fake.cancel(handle).state is TaskState.cancelled
+    assert fake.artifacts(handle) == stored
+
+
 def test_an_unset_credential_fails_with_the_variable_name(
     fake: FakeWorkspaceAdapter, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    handle = fake.submit(_request("fake.wait"))
     monkeypatch.delenv(TOKEN_ENV)
-    with pytest.raises(ConfigError, match=TOKEN_ENV):
-        fake.submit(_request("fake.wait"))
+    operations = [
+        lambda: fake.submit(_request("fake.wait", key="k2")),
+        lambda: fake.jobs("task-1"),
+        lambda: fake.status(handle),
+        lambda: fake.cancel(handle),
+        lambda: fake.artifacts(handle),
+    ]
+    for operation in operations:
+        with pytest.raises(WorkspaceAdapterError, match=TOKEN_ENV) as caught:
+            operation()
+        assert isinstance(caught.value.__cause__, ConfigError)
+    assert fake.started == 1
 
 
 def test_cases_named_by_the_environment_join_the_suite(monkeypatch: pytest.MonkeyPatch) -> None:

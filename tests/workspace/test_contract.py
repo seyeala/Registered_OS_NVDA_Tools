@@ -3,6 +3,8 @@
 Here it runs against the in-memory fake. A private adapter runs the same tests by naming its
 cases in ``$AGENT_RT_WORKSPACE_CONTRACT_CASES`` (see contract.py). The tests use only the
 public interface and a fresh parent task id each, so they can run against a shared workspace.
+What the interface cannot show (for example that a resubmit starts nothing in the workspace)
+is listed in docs/WORKSPACE_ADAPTERS.md for the adapter's author to verify.
 """
 
 from __future__ import annotations
@@ -21,7 +23,7 @@ from agent_runtime.contracts import (
     TaskState,
     UnknownJobError,
     WorkspaceAdapter,
-    WorkspaceError,
+    WorkspaceAdapterError,
     WorkspaceInfo,
     WorkspaceJobHandle,
     WorkspaceJobStatus,
@@ -95,17 +97,46 @@ def test_submit_with_the_same_key_returns_the_same_job(case: AdapterCase, jobs: 
 def test_reusing_a_key_for_another_request_is_a_conflict(case: AdapterCase, jobs: Jobs) -> None:
     finishing, cancellable = case.finishing_job, case.cancellable_job
     assert (finishing.kind, finishing.input) != (cancellable.kind, cancellable.input)
+    assert case.variant_input != finishing.input, "variant_input must differ from the input"
     key = f"{jobs.parent_task_id}:reused"
     jobs.submit(finishing, key=key)
-    with pytest.raises(IdempotencyConflictError):
-        jobs.submit(cancellable, key=key)
+    other_kind = cancellable
+    other_input = JobSpec(kind=finishing.kind, input=case.variant_input)
+    for other in [other_kind, other_input]:
+        with pytest.raises(IdempotencyConflictError):
+            jobs.submit(other, key=key)
     with pytest.raises(IdempotencyConflictError):
         jobs.submit(finishing, key=key, parent_task_id=f"other-{uuid.uuid4()}")
 
 
 def test_an_unknown_job_kind_is_rejected(jobs: Jobs) -> None:
-    with pytest.raises(WorkspaceError):
+    with pytest.raises(WorkspaceAdapterError):
         jobs.submit(JobSpec(kind=f"contract.no-such-kind-{uuid.uuid4().hex}"))
+
+
+def test_jobs_lists_the_parent_tasks_jobs_and_no_others(
+    case: AdapterCase, adapter: WorkspaceAdapter, jobs: Jobs
+) -> None:
+    assert adapter.jobs(jobs.parent_task_id) == []
+    finishing = jobs.submit(case.finishing_job)
+    cancellable = jobs.submit(case.cancellable_job)
+    other_task = f"other-{uuid.uuid4()}"
+    stranger = jobs.submit(case.cancellable_job, parent_task_id=other_task)
+
+    def listed() -> list[WorkspaceJobHandle]:
+        handles = adapter.jobs(jobs.parent_task_id)
+        assert len(handles) == 2, handles
+        assert finishing in handles and cancellable in handles
+        return handles
+
+    listed()
+    assert adapter.jobs(other_task) == [stranger]
+    # Final jobs stay listed, and listing starts nothing.
+    wait_until_final(adapter, finishing, case)
+    adapter.cancel(cancellable)
+    wait_until_final(adapter, cancellable, case)
+    for handle in listed():
+        assert WorkspaceJobHandle.model_validate_json(handle.model_dump_json()) == handle
 
 
 def test_a_finishing_job_completes_and_lists_its_artifacts(
@@ -149,10 +180,14 @@ def test_cancel_stops_the_named_job_and_no_other(
     target = jobs.submit(case.cancellable_job)
     bystander = jobs.submit(case.cancellable_job)
     assert target != bystander
+    adapter.status(target)
+    stored = adapter.artifacts(target)
     assert adapter.cancel(target).handle == target
     assert wait_until_final(adapter, target, case).state in CANCELLED
     assert adapter.status(bystander).state not in FINAL_JOB_STATES
-    assert isinstance(adapter.artifacts(target), list)  # partial results stay readable
+    kept = adapter.artifacts(target)
+    lost = [artifact for artifact in stored if artifact not in kept]
+    assert not lost, "partial results stored before the cancel must be kept"
 
 
 def test_cancel_is_harmless_to_repeat(
@@ -162,6 +197,22 @@ def test_cancel_is_harmless_to_repeat(
     adapter.cancel(handle)
     settled = wait_until_final(adapter, handle, case)
     assert adapter.cancel(handle).state is settled.state
+
+
+def test_a_kind_without_cancellation_refuses_cancel_and_runs_on(
+    case: AdapterCase, adapter: WorkspaceAdapter, jobs: Jobs
+) -> None:
+    kinds = {kind.name: kind for kind in adapter.describe().job_kinds}
+    if case.uncancellable_job is None:
+        none_kinds = sorted(name for name, kind in kinds.items() if kind.cancellation == "none")
+        assert not none_kinds, f"kinds {none_kinds} have cancellation 'none': set uncancellable_job"
+        return
+    assert kinds[case.uncancellable_job.kind].cancellation == "none"
+    handle = jobs.submit(case.uncancellable_job)
+    with pytest.raises(WorkspaceAdapterError) as caught:
+        adapter.cancel(handle)
+    assert not isinstance(caught.value, UnknownJobError)
+    assert wait_until_final(adapter, handle, case).state is TaskState.completed
 
 
 def test_cancel_leaves_a_finished_job_as_it_is(
@@ -179,21 +230,48 @@ def test_no_credential_appears_in_results_or_errors(
     ref = case.profile.credential_ref
     secret = resolve_secret(ref) if ref else None
     texts = [adapter.describe().model_dump_json()]
+    failures: list[Callable[[], object]] = []
+    if case.uncancellable_job is not None:
+        uncancellable = jobs.submit(case.uncancellable_job)
+        failures.append(lambda: adapter.cancel(uncancellable))  # refused while unfinished
+        texts.append(uncancellable.model_dump_json())
     finishing = jobs.submit(case.finishing_job)
     cancellable = jobs.submit(case.cancellable_job)
+    forged = finishing.model_copy(update={"parent_task_id": f"other-{uuid.uuid4()}"})
+    failures += [
+        lambda: jobs.submit(JobSpec(kind=f"contract.no-such-kind-{uuid.uuid4().hex}")),
+        lambda: jobs.submit(case.cancellable_job, key=finishing.idempotency_key),
+        lambda: adapter.status(forged),
+        lambda: adapter.cancel(forged),
+        lambda: adapter.artifacts(forged),
+    ]
+    for fail in failures:
+        with pytest.raises(WorkspaceAdapterError) as caught:
+            fail()
+        texts.append(str(caught.value))
     texts += [finishing.model_dump_json(), adapter.status(cancellable).model_dump_json()]
     texts.append(adapter.cancel(cancellable).model_dump_json())
     texts.append(wait_until_final(adapter, finishing, case).model_dump_json())
     texts += [a.model_dump_json() for a in adapter.artifacts(finishing)]
-    failures: list[Callable[[], object]] = [
-        lambda: jobs.submit(JobSpec(kind=f"contract.no-such-kind-{uuid.uuid4().hex}")),
-        lambda: jobs.submit(case.cancellable_job, key=finishing.idempotency_key),
-        lambda: adapter.status(finishing.model_copy(update={"parent_task_id": "other"})),
-    ]
-    for fail in failures:
-        with pytest.raises(WorkspaceError) as caught:
-            fail()
-        texts.append(str(caught.value))
+    texts += [a.model_dump_json() for a in adapter.artifacts(cancellable)]
+    texts += [h.model_dump_json() for h in adapter.jobs(jobs.parent_task_id)]
     if secret:
         leaked = [text for text in texts if secret in text]
         assert not leaked, "a credential value appeared in an adapter result or error"
+
+
+def test_an_unavailable_credential_is_an_adapter_error_and_starts_nothing(
+    case: AdapterCase, adapter: WorkspaceAdapter, jobs: Jobs, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    ref = case.profile.credential_ref
+    if not ref:
+        pytest.skip("the profile names no credential")
+    scheme, _, name = ref.partition("://")
+    assert scheme == "env", "credential_ref supports only env://NAME"
+    with monkeypatch.context() as patch:
+        patch.delenv(name, raising=False)
+        cold = workspaces.create(case.profile)  # a fresh adapter: nothing cached
+        with pytest.raises(WorkspaceAdapterError) as caught:
+            cold.submit(jobs.request(case.finishing_job))
+    assert not isinstance(caught.value, UnknownJobError | IdempotencyConflictError)
+    assert adapter.jobs(jobs.parent_task_id) == []

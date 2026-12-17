@@ -46,11 +46,33 @@ def test_an_unknown_adapter_name_lists_the_registered_ones() -> None:
 
 
 @pytest.mark.parametrize(
-    "target", ["tests.workspace.no_such_module:Factory", "tests.workspace.fake_adapter:Nope"]
+    "target",
+    [
+        "tests.workspace.no_such_module:Factory",
+        "tests.workspace.fake_adapter:Nope",
+        ":Factory",  # an empty module name
+    ],
 )
 def test_a_bad_import_path_is_a_config_error(target: str) -> None:
     with pytest.raises(ConfigError, match="cannot import adapter"):
         workspaces.create(fake_adapter.profile(adapter=target))
+
+
+def test_an_import_path_to_something_not_callable_is_a_config_error() -> None:
+    with pytest.raises(ConfigError, match="is a dict, not a factory"):
+        workspaces.create(fake_adapter.profile(adapter="tests.workspace.fake_adapter:KINDS"))
+
+
+@pytest.mark.parametrize(
+    "factory",
+    [lambda: object(), lambda profile: int(profile.options["port"])],
+    ids=["wrong-signature", "bad-options"],
+)
+def test_a_factory_that_cannot_build_is_a_config_error(factory: object) -> None:
+    workspaces.register("test.failing")(factory)  # type: ignore[arg-type]
+    profile = fake_adapter.profile(adapter="test.failing", options={"port": "not-a-number"})
+    with pytest.raises(ConfigError, match="'test.failing' could not be built"):
+        workspaces.create(profile)
 
 
 def test_a_factory_must_return_a_workspace_adapter() -> None:

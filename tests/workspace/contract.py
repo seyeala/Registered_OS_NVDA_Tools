@@ -1,6 +1,6 @@
 """Harness for the contract suite every ``WorkspaceAdapter`` must pass (test_contract.py).
 
-An adapter takes part by supplying ``AdapterCase`` objects: a profile to build it from and two
+An adapter takes part by supplying ``AdapterCase`` objects: a profile to build it from and the
 jobs its workspace can run. The suite always runs the in-memory fake's cases. It also runs the
 cases returned by each ``pkg.module:function`` listed, comma-separated, in
 ``$AGENT_RT_WORKSPACE_CONTRACT_CASES``: that is how a private adapter, installed in the same
@@ -23,7 +23,7 @@ import pytest
 from agent_runtime.contracts import (
     FINAL_JOB_STATES,
     WorkspaceAdapter,
-    WorkspaceError,
+    WorkspaceAdapterError,
     WorkspaceJobHandle,
     WorkspaceJobRequest,
     WorkspaceJobStatus,
@@ -44,16 +44,26 @@ class JobSpec:
 class AdapterCase:
     """What an adapter supplies to the contract suite.
 
-    ``finishing_job`` must complete on its own and store at least one artifact.
-    ``cancellable_job`` must stay unfinished until cancelled, and its kind's cancellation must
-    not be ``none``. The two must differ in kind or input. ``env`` is set for each test (for
-    example fake credentials); a real adapter reads its real environment instead.
+    - ``finishing_job`` must complete on its own and store at least one artifact.
+    - ``cancellable_job`` must stay unfinished until cancelled, and its kind's cancellation
+      must not be ``none``. If it has stored a partial artifact by the time the suite cancels
+      it, the suite also checks that the artifact survives the cancel. It must differ from
+      ``finishing_job`` in kind or input.
+    - ``variant_input`` is another valid input for ``finishing_job``'s kind, different from
+      its input: reusing a key with it must be a conflict.
+    - ``uncancellable_job`` is a job of a kind whose cancellation is ``none`` that is still
+      unfinished right after submit and then completes on its own. It is required when
+      ``describe`` lists such a kind.
+    - ``env`` is set for each test (for example fake credentials); a real adapter reads its
+      real environment instead.
     """
 
     id: str
     profile: WorkspaceProfile
     finishing_job: JobSpec
     cancellable_job: JobSpec
+    variant_input: dict[str, Any]
+    uncancellable_job: JobSpec | None = None
     env: Mapping[str, str] = field(default_factory=dict)
     wait_seconds: float = 60.0
     poll_seconds: float = 1.0
@@ -88,7 +98,8 @@ def wait_until_final(
 
 class Jobs:
     """Submits jobs for one test under its own parent task, and cancels what is left running
-    afterwards, so a test against a real workspace leaves no job behind."""
+    afterwards, so a test against a real workspace leaves no job behind. Cleanup also asks
+    ``jobs`` for the task's handles, to reach a job whose submit returned into a failed check."""
 
     def __init__(self, adapter: WorkspaceAdapter, parent_task_id: str) -> None:
         self.adapter = adapter
@@ -111,12 +122,17 @@ class Jobs:
         return handle
 
     def cleanup(self) -> None:
-        for handle in self.handles:
+        handles = list(self.handles)
+        try:
+            handles += [h for h in self.adapter.jobs(self.parent_task_id) if h not in handles]
+        except WorkspaceAdapterError:
+            pass  # best effort: the test's own assertions already ran
+        for handle in handles:
             try:
                 if self.adapter.status(handle).state not in FINAL_JOB_STATES:
                     self.adapter.cancel(handle)
-            except WorkspaceError:
-                pass  # best effort: the test's own assertions already ran
+            except WorkspaceAdapterError:
+                pass  # best effort, as above; a kind without cancellation refuses
 
 
 def jobs_for(adapter: WorkspaceAdapter) -> Iterator[Jobs]:
