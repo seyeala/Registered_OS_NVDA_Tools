@@ -1,8 +1,14 @@
 # Autonomous agent runtime and registered capabilities — provisional plan
 
-**Revision:** v0.3 (2026-12-16)  
+**Revision:** v0.4 (2026-12-16)  
 **Status:** Draft; subject to change following evaluation, review and testing.  
 **Scope:** Public architecture and implementation plan, not an implementation or deployment authorization.
+
+## Changes in v0.4
+
+- **Build plan added:** [BUILD_PLAN.md](BUILD_PLAN.md) turns this architecture into 18 work packages with fixed contracts, import rules and an acceptance test each, written for coding agents. Day-one spike is WP0–WP9.
+- **Agent rules added:** `AGENTS.md` at the repository root.
+- **Package layout for the first build simplified** to a single `agent_runtime` package with enforced module boundaries (section 13); it can be split into separate packages later without changing the seams.
 
 ## Changes in v0.3
 
@@ -305,6 +311,8 @@ Review public diffs and run secret scanning before publishing. A public design d
 
 ## 13. Proposed package layout
 
+The first build uses the simpler single-package layout in [BUILD_PLAN.md](BUILD_PLAN.md), section 4. The layout below is the longer-term target once the modules are stable enough to version separately; the module names map one-to-one.
+
 ```text
 agent-runtime-core/
   packages/
@@ -341,7 +349,7 @@ This repository can retain the public capability catalog, provider manifests, ex
 ## 14. Implementation sequence and evaluation gates
 
 1. **P0 — Thin contract and inventory:** fix only the four core task operations and the core registry fields; identify existing workspace services and boundaries privately; review current upstream releases/licences; define the P1 reference task and scoring sheet; settle the public/private documentation split.
-2. **Spike — Day-one working prototype (one day):** build one arm only, Pydantic AI + DBOS on a SQLite file; no Temporal server, PostgreSQL or Docker. Contents: one agent; two tools (one typed Python function, one MCP tool); two providers switched by configuration (NVIDIA Build and DeepSeek through the OpenAI-compatible interface, keys from environment variables); a small CLI with the four core operations; and one demonstration: submit a task, kill the worker mid-run, restart, and see the task resume and finish. Deferred: the Temporal arm, the full registry schema, permissions, budgets, approvals, distributed workers, workspace integrations, Docker packaging and formal Windows/Linux parity tests. The spike shows the approach works; it is not a production-readiness claim, and it selects DBOS provisionally without having tested the alternative.
+2. **Spike — Day-one working prototype (one day; WP0–WP9 in [BUILD_PLAN.md](BUILD_PLAN.md)):** build one arm only, Pydantic AI + DBOS on a SQLite file; no Temporal server, PostgreSQL or Docker. Contents: one agent; two tools (one typed Python function, one MCP tool); two providers switched by configuration (NVIDIA Build and DeepSeek through the OpenAI-compatible interface, keys from environment variables); a small CLI with the four core operations; and one demonstration: submit a task, kill the worker mid-run, restart, and see the task resume and finish. Deferred: the Temporal arm, the full registry schema, permissions, budgets, approvals, distributed workers, workspace integrations, Docker packaging and formal Windows/Linux parity tests. The spike shows the approach works; it is not a production-readiness claim, and it selects DBOS provisionally without having tested the alternative.
 3. **P1 — Engine confirmation (timebox: two weeks; run only if the spike exposes a DBOS gap or before any production use):** run the same reference task with (A) Pydantic AI + DBOS and (B) Pydantic AI + Temporal, same harness, same agent code. Reference task: a multi-turn agent with at least two tool calls on a free NVIDIA Build model and on DeepSeek; submit, disconnect the client, kill the worker mid-run, restart, then cancel a second run. Score each arm on: recovery correctness, cancellation correctness, duplicate side effects (must be zero), idle RAM/CPU, install steps on Linux and Windows/WSL2, lines of custom glue code, and quality of upstream status/UI. Decision rule: choose the arm that passes all correctness checks; if both pass, choose the smaller footprint unless a required extended operation is only available in the other. Record the result as an ADR.
 4. **P2 — Portable minimum runtime:** lock selected dependencies, ship one agent and provider registry, MCP tool registration, local CLI/API, Docker Compose profiles, and automated Windows/WSL and Linux compatibility checks.
 5. **P3 — Durable lifecycle:** implement only integration gaps for task creation/list/status, heartbeats, cancellation, safe pause/resume, retries, scheduling, approvals, budgets and artifact retrieval. Prove crash recovery and external-effect reconciliation.
