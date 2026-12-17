@@ -1,0 +1,5 @@
+agents:
+  - id: demo.assistant
+    instructions: You are a concise assistant. Use tools when they help.
+    model_profile: test/chat
+    tools: [demo.word_count, demo.add, demo.shout]
