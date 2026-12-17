@@ -13,11 +13,30 @@ from .registry import (
     ToolEntry,
 )
 from .task import TaskRequest, TaskResult, TaskState, TaskStatus
+from .workspace import (
+    FINAL_JOB_STATES,
+    WORKSPACE_INTERFACE_VERSION,
+    ArtifactRef,
+    IdempotencyConflictError,
+    UnknownJobError,
+    WorkspaceAdapter,
+    WorkspaceError,
+    WorkspaceInfo,
+    WorkspaceJobHandle,
+    WorkspaceJobKind,
+    WorkspaceJobRequest,
+    WorkspaceJobStatus,
+    WorkspaceProfile,
+)
 
 __all__ = [
+    "FINAL_JOB_STATES",
+    "WORKSPACE_INTERFACE_VERSION",
     "AgentDef",
     "AgentFactory",
+    "ArtifactRef",
     "ConfigError",
+    "IdempotencyConflictError",
     "ModeDef",
     "ModelEntry",
     "Pattern",
@@ -30,4 +49,13 @@ __all__ = [
     "TaskState",
     "TaskStatus",
     "ToolEntry",
+    "UnknownJobError",
+    "WorkspaceAdapter",
+    "WorkspaceError",
+    "WorkspaceInfo",
+    "WorkspaceJobHandle",
+    "WorkspaceJobKind",
+    "WorkspaceJobRequest",
+    "WorkspaceJobStatus",
+    "WorkspaceProfile",
 ]
