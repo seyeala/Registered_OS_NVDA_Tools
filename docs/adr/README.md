@@ -9,3 +9,4 @@ Each record has: **Status** (proposed, accepted, superseded), **Date**, **Contex
 | [0001](0001-p1-two-arm-engine-comparison.md) | P1 compares two durable engines on one harness | Proposed |
 | [0002](0002-pinned-versions.md) | Pinned dependency versions for the day-one spike | Proposed |
 | [0003](0003-runtime-config-in-contracts.md) | `RuntimeConfig` and `ConfigError` live in `contracts` | Proposed |
+| [0006](0006-postgres-compose-profiles.md) | Postgres and Docker Compose profiles | Proposed |

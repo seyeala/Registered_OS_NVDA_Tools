@@ -183,7 +183,7 @@ async def test_errors_are_tool_errors(worker: str, server_log: TextIO) -> None:
             client, "agent_task.create", agent="demo.assistant", input="x",
             overrides={"budget": 1},
         )
-        assert "does not allow overriding ['budget']" in text
+        assert "does not allow overriding 'budget'" in text
 
         text = await call_error(
             client, "agent_task.create", agent="demo.assistant", input="x", mode="nope"
