@@ -1,0 +1,84 @@
+"""WP6: worker in-process on a temporary SQLite file runs a task to completion."""
+
+from __future__ import annotations
+
+import time
+from collections.abc import Iterator
+from pathlib import Path
+
+import pytest
+
+from agent_runtime import api, engine, modes
+from agent_runtime.contracts import RuntimeConfig, TaskRequest, TaskState
+from agent_runtime.engine.dbos_engine import DBOSEngine, map_state
+
+
+@pytest.fixture
+def worker(sample_config: RuntimeConfig, tmp_path: Path) -> Iterator[DBOSEngine]:
+    eng = engine.create(sample_config, f"sqlite:///{tmp_path / 'sys.sqlite'}", name="dbos")
+    assert isinstance(eng, DBOSEngine)
+    eng.start()
+    try:
+        yield eng
+    finally:
+        eng.shutdown()
+
+
+def wait_for(eng: DBOSEngine, task_id: str, timeout: float = 60) -> TaskState:
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        state = eng.status(task_id).state
+        if state not in (TaskState.queued, TaskState.running):
+            return state
+        time.sleep(0.2)
+    raise AssertionError(f"task {task_id} still {state} after {timeout}s")
+
+
+def test_submit_and_complete(worker: DBOSEngine, sample_config: RuntimeConfig) -> None:
+    request = TaskRequest(agent="demo.assistant", input="count these words")
+    created = api.create(request, config=sample_config, engine=worker)
+    assert created.state in (TaskState.queued, TaskState.running)
+    assert created.mode == "standard@1"
+
+    assert wait_for(worker, created.task_id) == TaskState.completed
+    result = api.result(created.task_id, engine=worker)
+    assert result.state == TaskState.completed
+    assert result.output
+    status = api.status(created.task_id, engine=worker)
+    assert status.last_progress == "finished"
+    assert status.agent == "demo.assistant"
+
+
+def test_idempotency_key_returns_same_task(
+    worker: DBOSEngine, sample_config: RuntimeConfig
+) -> None:
+    request = TaskRequest(agent="demo.assistant", input="hi", idempotency_key="same")
+    first = api.create(request, config=sample_config, engine=worker)
+    second = api.create(request, config=sample_config, engine=worker)
+    assert first.task_id == second.task_id
+
+
+def test_unknown_task(worker: DBOSEngine) -> None:
+    with pytest.raises(KeyError):
+        worker.status("no-such-task")
+
+
+def test_status_mapping() -> None:
+    class RunTimedOut(Exception): ...
+
+    assert map_state("ENQUEUED") is TaskState.queued
+    assert map_state("PENDING") is TaskState.running
+    assert map_state("SUCCESS") is TaskState.completed
+    assert map_state("ERROR", ValueError()) is TaskState.failed
+    assert map_state("ERROR", RunTimedOut()) is TaskState.timed_out
+    assert map_state("CANCELLED") is TaskState.cancelled
+    assert map_state("MAX_RECOVERY_ATTEMPTS_EXCEEDED") is TaskState.reconciliation_required
+
+
+def test_override_not_allowed(sample_config: RuntimeConfig) -> None:
+    from agent_runtime.contracts import ConfigError
+
+    with pytest.raises(ConfigError, match="does not allow overriding"):
+        modes.resolve(
+            TaskRequest(agent="demo.assistant", input="x", overrides={"x": 1}), sample_config
+        )
