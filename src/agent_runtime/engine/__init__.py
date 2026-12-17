@@ -48,16 +48,26 @@ def create(config: RuntimeConfig, database_url: str, name: str | None = None) ->
     return factory(config, database_url)
 
 
+CHECK_SECONDS = 1.0
+
+
 def serve(eng: TaskEngine, ready: Callable[[], None] | None = None) -> None:
-    """Start ``eng`` as a worker and block until SIGTERM or SIGINT."""
+    """Start ``eng`` as a worker and block until SIGTERM or SIGINT.
+
+    An engine whose worker can stop on its own (Temporal's) has ``check()``, which raises once
+    it has: ``serve()`` then shuts the engine down and raises that error, so the process ends.
+    """
     stop = threading.Event()
     signal.signal(signal.SIGTERM, lambda *_: stop.set())
     signal.signal(signal.SIGINT, lambda *_: stop.set())
     eng.start()
     if ready is not None:
         ready()
+    check: Callable[[], None] | None = getattr(eng, "check", None)
     try:
-        stop.wait()
+        while not stop.wait(None if check is None else CHECK_SECONDS):
+            if check is not None:
+                check()
     finally:
         shutdown = getattr(eng, "shutdown", None)
         if shutdown is not None:

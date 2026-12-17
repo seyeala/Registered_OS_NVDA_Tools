@@ -4,11 +4,13 @@ The engine registry imports this module only when ``ENGINE=temporal`` (or ``name
 selects it, so a DBOS deployment never loads ``temporalio``. ADR-0008 records the design.
 
 Worker side: ``start()`` connects to ``$TEMPORAL_ADDRESS`` (namespace ``$TEMPORAL_NAMESPACE``),
-builds every agent from the config, registers each agent's activities with ``AgentPlugin`` and
-runs a Temporal ``Worker`` on ``$TEMPORAL_TASK_QUEUE`` in the background. Client side (CLI, API,
-MCP server): ``submit/status/cancel/result/approve`` go through one long-lived Temporal client.
-Both run on one private event loop in a daemon thread, so the synchronous methods can be called
-from any other thread.
+builds every agent from the config, registers each agent's activities with ``AgentPlugin``,
+runs a Temporal ``Worker`` on ``$TEMPORAL_TASK_QUEUE`` in the background and returns once the
+server sees it poll. A worker that stops with an error later is logged, and ``check()`` (called
+by ``engine.serve()``) raises it. Client side (CLI, API, MCP server):
+``submit/status/cancel/result/approve`` go through one long-lived Temporal client. Both run on
+one private event loop in a daemon thread, so the synchronous methods can be called from any
+other thread.
 
 A task is one execution of the workflow ``agent_runtime.run_task``; the task id is the workflow
 id. The workflow takes the ResolvedRun JSON, runs the mode's pattern with the mode's usage limits
@@ -27,7 +29,11 @@ Time limit: ``ResolvedRun.max_minutes`` becomes the workflow's execution timeout
 server enforces it, also while no worker runs; it bounds the whole task, every agent and every
 approval wait included, and starts when the task is submitted (DBOS: when a worker dequeues it).
 A workflow that times out reports ``timed_out``. An activity running at the deadline finishes
-or is cancelled at its next heartbeat; its result is discarded and no further step starts.
+or is cancelled at its next heartbeat; its result is discarded and no further step starts. A
+worker that ran the workflow keeps the closed run in its workflow cache, idle, until it is
+evicted (least recently used first) or the worker stops. Cancel is final as on DBOS: a task
+whose cancellation was requested stays ``cancelled`` even if the deadline passes before a
+worker acts on the request.
 
 Approvals: every agent gets a ``HandleDeferredToolCalls`` capability whose handler runs in the
 activity ``agent__{agent}__capability__approval__ask``, which Temporal records, so a recovered
@@ -48,8 +54,12 @@ deciding the same wait at the same moment race: the first signal recorded wins.
 from __future__ import annotations
 
 import asyncio
+import contextlib
+import logging
 import os
 import threading
+import time
+import uuid
 from collections.abc import Callable, Coroutine, Mapping
 from dataclasses import dataclass
 from datetime import datetime, timedelta
@@ -66,7 +76,9 @@ from pydantic_ai.durable_exec.temporal import (
 from pydantic_ai.exceptions import UsageLimitExceeded
 from pydantic_core import to_jsonable_python
 from temporalio import activity, workflow
-from temporalio.api.workflowservice.v1 import DescribeNamespaceRequest
+from temporalio.api.enums.v1 import TaskQueueType
+from temporalio.api.taskqueue.v1 import TaskQueue
+from temporalio.api.workflowservice.v1 import DescribeNamespaceRequest, DescribeTaskQueueRequest
 from temporalio.client import (
     Client,
     WorkflowExecutionDescription,
@@ -140,6 +152,10 @@ ACTIVITY_MINUTES = 10
 # instead of keeping it running (DBOS steps do not retry). Backoff starts at one second.
 ACTIVITY_ATTEMPTS = 5
 
+# start() returns once the server sees the new worker poll; it gives up after READY_SECONDS.
+READY_SECONDS = 30
+READY_POLL_SECONDS = 0.05
+
 ACTIVITY_CONFIG = ActivityConfig(
     start_to_close_timeout=timedelta(minutes=ACTIVITY_MINUTES),
     heartbeat_timeout=timedelta(seconds=HEARTBEAT_SECONDS),
@@ -148,6 +164,8 @@ ACTIVITY_CONFIG = ActivityConfig(
 
 # Set by TemporalEngine.start() before the worker runs; read by the workflow.
 _agent_for: AgentFactory | None = None
+
+logger = logging.getLogger(__name__)
 
 T = TypeVar("T")
 
@@ -167,6 +185,17 @@ class RunTask:
 
     @workflow.run
     async def run(self, run: dict[str, Any]) -> dict[str, Any]:
+        try:
+            return await self._execute(run)
+        except Exception as exc:
+            if isinstance(exc, TemporalError) or workflow.is_failure_exception(exc):
+                raise
+            # Any other error, an input the worker cannot read included, would fail only the
+            # workflow task, which Temporal retries until the code is fixed while the task
+            # looks queued or running; fail the task instead, as DBOS does.
+            raise ApplicationError(str(exc), type=type(exc).__name__, non_retryable=True) from None
+
+    async def _execute(self, run: dict[str, Any]) -> dict[str, Any]:
         resolved = ResolvedRun.model_validate(run)
         _publish(**{PROGRESS_MEMO: f"running pattern {resolved.mode.pattern!r}"})
         # Every agent of the task shares one usage total and one set of limits. The total is
@@ -185,11 +214,7 @@ class RunTask:
                 raise UsageLimitExceeded(
                     f"task budget exceeded ({modes.label(resolved)}): {exc.message}"
                 ) from None
-            if isinstance(exc, TemporalError) or workflow.is_failure_exception(exc):
-                raise
-            # Any other error would fail only the workflow task, which Temporal retries until
-            # the code is fixed; fail the task instead, as DBOS does.
-            raise ApplicationError(str(exc), type=type(exc).__name__, non_retryable=True) from None
+            raise
         _publish(**{PROGRESS_MEMO: "finished"})
         return {"output": output, "usage": totals}
 
@@ -271,14 +296,18 @@ def map_state(
 
     ``status`` is a ``WorkflowExecutionStatus`` name and ``error_type`` the type of a failed
     workflow's error. ``started`` is false until a worker has run the workflow's first task (a
-    running workflow is then still ``queued``). ``cancel_requested`` is true once a cancellation
-    was requested: the workflow still runs until a worker acts on it, but the task is cancelled.
-    ``awaiting_approval`` is true while a running workflow has published tool calls that wait
-    for a decision that has not been sent.
+    running workflow is then still ``queued``). ``awaiting_approval`` is true while a running
+    workflow has published tool calls that wait for a decision that has not been sent.
+
+    ``cancel_requested`` is true once a cancellation was requested (Temporal keeps the flag
+    after the workflow closes). As on DBOS, a cancellation is final: the task is cancelled from
+    the request on, while the workflow still runs until a worker acts on the request and after
+    it closes, however it closes: also by the server's execution timeout or an operator's
+    termination before any worker acted on the request.
     """
+    if cancel_requested:
+        return TaskState.cancelled
     if status == "RUNNING":
-        if cancel_requested:
-            return TaskState.cancelled
         if not started:
             return TaskState.queued
         return TaskState.waiting if awaiting_approval else TaskState.running
@@ -375,6 +404,7 @@ class TemporalEngine:
         self._client: Client | None = None
         self._worker: Worker | None = None
         self._worker_run: asyncio.Task[None] | None = None
+        self._worker_error: BaseException | None = None  # what stopped the worker, if anything
         self._loop: asyncio.AbstractEventLoop | None = None
         self._thread: threading.Thread | None = None
         self._lock = threading.Lock()
@@ -412,7 +442,8 @@ class TemporalEngine:
     # -- worker side -------------------------------------------------------------------
 
     def start(self) -> None:
-        """Connect, build all agents, and serve the task queue until ``shutdown()``."""
+        """Connect, build all agents, and serve the task queue until ``shutdown()``. Returns
+        once the server sees the worker poll; raises if it cannot start."""
         global _agent_for
         # Agents are built here, from the config, not at import; the unsandboxed workflow
         # uses these same objects.
@@ -422,21 +453,66 @@ class TemporalEngine:
 
     async def _start_worker(self, plugins: list[AgentPlugin]) -> None:
         client = await self._connect()
-        # Fails now, not in the background, if the server or the namespace is not there.
+        # Fails now, with a clear error, if the server or the namespace is not there.
         await client.workflow_service.describe_namespace(
             DescribeNamespaceRequest(namespace=self.namespace)
         )
+        # An identity of its own, so the server's list of pollers tells this worker apart from
+        # earlier ones of the same process (listed for a while after they stop).
+        identity = f"{client.identity}/{uuid.uuid4().hex[:12]}"
         self._worker = Worker(
             client,
             task_queue=self.task_queue,
             workflows=[RunTask],
             plugins=plugins,
+            identity=identity,
             sticky_queue_schedule_to_start_timeout=timedelta(seconds=STICKY_SECONDS),
         )
+        self._worker_error = None
         self._worker_run = asyncio.get_running_loop().create_task(self._worker.run())
-        await asyncio.sleep(0)  # let the worker validate the namespace and start polling
-        if self._worker_run.done():
-            self._worker_run.result()  # raises what stopped it
+        self._worker_run.add_done_callback(self._worker_done)
+        try:
+            await self._until_polling(client, identity, self._worker_run)
+        except BaseException:
+            await self._stop_worker()
+            raise
+
+    async def _until_polling(self, client: Client, identity: str, run: asyncio.Task[None]) -> None:
+        """Return once the server sees the worker poll the task queue for workflow tasks: it
+        has passed its own checks and serves the queue. Raise what stopped it if it stops
+        first. Worker.run() offers no signal of its own for this."""
+        request = DescribeTaskQueueRequest(
+            namespace=self.namespace,
+            task_queue=TaskQueue(name=self.task_queue),
+            task_queue_type=TaskQueueType.TASK_QUEUE_TYPE_WORKFLOW,
+        )
+        deadline = time.monotonic() + READY_SECONDS
+        while True:
+            reply = await client.workflow_service.describe_task_queue(request)
+            if any(poller.identity == identity for poller in reply.pollers):
+                return
+            await asyncio.wait({run}, timeout=READY_POLL_SECONDS)
+            if run.done():
+                run.result()  # raises what stopped it
+                raise RuntimeError("the Temporal worker stopped while it started")
+            if time.monotonic() > deadline:
+                raise TimeoutError(
+                    f"the Temporal worker did not poll task queue {self.task_queue!r} "
+                    f"within {READY_SECONDS} s"
+                )
+
+    def _worker_done(self, run: asyncio.Future[None]) -> None:
+        """Report a worker that stopped with an error: log it, and ``check()`` raises it."""
+        error = None if run.cancelled() else run.exception()
+        if error is not None:
+            self._worker_error = error
+            logger.error("Temporal worker stopped: %s", error, exc_info=error)
+
+    def check(self) -> None:
+        """Raise if the worker stopped with an error. ``engine.serve()`` calls this, so a
+        worker that dies ends the serving process. Not part of TaskEngine."""
+        if self._worker_error is not None:
+            raise RuntimeError("the Temporal worker stopped") from self._worker_error
 
     def shutdown(self) -> None:
         """Stop the worker, release the client and stop the loop. Not part of TaskEngine."""
@@ -461,10 +537,10 @@ class TemporalEngine:
         if worker is not None:
             await worker.shutdown()
         if run is not None:
-            try:
+            # An error that stopped it is logged by _worker_done; shutting down is what was
+            # asked.
+            with contextlib.suppress(Exception):
                 await run
-            except Exception:  # the worker failed before; shutting down is what was asked
-                pass
 
     def durability_capabilities(self) -> list[Any]:
         """Durability, and the durable wait for approval decisions. New instances per agent."""
@@ -531,7 +607,7 @@ class TemporalEngine:
         request = memo.get(APPROVAL_MEMO) if status == "RUNNING" and not cancel_requested else None
         decided = request is not None and await self._decided(handle, request["token"])
         error = None
-        if status == "FAILED":
+        if status == "FAILED" and not cancel_requested:  # a cancelled task reports no error
             try:
                 await handle.result(follow_runs=False)
             except WorkflowFailureError as exc:

@@ -67,6 +67,47 @@ def test_unknown_task(worker: TaskEngine) -> None:
         worker.status("no-such-task")
 
 
+def submit_unreadable(eng: TaskEngine, task_id: str) -> None:
+    """Submit a task whose input the worker cannot read, as a client on another contract
+    version could. ``submit()`` takes only a valid ResolvedRun, so this goes around it."""
+    unreadable = {"input": "x"}
+    if ENGINE_UNDER_TEST == "temporal":
+        from agent_runtime.engine import temporal_engine
+
+        async def start() -> None:
+            client = await eng._connect()  # type: ignore[attr-defined]
+            await client.start_workflow(
+                temporal_engine.WORKFLOW_NAME,
+                unreadable,
+                id=task_id,
+                task_queue=eng.task_queue,  # type: ignore[attr-defined]
+            )
+
+        eng._run(start())  # type: ignore[attr-defined]
+    else:
+        from agent_runtime.engine import dbos_engine
+
+        options = {
+            "queue_name": dbos_engine.QUEUE,
+            "workflow_name": dbos_engine.WORKFLOW_NAME,
+            "workflow_id": task_id,
+            "app_version": dbos_engine.APP_VERSION,
+        }
+        eng.client.enqueue(options, unreadable)  # type: ignore[attr-defined]
+
+
+def test_a_task_the_worker_cannot_read_fails(worker: TaskEngine) -> None:
+    """It fails at once instead of staying queued (on Temporal, a workflow task that fails is
+    otherwise retried for ever)."""
+    submit_unreadable(worker, "unreadable")
+    deadline = time.monotonic() + 30
+    while (result := worker.result("unreadable")).state in (TaskState.queued, TaskState.running):
+        assert time.monotonic() < deadline, f"task still {result.state} after 30s"
+        time.sleep(0.2)
+    assert result.state is TaskState.failed
+    assert result.output is None
+
+
 def test_status_mapping() -> None:
     """DBOS's mapping; tests/unit/test_temporal_engine.py covers Temporal's."""
 

@@ -6,7 +6,10 @@ tests/integration with ``ENGINE=temporal``, see tests/conftest.py).
 
 from __future__ import annotations
 
+import asyncio
+import logging
 import os
+import signal
 import subprocess
 import sys
 from datetime import timedelta
@@ -51,6 +54,24 @@ def test_state_mapping() -> None:
     assert map_state("TIMED_OUT") is TaskState.timed_out  # max_minutes
     for status in ("TERMINATED", "CONTINUED_AS_NEW", "PAUSED", "UNSPECIFIED"):
         assert map_state(status) is TaskState.reconciliation_required
+
+
+@pytest.mark.parametrize(
+    ("status", "error_type"),
+    [
+        ("CANCELED", None),
+        # The deadline passed, or an operator ended it, before a worker acted on the request.
+        ("TIMED_OUT", None),
+        ("TERMINATED", None),
+        # A worker ran it on, and it ended some other way.
+        ("FAILED", "ValueError"),
+        ("FAILED", "RunTimedOut"),
+        ("COMPLETED", None),
+    ],
+)
+def test_a_requested_cancellation_is_final(status: str, error_type: str | None) -> None:
+    """As on DBOS: once cancel() reported ``cancelled``, the task stays cancelled."""
+    assert map_state(status, error_type, cancel_requested=True) is TaskState.cancelled
 
 
 def test_settings_default_to_a_local_dev_server(
@@ -138,6 +159,62 @@ def test_error_text_names_the_error_type() -> None:
         "UsageLimitExceeded: task budget exceeded (tight@1): x"
     )
     assert temporal_engine._error_text(ValueError("bad")) == "ValueError: bad"
+
+
+def test_a_worker_that_stops_with_an_error_is_reported(
+    sample_config: RuntimeConfig, caplog: pytest.LogCaptureFixture
+) -> None:
+    """Logged, and check() raises it, so engine.serve() ends the process."""
+    eng = TemporalEngine(sample_config)
+    eng.check()  # nothing to report
+    loop = asyncio.new_event_loop()
+    try:
+        run = loop.create_future()
+        run.set_exception(RuntimeError("poll failed"))
+        with caplog.at_level(logging.ERROR, logger=temporal_engine.__name__):
+            eng._worker_done(run)
+    finally:
+        loop.close()
+    assert "Temporal worker stopped: poll failed" in caplog.text
+    with pytest.raises(RuntimeError, match="the Temporal worker stopped") as raised:
+        eng.check()
+    assert str(raised.value.__cause__) == "poll failed"
+
+
+def test_a_worker_shut_down_on_request_is_not_an_error(sample_config: RuntimeConfig) -> None:
+    eng = TemporalEngine(sample_config)
+    loop = asyncio.new_event_loop()
+    try:
+        run = loop.create_future()
+        run.set_result(None)
+        eng._worker_done(run)
+    finally:
+        loop.close()
+    eng.check()
+
+
+def test_serve_ends_when_the_engine_reports_that_its_worker_stopped(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(signal, "signal", lambda *_: None)  # leave pytest's handlers alone
+    monkeypatch.setattr(engine, "CHECK_SECONDS", 0.01)
+    calls: list[str] = []
+
+    class Stopping:
+        def start(self) -> None:
+            calls.append("start")
+
+        def check(self) -> None:
+            calls.append("check")
+            if calls.count("check") == 3:
+                raise RuntimeError("the worker stopped")
+
+        def shutdown(self) -> None:
+            calls.append("shutdown")
+
+    with pytest.raises(RuntimeError, match="the worker stopped"):
+        engine.serve(Stopping(), ready=lambda: calls.append("ready"))  # type: ignore[arg-type]
+    assert calls == ["start", "ready", "check", "check", "check", "shutdown"]
 
 
 def test_dbos_deployments_do_not_import_temporalio(tmp_path: Path) -> None:
