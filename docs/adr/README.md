@@ -15,3 +15,4 @@ Each record has: **Status** (proposed, accepted, superseded), **Date**, **Contex
 | [0007](0007-workspace-adapter-interface.md) | Public workspace adapter interface | Proposed |
 | [0008](0008-temporal-engine.md) | The Temporal engine | Proposed |
 | [0009](0009-nvidia-retrieval-tool-kinds.md) | NVIDIA embedding and rerank endpoints as tool kinds | Proposed |
+| [0010](0010-extension-seams-as-built.md) | What adding a pattern, engine, tool kind or front end touches | Proposed |

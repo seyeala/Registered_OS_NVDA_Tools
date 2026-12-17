@@ -564,6 +564,7 @@ class TemporalEngine:
     # -- client side -------------------------------------------------------------------
 
     def submit(self, run: ResolvedRun, task_id: str) -> str:
+        patterns.check(run)  # refuse a task its pattern cannot run, before it is started
         return self._run(self._submit(run, task_id))
 
     async def _submit(self, run: ResolvedRun, task_id: str) -> str:

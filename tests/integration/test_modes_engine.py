@@ -142,3 +142,45 @@ def test_disallowed_override_is_rejected(
     with pytest.raises(ConfigError, match=r"does not allow overriding 'roles\.planner\.agent'"):
         api.create(request, config=scripted, engine=scripted_worker)
     assert scripted_models.CALLS == []
+
+
+@pytest.mark.parametrize(
+    "mode,overrides,error",
+    [
+        ("pro", {"review_rounds": 99}, r"review_rounds 99 is more than mode 'pro@1' allows"),
+        ("pro", {"review_rounds": "lots"}, r"review_rounds must be a whole number >= 0"),
+        ("typo", {}, r"unknown pattern 'singel'; valid patterns: \["),
+    ],
+    ids=["above_max_rounds", "not_a_number", "unknown_pattern"],
+)
+def test_a_task_its_pattern_cannot_run_is_refused_at_submission(
+    scripted_worker: TaskEngine,
+    scripted: RuntimeConfig,
+    mode: str,
+    overrides: dict[str, Any],
+    error: str,
+) -> None:
+    """Not queued to fail on the worker: nothing is stored, so the idempotency key stays free
+    for the corrected request."""
+    typo = scripted.mode("standard").model_copy(update={"id": "typo", "pattern": "singel"})
+    cfg = scripted.model_copy(update={"modes": scripted.modes | {"typo@1": typo}})
+    request = TaskRequest(
+        agent="demo.assistant", input="x", mode=mode, overrides=overrides, idempotency_key="k1"
+    )
+    with pytest.raises(ConfigError, match=error):
+        api.create(request, config=cfg, engine=scripted_worker)
+    with pytest.raises(KeyError):
+        api.status(api.task_id_for(request), engine=scripted_worker)
+
+    fixed = request.model_copy(update={"mode": "pro", "overrides": {"review_rounds": 0}})
+    task_id = api.create(fixed, config=cfg, engine=scripted_worker).task_id
+    assert task_id == api.task_id_for(request)  # the same key, and a new task
+    deadline = time.monotonic() + 60
+    while (status := api.status(task_id, engine=scripted_worker)).state in (
+        TaskState.queued,
+        TaskState.running,
+    ):
+        assert time.monotonic() < deadline, f"task {task_id} still {status.state}"
+        time.sleep(0.1)
+    assert status.state is TaskState.completed, status.error
+    assert scripted_models.CALLS == ["planner", "writer", "picky"]

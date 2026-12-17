@@ -19,6 +19,13 @@ def _emit(obj: BaseModel | dict[str, Any]) -> None:
     typer.echo(json.dumps(data, indent=2))
 
 
+def _message(exc: Exception) -> str:
+    # str(KeyError("x")) is "'x'"; the message is the first argument.
+    if isinstance(exc, KeyError) and exc.args:
+        return str(exc.args[0])
+    return str(exc)
+
+
 def _run(fn, *args: Any, **kwargs: Any) -> None:
     eng = None
     try:
@@ -26,7 +33,10 @@ def _run(fn, *args: Any, **kwargs: Any) -> None:
         eng = engine.create(cfg, config.database_url())
         _emit(fn(*args, cfg=cfg, eng=eng, **kwargs))
     except (ApprovalError, ConfigError, KeyError) as exc:
-        _emit({"error": str(exc).strip("'\"")})
+        _emit({"error": _message(exc)})
+        raise typer.Exit(1) from None
+    except Exception as exc:  # the engine's backend: unreachable, not set up, ...
+        _emit({"error": f"{type(exc).__name__}: {exc}"})
         raise typer.Exit(1) from None
     finally:
         shutdown = getattr(eng, "shutdown", None)

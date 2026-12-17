@@ -3,13 +3,18 @@ WP13: tools with ``approval: always`` wait for a decision."""
 
 from __future__ import annotations
 
+import io
+import sys
+
+import pytest
+from fastmcp.client.transports import SSETransport, StreamableHttpTransport
 from pydantic_ai import Agent, DeferredToolRequests
 from pydantic_ai.messages import ToolReturnPart
 from pydantic_ai.models.test import TestModel
 from pydantic_ai.toolsets import ApprovalRequiredToolset
 
 from agent_runtime import tools
-from agent_runtime.contracts import RuntimeConfig, ToolEntry
+from agent_runtime.contracts import ConfigError, RuntimeConfig, ToolEntry
 from tests.conftest import FakeEngine
 
 
@@ -96,3 +101,54 @@ def test_requires_approval() -> None:
     assert not tools.requires_approval(entry)
     assert tools.requires_approval(entry.model_copy(update={"approval": "always"}))
     assert not tools.requires_approval(entry.model_copy(update={"approval": "never"}))
+
+
+async def test_stdio_mcp_tool_starts_when_sys_stderr_has_no_file_descriptor(
+    sample_config: RuntimeConfig, fake_engine: FakeEngine, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A host may swap sys.stderr for an object with no file descriptor (Typer's CliRunner
+    does, for every invoke, while an in-process worker runs). The stdio server still starts."""
+    monkeypatch.setattr(sys, "stderr", io.StringIO())
+    defn = sample_config.agents["demo.assistant"]
+    toolsets = tools.build_toolsets(defn, sample_config, fake_engine.checkpoint)
+    agent = Agent(TestModel(), name="t.stderr", toolsets=toolsets)
+    async with agent:
+        result = await agent.run("add")
+    assert isinstance(_tool_returns(result)["add"], int)
+
+
+def test_stdio_mcp_tool_with_credential_ref_is_a_config_error(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("FAKE_MCP_KEY", "fake")
+    entry = ToolEntry(
+        id="t.keyed", kind="mcp", transport="stdio", target="python -m agent_runtime.demo.mcp_add",
+        credential_ref="env://FAKE_MCP_KEY", effects="read", status="enabled",
+    )
+    with pytest.raises(ConfigError, match=r"stdio MCP tool 't.keyed': credential_ref applies"):
+        tools._KINDS["mcp"](entry, lambda fn: fn)
+
+
+@pytest.mark.parametrize(
+    ("transport", "path", "expected"),
+    [
+        ("sse", "/events", SSETransport),
+        ("http", "/sse", StreamableHttpTransport),
+        ("streamable-http", "/sse", StreamableHttpTransport),
+    ],
+)
+def test_mcp_transport_is_the_one_the_entry_names(
+    monkeypatch: pytest.MonkeyPatch, transport: str, path: str, expected: type
+) -> None:
+    """Not the one the URL's path suggests. A credential_ref is sent as a bearer token."""
+    monkeypatch.setenv("FAKE_MCP_URL", f"http://127.0.0.1:9{path}")
+    monkeypatch.setenv("FAKE_MCP_KEY", "fake")
+    entry = ToolEntry(
+        id="t.remote", kind="mcp", transport=transport, endpoint_env="FAKE_MCP_URL",
+        credential_ref="env://FAKE_MCP_KEY", effects="read", status="enabled",
+    )
+    toolset = tools._KINDS["mcp"](entry, lambda fn: fn)
+    built = toolset.client.transport  # type: ignore[attr-defined]
+    assert type(built) is expected
+    assert built.url == f"http://127.0.0.1:9{path}"
+    assert built.auth is not None

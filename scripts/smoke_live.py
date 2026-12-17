@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import re
 from collections.abc import Callable
 from typing import Any
 
@@ -26,6 +27,14 @@ PROMPT = (
     "Use the add tool to compute 17 + 25, then use the word_count tool on the text "
     "'the quick brown fox jumps'. Reply with both numbers."
 )
+
+
+def states_both_results(answer: str) -> bool:
+    """Whether ``answer`` states 42 and 5 as whole numbers: a 5 inside the prompt's own 25
+    does not count."""
+    return bool(re.search(r"\b42\b", answer)) and bool(
+        re.search(r"\b(5|five)\b", answer, re.IGNORECASE)
+    )
 
 
 class NoDurability:
@@ -66,7 +75,7 @@ async def check(provider_id: str, cfg: RuntimeConfig) -> tuple[str, str]:
         problems.append(f"add returned {returns.get('add')!r}")
     if returns.get("word_count") != 5:
         problems.append(f"word_count returned {returns.get('word_count')!r}")
-    if "42" not in result.output or "5" not in result.output:
+    if not states_both_results(result.output):
         problems.append("final answer does not contain both results")
     if problems:
         return "FAIL", "; ".join(problems)

@@ -45,10 +45,7 @@ def test_create_status_result_cancel(worker: TaskEngine) -> None:
     task_id = created["task_id"]
     assert created["mode"] == "standard@1"
 
-    deadline = time.monotonic() + 60
-    while cli("status", task_id)["state"] != "completed":
-        assert time.monotonic() < deadline, "task did not complete"
-        time.sleep(0.2)
+    wait_for(task_id, "completed")
 
     result = cli("result", task_id)
     assert result["state"] == "completed"
@@ -89,7 +86,7 @@ def test_approve_a_waiting_task(
     call_id = pending["tool_call_id"]
 
     for args, error in [
-        (["ghost", "--approve", call_id], "no task with id 'ghost"),
+        (["ghost", "--approve", call_id], "no task with id 'ghost'"),
         ([task_id, "--approve", "nope"], "has no pending tool call 'nope'"),
         ([task_id], "undecided: ["),
         ([task_id, "--approve", call_id, "--deny", call_id], "both approved and denied"),
@@ -108,9 +105,15 @@ def test_approve_a_waiting_task(
     assert "is not waiting for an approval (state: completed)" in json.loads(out.stdout)["error"]
 
 
+FINAL_STATES = {"completed", "failed", "cancelled", "timed_out", "reconciliation_required"}
+
+
 def wait_for(task_id: str, state: str) -> dict:
+    """Poll until the task is in ``state``; fail at once, with its status, if it ends in another
+    state."""
     deadline = time.monotonic() + 60
     while (status := cli("status", task_id))["state"] != state:
+        assert status["state"] not in FINAL_STATES, f"task ended before {state}: {status}"
         assert time.monotonic() < deadline, f"task did not reach {state}: {status}"
         time.sleep(0.2)
     return status

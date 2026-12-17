@@ -106,7 +106,7 @@ Use Docker Desktop with the WSL2 backend, and run everything from a WSL2 Linux s
 
 Docker Engine installed directly inside the WSL2 distribution (without Docker Desktop) should behave like Linux.
 
-Things to check when verifying: `docker compose --profile db up -d` reaches `healthy`; `uv run pytest -v tests/lifecycle tests/integration` passes with `AGENT_RT_TEST_DATABASE_URL` set; the kill-and-resume test still sees exactly three counter lines (it relies on SIGKILL of a worker subprocess inside WSL2).
+Things to check when verifying: `docker compose --profile db up -d` reaches `healthy`; `uv run pytest -v tests/lifecycle tests/integration` passes with `AGENT_RT_TEST_DATABASE_URL` set; the kill-and-resume tests still pass, with exactly three counter lines and no completed tool call run again (they rely on SIGKILL of a worker subprocess inside WSL2).
 
 ## CI
 
