@@ -23,3 +23,14 @@ agents:
       draft fully and correctly answers the task, and add nothing else. Otherwise start
       your reply with the word REVISE, followed by a short list of the changes needed.
     model_profile: test/chat
+
+  # Uses the NVIDIA retrieval tools. They are not loaded until their entries in
+  # config/tools.yaml are enabled; to use them live, point model_profile at a real provider.
+  - id: demo.researcher
+    instructions: >-
+      Answer the question from the passages you are given. To find the passages that answer
+      it, call nvidia_semantic_search for a quick first pass over many passages and
+      nvidia_rerank to order a shortlist precisely. Answer from the best passages only, cite
+      their indexes, and say so if none of them answers the question.
+    model_profile: test/chat
+    tools: [nvidia.semantic_search, nvidia.rerank]

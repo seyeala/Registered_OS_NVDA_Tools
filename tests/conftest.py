@@ -13,6 +13,7 @@ import pytest
 
 from agent_runtime import config
 from agent_runtime.contracts import ResolvedRun, RuntimeConfig, TaskResult, TaskStatus
+from tests import fake_nim
 
 # Tests run offline: stop Pydantic AI's release check. Worker subprocesses inherit this.
 os.environ["PYDANTIC_AI_NO_VERSION_CHECK"] = "1"
@@ -56,6 +57,21 @@ def sample_config() -> RuntimeConfig:
 @pytest.fixture
 def fake_engine() -> FakeEngine:
     return FakeEngine()
+
+
+@pytest.fixture
+def nim(monkeypatch: pytest.MonkeyPatch) -> Iterator[fake_nim.FakeNim]:
+    """A fake NVIDIA retrieval endpoint on 127.0.0.1, with the env vars of the sample's
+    nvidia.* tool entries pointing at it (tests/fake_nim.py)."""
+    with fake_nim.running() as fake:
+        monkeypatch.setenv("NVIDIA_EMBED_URL", fake.embed_url)
+        monkeypatch.setenv("NVIDIA_EMBED_MODEL", fake_nim.EMBED_MODEL)
+        monkeypatch.setenv("NVIDIA_RERANK_URL", fake.rerank_url)
+        monkeypatch.setenv("NVIDIA_RERANK_MODEL", fake_nim.RERANK_MODEL)
+        monkeypatch.setenv("NVIDIA_API_KEY", fake_nim.API_KEY)
+        for name in ("NO_PROXY", "no_proxy"):  # never send these requests through a proxy
+            monkeypatch.setenv(name, "127.0.0.1,localhost")
+        yield fake
 
 
 def fresh_database_url(server: str) -> str:

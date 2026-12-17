@@ -25,10 +25,13 @@ class ProviderProfile(BaseModel):
 class ToolEntry(BaseModel):
     id: str
     version: int = 1
-    kind: Literal["python", "mcp"]
+    # nvidia-embedding / nvidia-rerank: an NVIDIA retrieval endpoint as a tool (ADR-0009).
+    kind: Literal["python", "mcp", "nvidia-embedding", "nvidia-rerank"]
     transport: str | None = None
     target: str | None = None
     endpoint_env: str | None = None
+    # Env var holding the model id an endpoint tool sends in its requests (ADR-0009).
+    model_env: str | None = None
     credential_ref: str | None = None
     effects: Literal["read", "write", "execute"]
     allowed_targets: list[str] = ["linux", "windows-wsl"]
