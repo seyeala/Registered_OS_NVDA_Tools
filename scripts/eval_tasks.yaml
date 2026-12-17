@@ -2,12 +2,14 @@
 #
 # Each case is one task: `inputs` names the agent and gives the task text. Its evaluators are
 # deterministic checks on the task's output: `Matches` (a regular expression, searched
-# case-insensitively; defined in scripts/eval_modes.py) and Pydantic Evals' own `Contains`.
+# case-insensitively; defined in scripts/eval_modes.py) and Pydantic Evals' own `Contains`,
+# `Equals` and `EqualsExpected`. The script refuses any other evaluator, such as an LLM judge.
 # A run passes when the task completes and every check of its case passes.
 #
 # `name` is the task set's id@version. Change any case only together with the version, so
 # results recorded against one version stay comparable.
-name: core@1
+# core@2: the `explain` check ends on a word boundary (core@1 counted "logically" as "log").
+name: core@2
 cases:
   - name: add
     inputs:
@@ -53,4 +55,4 @@ cases:
         In two sentences, explain how a durable workflow can resume after its worker
         process crashes.
     evaluators:
-      - Matches: '\b(checkpoint|persist|record|journal|log|database)'
+      - Matches: '\b(checkpoint\w*|persist\w*|record\w*|journal\w*|log(s|ged|ging)?|database\w*)\b'

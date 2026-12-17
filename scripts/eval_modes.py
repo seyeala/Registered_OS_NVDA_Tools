@@ -5,13 +5,19 @@
 
 Every task goes through the real runtime path: an in-process worker of the configured engine
 (``$ENGINE``, default DBOS) on a temporary SQLite system database. Tasks are submitted with
-``api.create`` and read back with ``api.status`` and ``api.result``, one at a time, so their
-times do not overlap. ``--modes`` takes ``id`` (highest version) or ``id@version``; the
-default is every mode in the config.
+``api.create`` and read back with ``api.status`` and ``api.result``, one at a time.
+``--modes`` takes ``id`` (highest version) or ``id@version``; the default is every mode in
+the config.
+
+A run still unfinished after ``--timeout`` is cancelled and counted as timed out. The script
+does not wait for it to stop: cancellation takes effect at the run's next step boundary, so
+its current step (a model request or tool call) may still be running while the next run
+starts, and the tokens that step uses are not counted anywhere.
 
 The task set (default ``scripts/eval_tasks.yaml``) is a Pydantic Evals dataset. Each case
-gives the ``agent`` and ``input`` of one task; its evaluators are deterministic checks on the
-output (``Matches`` below, or Pydantic Evals' built-in ``Contains``).
+gives the ``agent`` and ``input`` of one task; its evaluators must be deterministic checks on
+the output: ``Matches`` (below), or Pydantic Evals' built-in ``Contains``, ``Equals`` and
+``EqualsExpected``. Any other evaluator (an LLM judge, for one) is refused.
 
 The result, a Markdown document with one table row per mode, goes to stdout and to ``--out``.
 ``--records DIR`` also writes one record per mode to ``DIR/<id>@<version>.md``. A mode may be
@@ -38,9 +44,17 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
+import yaml
 from pydantic import BaseModel
 from pydantic_evals import Dataset, increment_eval_metric, set_eval_attribute
-from pydantic_evals.evaluators import EvaluationReason, Evaluator, EvaluatorContext
+from pydantic_evals.evaluators import (
+    Contains,
+    Equals,
+    EqualsExpected,
+    EvaluationReason,
+    Evaluator,
+    EvaluatorContext,
+)
 from pydantic_evals.reporting import EvaluationReport
 
 from agent_runtime import api, config, engine, models, modes
@@ -53,6 +67,7 @@ from agent_runtime.contracts import (
     TaskState,
 )
 
+REPO = Path(__file__).resolve().parents[1]
 DEFAULT_TASKS = Path(__file__).with_name("eval_tasks.yaml")
 DEFAULT_TIMEOUT = 600.0  # seconds one run may take before it is cancelled
 POLL_SECONDS = 0.05
@@ -83,6 +98,12 @@ class Matches(Evaluator):
 
     pattern: str
 
+    def __post_init__(self) -> None:
+        try:  # a bad pattern fails when the task set loads, not at every run
+            re.compile(self.pattern, re.IGNORECASE)
+        except re.error as exc:
+            raise ValueError(f"bad regular expression {self.pattern!r}: {exc}") from exc
+
     def get_default_evaluation_name(self) -> str:
         return f"/{self.pattern}/"
 
@@ -93,10 +114,33 @@ class Matches(Evaluator):
 
 TaskSet = Dataset[TaskInput, str, Any]
 
+# The only checks a task set may use: each decides from the output alone, without a model.
+CHECKS: tuple[type[Evaluator], ...] = (Matches, Contains, Equals, EqualsExpected)
+
+
+def _load_error(exc: BaseException) -> str:
+    if isinstance(exc, ExceptionGroup):  # Pydantic Evals groups its evaluator errors
+        return "; ".join(_load_error(inner) for inner in exc.exceptions)
+    return " ".join(str(exc).split())
+
 
 def load_tasks(path: Path) -> TaskSet:
-    """Load the task set; every case must have at least one check."""
-    tasks = TaskSet.from_file(path, custom_evaluator_types=[Matches])
+    """Load the task set. Every case needs a check, and every check must be deterministic."""
+    try:
+        tasks = TaskSet.from_file(path, custom_evaluator_types=[Matches])
+    except (OSError, ValueError, yaml.YAMLError, ExceptionGroup) as exc:
+        raise ConfigError(f"{path}: {_load_error(exc)}") from exc
+    scopes = [("the task set", tasks.evaluators)]
+    scopes += [(f"case {case.name!r}", case.evaluators) for case in tasks.cases]
+    for scope, evaluators in scopes:
+        for evaluator in evaluators:
+            if not isinstance(evaluator, CHECKS):
+                raise ConfigError(
+                    f"{path}: {scope} uses {type(evaluator).__name__}, which is not a "
+                    f"deterministic check; use one of {[c.__name__ for c in CHECKS]}"
+                )
+    if tasks.report_evaluators:
+        raise ConfigError(f"{path}: report evaluators are not used by this script")
     unchecked = [case.name for case in tasks.cases if not case.evaluators]
     if unchecked and not tasks.evaluators:
         raise ConfigError(f"{path}: cases without any check: {unchecked}")
@@ -369,9 +413,12 @@ COLUMNS = """\
 - **Runs**: tasks times `--repeat`, one at a time.
 - **Quality**: share of runs that completed and passed every check of their task.
 - **Failure rate**: share of runs that did not complete, split into Failed, Timed out and
-  Cancelled. A run still unfinished after `--timeout` is cancelled and counted as timed out.
+  Cancelled. A run still unfinished after `--timeout` is cancelled and counted as timed out;
+  its current step may still run, overlapping the next run, until the cancellation takes
+  effect at its next step boundary.
 - **Requests**, **Input tokens**, **Output tokens**, **Total tokens**: mean per completed run,
-  from `TaskResult.usage`, across every agent of the task. Unfinished runs report no usage.
+  from `TaskResult.usage`, across every agent of the task. Unfinished runs report no usage,
+  so tokens spent by failed, timed-out or cancelled runs are not counted.
 - **Mean time**, **Max time**: wall-clock seconds per run, from submission until the client
   sees the final state, including the wait for a worker to pick the task up."""
 
@@ -456,9 +503,9 @@ class Meta:
 
 
 def _shown(path: Path) -> str:
-    """``path`` relative to the working directory; never an absolute local path."""
+    """``path`` relative to the repository, else its name only: never a local directory."""
     try:
-        return path.resolve().relative_to(Path.cwd()).as_posix()
+        return path.resolve().relative_to(REPO).as_posix()
     except ValueError:
         return path.name
 
@@ -512,8 +559,9 @@ def render_results(meta: Meta, evals: Sequence[ModeEval]) -> str:
 
 
 def render_record(meta: Meta, ev: ModeEval) -> str:
-    """One mode's record. tests/unit/test_mode_records.py reads its ``- Mode:`` and
-    ``- Simulated models:`` lines; keep them as they are."""
+    """One mode's record. tests/unit/test_mode_records.py reads its ``- Mode:``,
+    ``- Simulated models:`` and ``- Completed runs:`` lines; keep them as they are."""
+    s = summarize(ev.runs)
     lines = [
         f"# Evaluation record: {ev.label}",
         "",
@@ -525,6 +573,7 @@ def render_record(meta: Meta, ev: ModeEval) -> str:
         *_meta_lines(meta),
         _models_line(ev.models),
         f"- Simulated models: {ev.simulated}",
+        f"- Completed runs: {s.completed}/{s.runs}",
         "",
     ]
     if ev.simulated != "none":

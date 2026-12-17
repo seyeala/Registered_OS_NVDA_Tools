@@ -106,10 +106,15 @@ def tasks_file(tmp_path: Path) -> Path:
 
 
 def test_table_and_records_for_standard_and_pro(
-    tmp_path: Path, tasks_file: Path, capsys: pytest.CaptureFixture[str]
+    tmp_path: Path,
+    tasks_file: Path,
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     config_dir = scripted_config_dir(tmp_path / "config")
     out, records = tmp_path / "results.md", tmp_path / "records"
+    # From a directory above the files: their paths must still not show where they live.
+    monkeypatch.chdir(tmp_path.parent)
     scripted_models.CALLS.clear()
     try:
         code = eval_modes.main(
@@ -127,7 +132,8 @@ def test_table_and_records_for_standard_and_pro(
 
     text = out.read_text()
     assert capsys.readouterr().out == text
-    assert str(tmp_path) not in text  # no absolute local paths
+    assert tmp_path.name not in text  # no local directories, absolute or relative
+    assert "- Config: config\n" in text
     assert "- Task set: tiny@1 (tasks.yaml), 2 tasks, repeat 1" in text
     table = first_table(text)
     assert list(table) == ["standard@1", "pro@1"]
@@ -156,6 +162,8 @@ def test_table_and_records_for_standard_and_pro(
     pro_record = (records / "pro@1.md").read_text()
     assert record_fields(standard_record)["Mode"] == "standard@1"
     assert record_fields(pro_record)["Simulated models"] == "all"
+    assert record_fields(pro_record)["Completed runs"] == "1/2"
+    assert tmp_path.name not in standard_record + pro_record
     runs = first_table(pro_record[pro_record.index("## Runs") :])
     assert runs["draft"]["State"] == "completed"
     assert runs["draft"]["Failed checks"] == "`/^draft v1$/`"
@@ -185,6 +193,63 @@ def test_every_task_needs_a_check(tmp_path: Path) -> None:
     path.write_text("name: x\ncases:\n  - name: bare\n    inputs: {agent: a, input: b}\n")
     with pytest.raises(ConfigError, match=r"cases without any check: \['bare'\]"):
         eval_modes.load_tasks(path)
+
+
+def _case(evaluators: str, inputs: str = "{agent: demo.assistant, input: hi}") -> str:
+    return f"name: x\ncases:\n  - name: a\n    inputs: {inputs}\n    evaluators: {evaluators}\n"
+
+
+@pytest.mark.parametrize(
+    "text,message",
+    [
+        (None, "No such file"),
+        ("name: x\ncases: [\n", "expected the node content"),
+        (_case("[{Matchez: hi}]"), "Evaluator 'Matchez' is not in"),
+        (_case("[{Matches: hi}]", inputs="{agent: demo.assistant}"), "inputs.input Field required"),
+        (_case("[{Matches: '(open'}]"), "bad regular expression '(open'"),
+        (_case("[{LLMJudge: is it ok}]"), "case 'a' uses LLMJudge, which is not a deterministic"),
+        (
+            "name: x\nevaluators: [{GEval: {criteria: c, evaluation_steps: [s]}}]\n"
+            "cases:\n  - {name: a, inputs: {agent: demo.assistant, input: hi}}\n",
+            "the task set uses GEval, which is not a deterministic",
+        ),
+        (
+            _case("[{Contains: hi}]") + "report_evaluators: [ConfusionMatrixEvaluator]\n",
+            "report evaluators are not used",
+        ),
+    ],
+    ids=[
+        "missing-file",
+        "bad-yaml",
+        "unknown-check",
+        "no-input",
+        "bad-regex",
+        "llm-judge",
+        "llm-judge-on-the-set",
+        "report-evaluator",
+    ],
+)
+def test_bad_task_sets_exit_with_an_error(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], text: str | None, message: str
+) -> None:
+    """A bad task set is a clear error before any worker starts, never a traceback."""
+    path = tmp_path / "tasks.yaml"
+    if text is not None:
+        path.write_text(text)
+    code = eval_modes.main(["--config", str(SAMPLE_CONFIG), "--tasks", str(path)])
+    err = capsys.readouterr().err
+    assert code == 2
+    assert err.startswith(f"error: {path}: ") and message in err, err
+
+
+def test_paths_are_shown_relative_to_the_repository(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.chdir(tmp_path.parent)
+    assert eval_modes._shown(ROOT / "config") == "config"
+    assert eval_modes._shown(eval_modes.DEFAULT_TASKS) == "scripts/eval_tasks.yaml"
+    assert eval_modes._shown(tmp_path / "private" / "config") == "config"
+    assert eval_modes._shown(Path(tmp_path.name) / "tasks.yaml") == "tasks.yaml"
 
 
 class StubEngine(FakeEngine):
