@@ -47,6 +47,7 @@ from typing import Any
 
 from dbos import DBOS, DBOSClient, EnqueueOptions
 from dbos import error as dbos_error
+from pydantic import ValidationError
 from pydantic_ai import DeferredToolRequests, DeferredToolResults, RunContext, RunUsage
 from pydantic_ai.capabilities import HandleDeferredToolCalls
 from pydantic_ai.durable_exec.dbos import (
@@ -227,6 +228,16 @@ def _ts(ms: int | None) -> datetime:
     return datetime.fromtimestamp((ms or 0) / 1000, tz=UTC)
 
 
+def _labels(wf: Any) -> tuple[str, str]:
+    """The task's agent id and resolved mode, or empty strings when its stored input is no
+    ResolvedRun this version can read (the task then fails; its status still reports that)."""
+    try:
+        run = ResolvedRun.model_validate(wf.input["args"][0])
+    except (ValidationError, LookupError, TypeError):
+        return "", ""
+    return run.agent.id, modes.label(run)
+
+
 def _decided(wf: Any) -> str | None:
     """The token of the wait ``approve()`` last sent a decision for."""
     return (wf.attributes or {}).get(DECIDED_ATTRIBUTE)
@@ -353,14 +364,14 @@ class DBOSEngine:
 
     def status(self, task_id: str) -> TaskStatus:
         wf = self._workflow(task_id)
-        run = ResolvedRun.model_validate(wf.input["args"][0])
+        agent, mode = _labels(wf)
         approval = self._approval(wf)
         progress = self.client.get_event(task_id, PROGRESS_EVENT, timeout_seconds=0)
         return TaskStatus(
             task_id=task_id,
             state=self._state(wf, approval),
-            agent=run.agent.id,
-            mode=modes.label(run),
+            agent=agent,
+            mode=mode,
             created_at=_ts(wf.created_at),
             updated_at=_ts(wf.updated_at),
             last_progress=progress,

@@ -106,6 +106,10 @@ def test_a_task_the_worker_cannot_read_fails(worker: TaskEngine) -> None:
         time.sleep(0.2)
     assert result.state is TaskState.failed
     assert result.output is None
+    # status() reports it too, with no agent or mode, since it cannot read them.
+    status = worker.status("unreadable")
+    assert (status.state, status.agent, status.mode) == (TaskState.failed, "", "")
+    assert status.error
 
 
 def test_status_mapping() -> None:
