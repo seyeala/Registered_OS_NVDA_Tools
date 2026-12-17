@@ -96,6 +96,39 @@ def test_resolve_secret(monkeypatch: pytest.MonkeyPatch) -> None:
         config.resolve_secret("vault://x")
 
 
+def test_a_key_pasted_into_credential_ref_is_caught_at_load_and_not_shown(cfg_dir: Path) -> None:
+    providers = cfg_dir / "providers.yaml"
+    pasted = "nvapi-FAKE-PASTED-SECRET"
+    providers.write_text(providers.read_text().replace("env://NVIDIA_API_KEY", pasted))
+    with pytest.raises(ConfigError) as err:
+        config.load(cfg_dir)
+    assert "provider 'nvidia-catalog': unsupported credential_ref; expected 'env://NAME'" in str(
+        err.value
+    )
+    assert pasted not in str(err.value)
+    with pytest.raises(ConfigError) as err:
+        config.resolve_secret(pasted)
+    assert pasted not in str(err.value)
+
+
+@pytest.mark.parametrize(
+    ("content", "problem"),
+    [
+        (b"- {id: x, kind: python, target: 'x:y', effects: read}\n", "top level must be a mapping"),
+        (b"just text\n", "top level must be a mapping"),
+        (b"\xff\xfetools: []\n", "cannot read"),
+    ],
+    ids=["list", "scalar", "not-utf8"],
+)
+def test_unreadable_file_is_a_config_error_naming_it(
+    cfg_dir: Path, content: bytes, problem: str
+) -> None:
+    tools = cfg_dir / "tools.yaml"
+    tools.write_bytes(content)
+    with pytest.raises(ConfigError, match=rf"tools\.yaml: {problem}"):
+        config.load(cfg_dir)
+
+
 def test_budget_keys_are_usage_limits_fields() -> None:
     """WP13: budgets use pydantic_ai UsageLimits field names."""
     assert {"request_limit", "tool_calls_limit", "total_tokens_limit"} <= set(config.BUDGET_KEYS)

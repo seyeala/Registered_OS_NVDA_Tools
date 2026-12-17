@@ -178,11 +178,14 @@ def test_entry_without_endpoint_or_model_env_is_a_config_error(
         toolsets(enabled, FakeEngine())
 
 
-@pytest.mark.parametrize("ref", ["NVIDIA_API_KEY", "vault://nvidia", "env://"])
+@pytest.mark.parametrize(
+    "ref", ["NVIDIA_API_KEY", "vault://nvidia", "env://", "nvapi-FAKE-PASTED-SECRET"]
+)
 def test_unsupported_credential_ref_is_a_config_error(enabled: RuntimeConfig, ref: str) -> None:
     enabled.tools[RERANK] = enabled.tools[RERANK].model_copy(update={"credential_ref": ref})
-    with pytest.raises(ConfigError, match="unsupported credential_ref"):
+    with pytest.raises(ConfigError, match="unsupported credential_ref") as err:
         toolsets(enabled, FakeEngine())
+    assert "PASTED-SECRET" not in str(err.value)  # a key pasted there is not echoed
 
 
 @pytest.mark.parametrize("url", ["private-host/x", "ftp://private-host/x", "http:///private"])

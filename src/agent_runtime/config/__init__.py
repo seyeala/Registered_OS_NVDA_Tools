@@ -32,6 +32,7 @@ __all__ = [
     "load",
     "mode_role_errors",
     "resolve_secret",
+    "secret_name",
 ]
 
 # A mode's ``budgets`` keys: the limit fields of pydantic_ai's ``UsageLimits`` (request_limit,
@@ -48,9 +49,15 @@ def _read(path: Path, key: str | None, errors: list[str]) -> list[dict[str, Any]
         errors.append(f"{path}: file not found")
         return []
     try:
-        data = yaml.safe_load(path.read_text()) or {}
+        data = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
     except yaml.YAMLError as exc:
         errors.append(f"{path}: invalid YAML: {exc}")
+        return []
+    except (OSError, UnicodeDecodeError) as exc:
+        errors.append(f"{path}: cannot read: {exc}")
+        return []
+    if key and not isinstance(data, dict):
+        errors.append(f"{path}: top level must be a mapping with a '{key}' list")
         return []
     items = data.get(key, []) if key else [data]
     if not isinstance(items, list):
@@ -120,6 +127,13 @@ def load(directory: str | Path) -> RuntimeConfig:
     for mode in cfg.modes.values():
         errors += mode_role_errors(mode, cfg.agents)
         errors += budget_errors(mode)
+    for kind, entries in (("provider", cfg.providers), ("tool", cfg.tools)):
+        for entry in entries.values():
+            if entry.credential_ref:
+                try:
+                    secret_name(entry.credential_ref)
+                except ConfigError as exc:
+                    errors.append(f"{kind} {entry.id!r}: {exc}")
 
     if errors:
         listed = "\n  - ".join(errors)
@@ -180,11 +194,18 @@ def _check_profile(profile_ref: str, cfg: RuntimeConfig) -> str | None:
     return None
 
 
-def resolve_secret(ref: str) -> str:
-    """Resolve a ``credential_ref``. Only ``env://NAME`` is supported."""
+def secret_name(ref: str) -> str:
+    """The environment variable a ``credential_ref`` names. Only ``env://NAME`` is supported.
+    The error does not show ``ref``: a key pasted there by mistake must not reach a log."""
     scheme, sep, name = ref.partition("://")
     if not sep or scheme != "env" or not name:
-        raise ConfigError(f"unsupported credential_ref {ref!r}; expected 'env://NAME'")
+        raise ConfigError("unsupported credential_ref; expected 'env://NAME'")
+    return name
+
+
+def resolve_secret(ref: str) -> str:
+    """Resolve a ``credential_ref``. Only ``env://NAME`` is supported."""
+    name = secret_name(ref)
     value = os.environ.get(name)
     if not value:
         raise ConfigError(f"environment variable {name!r} is not set (needed by {ref!r})")

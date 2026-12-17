@@ -44,7 +44,7 @@ import httpx2
 from pydantic import Field
 from pydantic_ai import ToolFailed
 
-from agent_runtime.config import resolve_secret
+from agent_runtime.config import resolve_secret, secret_name
 from agent_runtime.contracts import ConfigError, ToolEntry
 
 __all__ = ["Endpoint", "embedding_tool", "endpoint", "env_vars", "rerank_tool", "tool_name"]
@@ -97,14 +97,10 @@ def env_vars(entry: ToolEntry) -> list[str]:
         raise ConfigError(f"{where} needs model_env (the env var holding the model id)")
     names = [entry.endpoint_env, entry.model_env]
     if entry.credential_ref:
-        # The only scheme config.resolve_secret supports.
-        scheme, sep, name = entry.credential_ref.partition("://")
-        if not sep or scheme != "env" or not name:
-            raise ConfigError(
-                f"{where}: unsupported credential_ref {entry.credential_ref!r}; "
-                "expected 'env://NAME'"
-            )
-        names.append(name)
+        try:
+            names.append(secret_name(entry.credential_ref))
+        except ConfigError as exc:  # it does not show the value
+            raise ConfigError(f"{where}: {exc}") from None
     return names
 
 
