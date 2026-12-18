@@ -76,6 +76,9 @@ class AgentDef(BaseModel):
     instructions: str
     model_profile: str
     tools: list[str] = []
+    # A JSON Schema file (relative to the config directory) the agent's output must match:
+    # the agent returns a JSON object, validated before the run ends (ADR-0011 layer 4).
+    output_schema: str | None = None
 
 
 class ContextSettings(BaseModel):
@@ -118,6 +121,8 @@ class RuntimeConfig(BaseModel):
     tools: dict[str, ToolEntry]
     agents: dict[str, AgentDef]
     modes: dict[str, ModeDef]  # keyed "id@version"
+    # The loaded ``output_schema`` of each agent that names one, keyed by agent id.
+    output_schemas: dict[str, dict[str, Any]] = {}
 
     def mode(self, mode_id: str, version: int | None = None) -> ModeDef:
         """Return a mode by id; without a version, the highest version."""

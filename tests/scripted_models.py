@@ -12,6 +12,9 @@
   both tool returns, joined by `` | ``.
 - ``looper`` calls ``append_count`` once per turn and never answers, so only a usage limit or
   a time limit stops it.
+- ``reporter`` returns a structured output (for an agent whose schema is ``REPORT_SCHEMA``):
+  a valid report when its prompt contains ``valid``, otherwise ``{"verdict": "MAYBE"}`` (not in
+  the enum, and ``findings`` missing) every time it is asked.
 
 Every call is appended to ``CALLS`` as the script's name, so tests can count role calls.
 The adapter builds the script named by the model entry's ``id``.
@@ -121,6 +124,33 @@ def looper(messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
     return ModelResponse(parts=[ToolCallPart("append_count", {"n": n}, f"count-{n}")])
 
 
+REPORT_SCHEMA = {
+    "title": "report",
+    "type": "object",
+    "properties": {
+        "verdict": {"enum": ["APPROVE", "REVISE"]},
+        "findings": {"type": "array", "items": {"type": "string"}},
+    },
+    "required": ["verdict", "findings"],
+    "additionalProperties": False,
+}
+
+
+def reporter(messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
+    CALLS.append("reporter")
+    tool = info.output_tools[0].name
+    prompt = next(
+        (p.content for m in messages for p in m.parts
+         if isinstance(p, UserPromptPart) and isinstance(p.content, str)),
+        "",
+    )
+    if "valid" in prompt:
+        report = {"verdict": "APPROVE", "findings": ["é works"]}
+    else:
+        report = {"verdict": "MAYBE"}
+    return ModelResponse(parts=[ToolCallPart(tool, report)])
+
+
 SCRIPTS: dict[str, Script] = {
     "planner": planner,
     "writer": writer,
@@ -130,6 +160,7 @@ SCRIPTS: dict[str, Script] = {
     "notary2": notary2,
     "clerk": clerk,
     "looper": looper,
+    "reporter": reporter,
 }
 
 

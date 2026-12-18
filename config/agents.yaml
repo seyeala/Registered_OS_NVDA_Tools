@@ -1,3 +1,6 @@
+# An agent may set output_schema: a JSON Schema file (path relative to this directory, type
+# "object"). Its output is then a JSON object checked against the schema; an invalid one is sent
+# back to the model, and the task fails with the schema error if it never matches (ADR-0011).
 agents:
   - id: demo.assistant
     instructions: You are a concise assistant. Use tools when they help.

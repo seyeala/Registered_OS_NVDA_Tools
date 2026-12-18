@@ -17,12 +17,15 @@ refused at submission instead of failing on the worker.
 from __future__ import annotations
 
 import dataclasses
+import json
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from contextvars import ContextVar
 from typing import Any
 
+from pydantic import ValidationError
 from pydantic_ai import RunUsage, UsageLimits
+from pydantic_ai.exceptions import OutputRetriesExceeded
 
 from agent_runtime import agents
 from agent_runtime.agents import context
@@ -65,6 +68,9 @@ _CORE_USAGE = ("requests", "tool_calls", "input_tokens", "output_tokens")
 # pydantic_ai's own default (``UsageLimits().request_limit``), stated here because the usage is
 # shared: it caps the task as a whole, not each agent run.
 DEFAULT_REQUEST_LIMIT = 50
+
+# Characters of the last validation error added to a failed task's error message.
+MAX_ERROR_DETAIL = 2000
 
 
 def register(name: str, check: Check | None = None) -> Callable[[Pattern], Pattern]:
@@ -142,7 +148,8 @@ def task_usage(
 async def run_agent(
     agent: Any, prompt: str, *, usage_limits: UsageLimits | None = None
 ) -> str:
-    """Run ``agent`` once on ``prompt`` and return its text output.
+    """Run ``agent`` once on ``prompt`` and return its output as text: a structured output
+    (an agent with ``output_schema``) as JSON.
 
     Inside ``task_usage`` the run adds to the task's shared usage and is held to the task's
     limits (``usage_limits`` replaces them for this run). Outside it, the run has its own usage
@@ -150,12 +157,34 @@ async def run_agent(
     Patterns must run agents one after another, never concurrently: durable engines replay a
     workflow's steps in the order they started.
     """
-    result = await agent.run(
-        prompt,
-        usage=_usage.get(),
-        usage_limits=usage_limits if usage_limits is not None else _limits.get(),
+    try:
+        result = await agent.run(
+            prompt,
+            usage=_usage.get(),
+            usage_limits=usage_limits if usage_limits is not None else _limits.get(),
+        )
+    except OutputRetriesExceeded as exc:
+        detailed = _with_last_error(exc)
+        if detailed is None:
+            raise
+        raise detailed from exc
+    output = result.output
+    return output if isinstance(output, str) else json.dumps(output, ensure_ascii=False)
+
+
+def _with_last_error(exc: OutputRetriesExceeded) -> OutputRetriesExceeded | None:
+    """``exc`` with the last validation error in its message (a failed task's ``error`` shows
+    only the message): for an output schema, what the model's last output got wrong."""
+    cause = exc.__cause__
+    if not isinstance(cause, ValidationError):
+        return None
+    detail = "; ".join(str(error["msg"]) for error in cause.errors())
+    if len(detail) > MAX_ERROR_DETAIL:  # the messages quote the model's output
+        cut = len(detail) - MAX_ERROR_DETAIL
+        detail = f"{detail[:MAX_ERROR_DETAIL]}...[{cut} more characters]"
+    return OutputRetriesExceeded(
+        f"{exc.message}; last error: {detail}", exc.tool_name, exc.max_retries, exc.last_cause
     )
-    return result.output
 
 
 def usage_totals(usage: RunUsage) -> dict[str, int]:

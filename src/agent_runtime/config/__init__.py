@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import copy
 import dataclasses
+import json
 import math
 import os
 from collections.abc import Callable, Mapping
@@ -10,9 +12,9 @@ from pathlib import Path
 from typing import Any
 
 import yaml
-from pydantic import BaseModel, ValidationError
-from pydantic_ai import RunUsage, UsageLimits
-from pydantic_ai.exceptions import UsageLimitExceeded
+from pydantic import BaseModel, TypeAdapter, ValidationError
+from pydantic_ai import RunUsage, StructuredDict, UsageLimits
+from pydantic_ai.exceptions import UsageLimitExceeded, UserError
 
 from agent_runtime.contracts import (
     AgentDef,
@@ -159,6 +161,11 @@ def load(directory: str | Path) -> RuntimeConfig:
         agents=_index(agents, lambda a: a.id, "agent", errors),
         modes=_index(modes, lambda m: f"{m.id}@{m.version}", "mode", errors),
     )
+    for agent in cfg.agents.values():
+        if agent.output_schema is not None:
+            schema = _output_schema(root, agent.output_schema, errors, agent.id)
+            if schema is not None:
+                cfg.output_schemas[agent.id] = schema
 
     for agent in cfg.agents.values():
         for tool_id in agent.tools:
@@ -182,6 +189,54 @@ def load(directory: str | Path) -> RuntimeConfig:
         listed = "\n  - ".join(errors)
         raise ConfigError(f"invalid configuration in {root}:\n  - {listed}")
     return cfg
+
+
+def _output_schema(
+    root: Path, name: str, errors: list[str], agent_id: str
+) -> dict[str, Any] | None:
+    """The JSON Schema file ``name`` under ``root``, checked as Pydantic AI will use it."""
+    where = f"agent {agent_id!r}: output_schema {name!r}"
+    path = (root / name).resolve()
+    if not path.is_relative_to(root.resolve()):
+        errors.append(f"{where} is outside the config directory")
+        return None
+    try:
+        schema = json.loads(path.read_text(encoding="utf-8"), parse_constant=_no_constant)
+    except OSError as exc:
+        errors.append(f"{where} cannot be read: {exc.strerror or exc}")
+        return None
+    except (ValueError, RecursionError) as exc:
+        errors.append(f"{where} is not valid JSON: {exc}")
+        return None
+    if not isinstance(schema, dict):
+        errors.append(f"{where} must be a JSON object (a schema of type 'object')")
+        return None
+    outside = sorted(ref for ref in _refs(schema) if not ref.startswith("#"))
+    if outside:
+        errors.append(f"{where}: $ref must point inside the schema, not {outside[0]!r}")
+        return None
+    try:
+        # As agents.build will use it: StructuredDict refuses a schema that is not an object or
+        # not valid, and the JSON schema the model is given is built as the Agent builds it.
+        TypeAdapter(StructuredDict(copy.deepcopy(schema), validate=True)).json_schema()
+    except (UserError, TypeError, ValueError, KeyError, RecursionError) as exc:
+        errors.append(f"{where}: {type(exc).__name__}: {exc}")
+        return None
+    return schema
+
+
+def _no_constant(name: str) -> Any:
+    raise ValueError(f"{name} is not JSON")
+
+
+def _refs(node: Any) -> list[str]:
+    """Every ``$ref`` value in a JSON schema."""
+    if isinstance(node, dict):
+        found = [node["$ref"]] if isinstance(node.get("$ref"), str) else []
+        return found + [ref for value in node.values() for ref in _refs(value)]
+    if isinstance(node, list):
+        return [ref for value in node for ref in _refs(value)]
+    return []
 
 
 def mode_role_errors(mode: ModeDef, agents: Mapping[str, AgentDef]) -> list[str]:
