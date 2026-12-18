@@ -334,7 +334,7 @@ def test_load_takes_escalation_ask_only_on_the_gate_pattern() -> None:
     assert config.gate_errors(cfg.modes["v@1"], cfg) == []
     cfg = _config(None, "single", escalation="ask")
     (error,) = config.gate_errors(cfg.modes["v@1"], cfg)
-    assert "escalation is used only by pattern 'execute_verify'" in error
+    assert "escalation is used only by patterns ['execute_verify', 'workflow']" in error
 
 
 # -- escalation (WP23) --------------------------------------------------------------------

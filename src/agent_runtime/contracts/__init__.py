@@ -14,6 +14,7 @@ from .registry import (
     ProviderProfile,
     ResolvedRun,
     RuntimeConfig,
+    StepDef,
     ToolEntry,
 )
 from .task import PendingApproval, TaskRequest, TaskResult, TaskState, TaskStatus
@@ -53,6 +54,7 @@ __all__ = [
     "ProviderProfile",
     "ResolvedRun",
     "RuntimeConfig",
+    "StepDef",
     "TaskEngine",
     "TaskRequest",
     "TaskResult",

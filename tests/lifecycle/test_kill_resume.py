@@ -227,6 +227,40 @@ def test_kill_and_resume_pro_mode(env: Env, client: tuple[RuntimeConfig, TaskEng
     assert result.usage["tool_calls"] == 6
 
 
+def test_kill_and_resume_workflow(env: Env, client: tuple[RuntimeConfig, TaskEngine]) -> None:
+    """WP24: a workflow killed in step 2 resumes at step 2 without running step 1 again.
+
+    Each of the three steps calls the tool three times; steps 1 and 2 hand off
+    ``{"counted": 3}``. The worker dies during step 2's second call."""
+    cfg, eng = client
+    first = env.start_worker()
+    request = TaskRequest(agent="test.counter", input="go", mode="steps")
+    task = api.create(request, config=cfg, engine=eng)
+    assert task.mode == "steps@1"
+
+    # Lines 1-3 come from step 1; lines 4-5 are step 2's first two tool calls.
+    wait_until(lambda: len(env.lines()) == 5, 90, "step 2's second tool call")
+    first.kill()
+    first.wait()
+    assert eng.status(task.task_id).state is TaskState.running
+    assert env.ran(first) == ["1", "2", "3", "1", "2"]
+
+    second = env.start_worker()
+    wait_until(
+        lambda: eng.status(task.task_id).state is TaskState.completed, 120, "task completion"
+    )
+
+    result = api.result(task.task_id, engine=eng)
+    assert result.output == "counted 3"
+    # Step 1 did not run again; step 2 resumed at its interrupted call.
+    assert env.ran(second) == ["2", "3", "1", "2", "3"], env.executions()
+    numbers = [line.split()[0] for line in env.lines()]
+    assert numbers == ["1", "2", "3"] * 3, env.lines()
+    # Four requests per step (three tool calls and the answer), rebuilt after the restart.
+    assert result.usage["requests"] == 12
+    assert result.usage["tool_calls"] == 9
+
+
 @pytest.mark.parametrize("env", [5.0], indirect=True)
 def test_cancel_running_task(env: Env, client: tuple[RuntimeConfig, TaskEngine]) -> None:
     cfg, eng = client

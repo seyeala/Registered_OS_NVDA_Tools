@@ -20,6 +20,7 @@ from agent_runtime.contracts import (
     ProviderProfile,
     ResolvedRun,
     RuntimeConfig,
+    StepDef,
     TaskRequest,
     TaskResult,
     TaskState,
@@ -78,6 +79,9 @@ VALID: list[BaseModel] = [
         cwd_env="WORKSPACE_ROOT",
     ),
     ModeDef(id="verify", pattern="execute_verify", gate=GateSettings(), escalation="ask"),
+    StepDef(id="draft.1", agent="demo.writer", goal="Draft it.", budgets={"request_limit": 4},
+            gate=GateSettings(checker="demo.checker")),
+    ModeDef(id="flow", pattern="workflow", steps=[StepDef(id="a", agent="demo.writer")]),
     ProviderProfile(
         id="nvidia-catalog",
         adapter="openai-compatible",
@@ -135,6 +139,8 @@ INVALID: list[tuple[type[BaseModel], dict]] = [
     (GateSettings, {"commit": "not a callable"}),
     (GateSettings, {"escalation": "ask"}),  # a mode setting (WP23), not a gate setting
     (ModeDef, {"id": "m", "pattern": "execute_verify", "escalation": "yes"}),
+    (StepDef, {"id": "a b", "agent": "x"}),  # ids are [A-Za-z0-9_.-]
+    (StepDef, {"id": "a", "agent": "x", "schema": "s"}),  # the agent's output_schema is the schema
     (ProviderProfile, {"id": "p", "adapter": "x", "access_class": "free"}),
     (ToolEntry, {"id": "t", "kind": "rest", "effects": "read"}),
     (AgentDef, {"id": "a", "model_profile": "p/chat"}),

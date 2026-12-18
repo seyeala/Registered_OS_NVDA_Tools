@@ -1,6 +1,7 @@
 """Gate check and commit callables for the WP22 tests (``tests.gate_hooks:<name>``).
 
-``COMMITS`` lists the task id of every commit; ``CHECKED`` the output of every check.
+``COMMITS`` lists the task id of every commit, ``PAYLOADS`` its payload; ``CHECKED`` the output
+of every check.
 """
 
 from __future__ import annotations
@@ -9,6 +10,7 @@ import time
 from typing import Any
 
 COMMITS: list[str | None] = []
+PAYLOADS: list[dict[str, Any]] = []
 CHECKED: list[str] = []
 
 
@@ -36,8 +38,10 @@ def bad_return(payload: dict[str, Any]) -> str:
 
 def commit(payload: dict[str, Any]) -> None:
     COMMITS.append(payload["task_id"])
+    PAYLOADS.append(payload)
 
 
 def reset() -> None:
     COMMITS.clear()
+    PAYLOADS.clear()
     CHECKED.clear()

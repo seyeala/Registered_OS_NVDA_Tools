@@ -24,7 +24,8 @@ CALLS = 3
 
 
 def counting(messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
-    """Call append_count three times, one call per model turn, then answer."""
+    """Call append_count three times, one call per model turn, then answer: as text, or with
+    ``{"counted": n}`` when the agent has an output schema (a workflow step's hand-off)."""
     returns = [part for msg in messages for part in msg.parts if isinstance(part, ToolReturnPart)]
     done = len(returns)
     if os.environ.get("MODEL_LOG"):
@@ -35,6 +36,9 @@ def counting(messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
             log.write(f"{os.getpid()} {masked}\n")
     if done < CALLS:
         return ModelResponse(parts=[ToolCallPart("append_count", {"n": done + 1})])
+    if info.output_tools:
+        output = ToolCallPart(info.output_tools[0].name, {"counted": done})
+        return ModelResponse(parts=[output])
     return ModelResponse(parts=[TextPart(f"counted {done}")])
 
 

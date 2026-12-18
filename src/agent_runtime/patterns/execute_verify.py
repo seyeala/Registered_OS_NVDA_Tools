@@ -32,7 +32,7 @@ recorded results. Agents run one after another.
 
 from __future__ import annotations
 
-from typing import Literal
+from typing import Any, Literal
 
 from pydantic import BaseModel
 
@@ -47,7 +47,9 @@ __all__ = [
     "GateFailed",
     "GateVerdict",
     "check",
+    "check_callables",
     "execute_verify",
+    "verify",
 ]
 
 # Characters of findings and reports kept in a failed task's error message.
@@ -86,6 +88,11 @@ def check(run: ResolvedRun) -> None:
     executor; so a typo in ``gate.commit`` is refused at submission, not after approval."""
     settings = _gate(run)
     _executor(run)
+    check_callables(settings)
+
+
+def check_callables(settings: GateSettings) -> None:
+    """Raise ConfigError unless every callable the gate names imports."""
     for call in [c.call for c in settings.checks if c.call] + [settings.commit]:
         if call is not None:
             gate_io.resolve(call)
@@ -120,11 +127,13 @@ def _cap(text: str) -> str:
     return f"{text[:MAX_FAILURE_CHARS]}...[{len(text) - MAX_FAILURE_CHARS} more characters]"
 
 
-async def _run_checks(gate: GateSettings, run: ResolvedRun, output: str) -> tuple[bool, str]:
+async def _run_checks(
+    gate: GateSettings, base: dict[str, Any], output: str
+) -> tuple[bool, str]:
     """Run every check; return whether all passed and their reports."""
     passed_all = True
     reports: list[str] = []
-    payload = {"input": run.input, "output": output}
+    payload = {**base, "output": output}
     for gate_check in gate.checks:
         spec = {"check": gate_check.model_dump(), "cwd_env": gate.cwd_env}
         result = await gate_step("check", spec, payload)
@@ -135,10 +144,9 @@ async def _run_checks(gate: GateSettings, run: ResolvedRun, output: str) -> tupl
     return passed_all, "\n\n".join(reports)
 
 
-async def _ask_person(question: str, output: str, findings: str, number: int) -> str | None:
+async def _ask_person(question: str, output: str, findings: str, call_id: str) -> str | None:
     """Escalate to a person (mode ``escalation: ask``). Returns their answer, or ``None`` when
     they accept the output as it is; raises GateFailed when they deny it."""
-    call_id = f"{ESCALATION_CALL}-{number}"
     call = {
         "tool_call_id": call_id,
         "tool_name": ESCALATION_TOOL,
@@ -156,20 +164,43 @@ async def _ask_person(question: str, output: str, findings: str, number: int) ->
 async def execute_verify(run: ResolvedRun, agent_for: AgentFactory) -> str:
     gate = _gate(run)
     executor = agent_for(_executor(run))
-    checker = agent_for(gate.checker) if gate.checker is not None else None
-
     output = await run_agent(executor, run.input)
+    return await verify(gate, executor, agent_for, run.input, output, run.mode.escalation)
+
+
+async def verify(
+    gate: GateSettings,
+    executor: Any,
+    agent_for: AgentFactory,
+    task: str,
+    output: str,
+    escalation: str,
+    step: str | None = None,
+) -> str:
+    """Run the gate on ``output`` (the executor's answer to ``task``) until it is approved;
+    return the approved output, after the commit. Raises GateFailed when it is not approved.
+
+    ``step`` names the workflow step the gate belongs to (pattern ``workflow``): it is added to
+    the payload of the checks and the commit, and to the escalation call id
+    (``escalation-<step>-<n>``).
+    """
+    checker = agent_for(gate.checker) if gate.checker is not None else None
+    base: dict[str, Any] = {"input": task}
+    prefix = ESCALATION_CALL
+    if step is not None:
+        base["step"] = step
+        prefix = f"{ESCALATION_CALL}-{step}"
     retries = 0
     escalations = 0
     guidance = ""  # the person's latest answer, with the findings it replied to
     while True:
-        passed, reports = await _run_checks(gate, run, output)
+        passed, reports = await _run_checks(gate, base, output)
         if not passed:
             verdict = GateVerdict(verdict="REVISE", findings=[f"Checks failed:\n{reports}"])
         elif checker is not None:
             verdict = await run_agent_output(
                 checker,
-                _checker_prompt(run.input, output, gate.checklist, reports, guidance),
+                _checker_prompt(task, output, gate.checklist, reports, guidance),
                 output_type=GateVerdict,
             )
         else:
@@ -188,10 +219,12 @@ async def execute_verify(run: ResolvedRun, agent_for: AgentFactory) -> str:
                 retries += 1
                 feedback = findings
             if not feedback:  # escalate
-                if run.mode.escalation == "off":
+                if escalation == "off":
                     raise GateFailed(_cap(f"{question[0].lower()}{question[1:-1]}:\n{findings}"))
                 escalations += 1
-                answer = await _ask_person(question, output, findings, escalations)
+                answer = await _ask_person(
+                    question, output, findings, f"{prefix}-{escalations}"
+                )
                 if answer is None:
                     approved = True  # the person accepts the output as it is
                 else:
@@ -204,7 +237,6 @@ async def execute_verify(run: ResolvedRun, agent_for: AgentFactory) -> str:
 
         if approved:
             if gate.commit is not None:
-                payload = {"input": run.input, "output": output}
-                await gate_step("commit", {"call": gate.commit}, payload)
+                await gate_step("commit", {"call": gate.commit}, {**base, "output": output})
             return output
-        output = await run_agent(executor, _revise_prompt(run.input, output, feedback))
+        output = await run_agent(executor, _revise_prompt(task, output, feedback))

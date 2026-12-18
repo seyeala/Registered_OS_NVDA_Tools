@@ -23,3 +23,16 @@ agents:
   - id: test.reviewer
     instructions: Reply APPROVE or REVISE with feedback.
     model_profile: scripted/picky
+
+  # WP24: steps of mode "steps"; their output schema is the hand-off schema.
+  - id: test.count_a
+    instructions: Count to three with the tool.
+    model_profile: counting/chat
+    tools: [test.append_count]
+    output_schema: handoff.schema.json
+
+  - id: test.count_b
+    instructions: Count to three with the tool.
+    model_profile: counting/chat
+    tools: [test.append_count]
+    output_schema: handoff.schema.json

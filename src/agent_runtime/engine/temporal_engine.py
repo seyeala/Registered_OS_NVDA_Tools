@@ -263,6 +263,7 @@ class RunTask:
                 usage=usage,
                 step=_gate_step,
                 task_id=workflow.info().workflow_id,
+                step_limits=modes.step_limits(resolved),
                 escalate=self._escalate,
             )
         except Exception as exc:

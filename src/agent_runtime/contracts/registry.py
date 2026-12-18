@@ -137,6 +137,23 @@ class GateSettings(BaseModel):
     cwd_env: str | None = None
 
 
+class StepDef(BaseModel):
+    """One step of pattern ``workflow`` (ADR-0011 layers 1-2): one agent, one goal, its own
+    budgets and an optional gate. The step starts from a fresh context: the task input and the
+    previous step's hand-off. Its agent's ``output_schema`` is the step's hand-off schema
+    (required for every step but the last), so the hand-off is validated before the next step
+    reads it."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    id: str = Field(pattern=r"^[A-Za-z0-9_.-]+$")
+    agent: str  # agent id
+    goal: str = ""  # what this step must do, added to its prompt
+    # Usage limits of this step alone (keys as ModeDef.budgets); empty: the mode's budgets.
+    budgets: dict[str, float] = {}
+    gate: GateSettings | None = None  # verifies the step's output before the next step
+
+
 class ModeDef(BaseModel):
     id: str
     version: int = 1
@@ -145,7 +162,9 @@ class ModeDef(BaseModel):
     budgets: dict[str, float] = {}
     context: ContextSettings = ContextSettings()
     gate: GateSettings | None = None  # used by pattern ``execute_verify``
-    # What the gate does when its checker escalates or its retries run out (ADR-0011 layer 7):
+    steps: list[StepDef] = []  # used by pattern ``workflow``, run in order
+    # What a gate (the mode's, or a step's) does when its checker escalates or its retries run
+    # out (ADR-0011 layer 7):
     # ``off`` fails the task; ``ask`` waits for a person to answer (``api.approve``).
     escalation: Literal["off", "ask"] = "off"
     overridable: list[str] = []

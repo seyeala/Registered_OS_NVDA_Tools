@@ -8,6 +8,9 @@ mode that actually runs; every other path becomes a pattern parameter in ``Resol
 Every agent the effective mode's roles name must be known, and must have no tool the task's
 agent lacks: a mode may narrow the tool set but never widen it.
 
+Steps (pattern ``workflow``): each step's agent obeys the same rule as a role's; each step's
+``budgets`` are checked like the mode's, and ``step_limits`` turns them into per-step limits.
+
 Budgets: the effective mode's ``budgets`` must pass ``config.budget_errors`` (keys are
 pydantic_ai ``UsageLimits`` field names, plus ``new_tokens_limit``), so a ``budgets.<key>``
 override is checked like the loaded configuration. ``usage_limits`` turns them into the task's
@@ -34,7 +37,7 @@ from agent_runtime.contracts import (
     TaskRequest,
 )
 
-__all__ = ["MODE_FIELDS", "label", "parse_mode", "resolve", "usage_limits"]
+__all__ = ["MODE_FIELDS", "label", "parse_mode", "resolve", "step_limits", "usage_limits"]
 
 # Top-level mode fields an override may change. Anything else is a pattern parameter.
 MODE_FIELDS = ("roles", "budgets", "context")
@@ -106,12 +109,25 @@ def usage_limits(run: ResolvedRun) -> TaskLimits | None:
     out keep pydantic_ai's ``UsageLimits`` defaults: at most 50 requests, the rest unlimited. With
     ``None``, the pattern's own default request limit applies (also 50).
     """
-    budgets = run.mode.budgets
-    if not budgets:
+    if not run.mode.budgets:
         return None
     problems = budget_errors(run.mode)
     if problems:
         raise ConfigError("; ".join(problems))
+    return _limits(run.mode.budgets)
+
+
+def step_limits(run: ResolvedRun) -> dict[str, TaskLimits]:
+    """The usage limits of each workflow step that sets ``budgets``, by step id (pattern
+    ``workflow``). Each holds that step alone; a step without budgets runs under the task's
+    limits (``usage_limits``), counted for that step alone too."""
+    problems = budget_errors(run.mode)
+    if problems:
+        raise ConfigError("; ".join(problems))
+    return {step.id: _limits(step.budgets) for step in run.mode.steps if step.budgets}
+
+
+def _limits(budgets: dict[str, float]) -> TaskLimits:
     return TaskLimits(
         **{
             key: Decimal(str(value)) if key == "cost_limit" else int(value)
@@ -121,16 +137,16 @@ def usage_limits(run: ResolvedRun) -> TaskLimits | None:
 
 
 def _check_tools_not_widened(mode: ModeDef, agent: AgentDef, config: RuntimeConfig) -> None:
-    """Reject a role agent with a tool the task's agent does not have."""
+    """Reject a role or step agent with a tool the task's agent does not have."""
     name = f"{mode.id}@{mode.version}"
-    for role, spec in mode.roles.items():
-        if "agent" not in spec:
-            continue  # the pattern's default, e.g. the task's own agent
-        role_agent = config.agents[spec["agent"]]
+    used = [(f"role {r!r}", spec["agent"]) for r, spec in mode.roles.items() if "agent" in spec]
+    used += [(f"step {step.id!r}", step.agent) for step in mode.steps]
+    for where, agent_id in used:
+        role_agent = config.agents[agent_id]
         extra = sorted(set(role_agent.tools) - set(agent.tools))
         if extra:
             raise ConfigError(
-                f"mode {name!r} role {role!r} agent {role_agent.id!r} has "
+                f"mode {name!r} {where} agent {role_agent.id!r} has "
                 f"tools {extra} that task agent {agent.id!r} lacks; a mode may narrow the "
                 "tool set but never widen it"
             )

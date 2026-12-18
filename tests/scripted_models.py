@@ -20,6 +20,10 @@
 - ``verifier``, ``strict`` and ``escalator`` are gate checkers (typed verdict, WP22): they
   answer ``APPROVE``; ``REVISE`` with finding ``FINDING``; ``ESCALATE`` with ``FINDING``.
   ``deferrer`` escalates ``result v1`` and approves any later version (WP23).
+- ``stepper`` is a workflow step (WP24): it records its prompt in ``PROMPTS``. With an output
+  schema (``STEP_SCHEMA``) it hands off ``{"step": k}``, ``k`` one more than the hand-off it
+  was given (1 when none); without one it answers ``done after <k - 1>``. ``misfit`` always
+  hands off an object ``STEP_SCHEMA`` rejects.
 
 Every call is appended to ``CALLS`` as the script's name, so tests can count role calls.
 The adapter builds the script named by the model entry's ``id``.
@@ -180,6 +184,31 @@ def strict(messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
     return _verdict("strict", info, "REVISE")
 
 
+STEP_SCHEMA = {
+    "type": "object",
+    "properties": {"step": {"type": "integer"}},
+    "required": ["step"],
+    "additionalProperties": False,
+}
+PROMPTS: list[str] = []
+
+
+def stepper(messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
+    prompt = last_prompt(messages)
+    PROMPTS.append(prompt)
+    previous = re.search(r'"step": ?(\d+)', prompt)
+    k = int(previous.group(1)) + 1 if previous else 1
+    if not info.output_tools:
+        return _reply("stepper", f"done after {k - 1}")
+    CALLS.append("stepper")
+    return ModelResponse(parts=[ToolCallPart(info.output_tools[0].name, {"step": k})])
+
+
+def misfit(messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
+    CALLS.append("misfit")
+    return ModelResponse(parts=[ToolCallPart(info.output_tools[0].name, {"stage": "one"})])
+
+
 def escalator(messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
     return _verdict("escalator", info, "ESCALATE")
 
@@ -204,6 +233,8 @@ SCRIPTS: dict[str, Script] = {
     "strict": strict,
     "escalator": escalator,
     "deferrer": deferrer,
+    "stepper": stepper,
+    "misfit": misfit,
 }
 
 

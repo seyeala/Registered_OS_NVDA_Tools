@@ -15,6 +15,10 @@ Temporal activity), and the ``task_id``; without them the step runs directly. A 
 asks a person (the gate's escalation) calls ``escalate``, which the engine passes as a durable
 wait; without it, escalation is refused.
 
+A pattern whose parts each have their own budget (the steps of pattern ``workflow``) runs each
+part inside ``separate_usage``: the part's runs count in a usage of their own, held to the
+part's limits (``limits_for``, from ``execute(step_limits=)``), which is then added to the task's.
+
 A pattern may register a ``check`` that rejects a run it cannot execute (a missing role, a
 parameter out of range). Engines call ``check`` before they accept a task, so such a task is
 refused at submission instead of failing on the worker.
@@ -24,7 +28,7 @@ from __future__ import annotations
 
 import dataclasses
 import json
-from collections.abc import Awaitable, Callable, Iterator
+from collections.abc import Awaitable, Callable, Iterator, Mapping
 from contextlib import contextmanager
 from contextvars import ContextVar
 from typing import Any
@@ -56,10 +60,12 @@ __all__ = [
     "execute",
     "gate_step",
     "get",
+    "limits_for",
     "names",
     "register",
     "run_agent",
     "run_agent_output",
+    "separate_usage",
     "task_usage",
     "usage_totals",
 ]
@@ -72,6 +78,10 @@ _CHECKS: dict[str, Check] = {}
 # The usage and limits shared by every agent run of the task in progress (see task_usage).
 _usage: ContextVar[RunUsage | None] = ContextVar("agent_runtime_task_usage", default=None)
 _limits: ContextVar[UsageLimits | None] = ContextVar("agent_runtime_task_limits", default=None)
+# Limits of the parts of a task that have their own (workflow steps), by part id.
+_part_limits: ContextVar[Mapping[str, UsageLimits] | None] = ContextVar(
+    "agent_runtime_part_limits", default=None
+)
 
 # Runs one gate step (kind, spec, payload) -> result; see gate_step. Results are JSON objects.
 Step = Callable[[str, dict[str, Any], dict[str, Any]], Awaitable[dict[str, Any]]]
@@ -164,6 +174,27 @@ def task_usage(
     finally:
         _limits.reset(limits_token)
         _usage.reset(usage_token)
+
+
+def limits_for(part: str) -> UsageLimits | None:
+    """The limits ``execute(step_limits=)`` gave the part ``part`` (a workflow step), if any."""
+    return (_part_limits.get() or {}).get(part)
+
+
+@contextmanager
+def separate_usage(usage_limits: UsageLimits | None = None) -> Iterator[RunUsage]:
+    """Count the ``run_agent`` calls made inside the block in a usage of their own, held to
+    ``usage_limits`` (else the task's limits) against that usage alone; when the block ends,
+    even by an error, add it to the task's usage. So a part of a task spends its own budget."""
+    outer = _usage.get()
+    if usage_limits is None:
+        usage_limits = _limits.get()
+    with task_usage(usage_limits) as usage:
+        try:
+            yield usage
+        finally:
+            if outer is not None:
+                outer.incr(usage)
 
 
 async def run_agent(
@@ -261,6 +292,7 @@ async def execute(
     step: Step | None = None,
     task_id: str | None = None,
     escalate: Escalate | None = None,
+    step_limits: Mapping[str, UsageLimits] | None = None,
 ) -> tuple[str, dict[str, int]]:
     """Run the mode's pattern with one shared usage; return its output and usage totals.
 
@@ -268,16 +300,20 @@ async def execute(
     task may make ``DEFAULT_REQUEST_LIMIT`` requests in all. Pass ``usage`` to read what the
     task spent when the pattern raises, for example on hitting a limit. ``step`` runs the
     pattern's gate steps as recorded steps, and ``task_id`` is passed to them (``gate_step``).
-    ``escalate`` is the engine's durable wait for a person (``escalate``).
+    ``escalate`` is the engine's durable wait for a person (``escalate``). ``step_limits``
+    holds the limits of the workflow steps that set budgets, by step id (``modes.step_limits``);
+    each such step is held to its own limits instead of the task's.
     """
     pattern = get(run.mode.pattern)
     step_token = _step.set(step)
     task_token = _task_id.set(task_id)
     escalate_token = _escalate.set(escalate)
+    limits_token = _part_limits.set(step_limits)
     try:
         with task_usage(usage_limits, usage) as usage, context.use(run.mode.context):
             output = await pattern(run, agent_for)
     finally:
+        _part_limits.reset(limits_token)
         _escalate.reset(escalate_token)
         _task_id.reset(task_token)
         _step.reset(step_token)
@@ -289,4 +325,5 @@ from agent_runtime.patterns import (  # noqa: E402,F401
     execute_verify,
     plan_execute_review,
     single,
+    workflow,
 )

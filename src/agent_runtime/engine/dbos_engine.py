@@ -157,6 +157,7 @@ async def run_task(run: dict[str, Any]) -> dict[str, Any]:
             usage=usage,
             step=_gate_step,
             task_id=DBOS.workflow_id,
+            step_limits=modes.step_limits(resolved),
             escalate=_escalate,
         )
     except dbos_error.DBOSException:

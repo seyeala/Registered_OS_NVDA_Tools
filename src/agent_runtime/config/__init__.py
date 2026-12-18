@@ -19,6 +19,7 @@ from pydantic_ai.exceptions import UsageLimitExceeded, UserError
 from agent_runtime.contracts import (
     AgentDef,
     ConfigError,
+    GateSettings,
     ModeDef,
     ProviderProfile,
     RuntimeConfig,
@@ -87,6 +88,8 @@ BUDGET_KEYS: tuple[str, ...] = tuple(
 )
 # The one budget that may be fractional (US dollars); every other budget is a count.
 _FRACTIONAL_BUDGETS = ("cost_limit",)
+# Patterns that run a verifier gate, so the mode's ``escalation`` setting applies.
+GATED_PATTERNS = ("execute_verify", "workflow")
 
 
 def _read(path: Path, key: str | None, errors: list[str]) -> list[dict[str, Any]]:
@@ -178,6 +181,7 @@ def load(directory: str | Path) -> RuntimeConfig:
         errors += mode_role_errors(mode, cfg.agents)
         errors += budget_errors(mode)
         errors += gate_errors(mode, cfg)
+        errors += step_errors(mode, cfg)
     for kind, entries in (("provider", cfg.providers), ("tool", cfg.tools)):
         for entry in entries.values():
             if entry.credential_ref:
@@ -258,35 +262,42 @@ def mode_role_errors(mode: ModeDef, agents: Mapping[str, AgentDef]) -> list[str]
 
 
 def gate_errors(mode: ModeDef, cfg: RuntimeConfig) -> list[str]:
-    """Problems with ``mode``'s verifier gate: only pattern ``execute_verify`` uses one (and its
-    ``escalation`` setting), and its checker must be a known agent whose tools only read
-    (ADR-0011 layers 5 and 7)."""
+    """Problems with ``mode``'s verifier gate: only pattern ``execute_verify`` uses one, only it
+    and ``workflow`` (whose steps have gates) use ``escalation``, and a checker must be a known
+    agent whose tools only read (ADR-0011 layers 5 and 7)."""
     where = f"mode '{mode.id}@{mode.version}'"
-    if mode.escalation != "off" and mode.pattern != "execute_verify":
-        return [f"{where}: escalation is used only by pattern 'execute_verify'"]
+    if mode.escalation != "off" and mode.pattern not in GATED_PATTERNS:
+        return [f"{where}: escalation is used only by patterns {list(GATED_PATTERNS)}"]
     gate = mode.gate
     if gate is None:
         if mode.pattern == "execute_verify":
             return [f"{where}: pattern 'execute_verify' needs a gate"]
         return []
     if mode.pattern != "execute_verify":
-        return [f"{where}: gate is used only by pattern 'execute_verify', not {mode.pattern!r}"]
+        hint = "; give each step its own gate" if mode.pattern == "workflow" else ""
+        return [
+            f"{where}: gate is used only by pattern 'execute_verify', not {mode.pattern!r}{hint}"
+        ]
+    return _gate_settings_errors(f"{where} gate", gate, cfg)
+
+
+def _gate_settings_errors(where: str, gate: GateSettings, cfg: RuntimeConfig) -> list[str]:
     errors: list[str] = []
     ids = [check.id for check in gate.checks]
     duplicates = sorted({i for i in ids if ids.count(i) > 1})
-    errors += [f"{where} gate.checks: duplicate id {i!r}" for i in duplicates]
+    errors += [f"{where}.checks: duplicate id {i!r}" for i in duplicates]
     if gate.checker is None:
         return errors
     checker = cfg.agents.get(gate.checker)
     if checker is None:
-        return [*errors, f"{where} gate.checker names unknown agent {gate.checker!r}"]
+        return [*errors, f"{where}.checker names unknown agent {gate.checker!r}"]
     if checker.output_schema is not None:
         errors.append(
-            f"{where} gate.checker {checker.id!r} must not name an output_schema: "
+            f"{where}.checker {checker.id!r} must not name an output_schema: "
             "the gate gives the checker its verdict type"
         )
     errors += [
-        f"{where} gate.checker {checker.id!r} may only have read tools; "
+        f"{where}.checker {checker.id!r} may only have read tools; "
         f"{tool_id!r} has effects {cfg.tools[tool_id].effects!r}"
         for tool_id in checker.tools
         if tool_id in cfg.tools and cfg.tools[tool_id].effects != "read"
@@ -294,20 +305,46 @@ def gate_errors(mode: ModeDef, cfg: RuntimeConfig) -> list[str]:
     return errors
 
 
+def step_errors(mode: ModeDef, cfg: RuntimeConfig) -> list[str]:
+    """Problems with ``mode``'s steps (pattern ``workflow``, ADR-0011 layers 1-2): it needs at
+    least one, only it uses them, ids are unique, each agent is known, every step but the last
+    has a hand-off schema (its agent's ``output_schema``), and each step's gate is valid."""
+    where = f"mode '{mode.id}@{mode.version}'"
+    if mode.pattern != "workflow":
+        if mode.steps:
+            return [f"{where}: steps are used only by pattern 'workflow', not {mode.pattern!r}"]
+        return []
+    if not mode.steps:
+        return [f"{where}: pattern 'workflow' needs at least one step"]
+    errors: list[str] = []
+    ids = [step.id for step in mode.steps]
+    errors += [
+        f"{where} steps: duplicate id {i!r}" for i in sorted({i for i in ids if ids.count(i) > 1})
+    ]
+    last = len(mode.steps) - 1
+    for index, step in enumerate(mode.steps):
+        at = f"{where} step {step.id!r}"
+        agent = cfg.agents.get(step.agent)
+        if agent is None:
+            errors.append(f"{at} names unknown agent {step.agent!r}")
+        elif index < last and agent.output_schema is None:
+            errors.append(
+                f"{at}: agent {agent.id!r} needs an output_schema, the step's hand-off schema "
+                "(every step but the last hands a validated object to the next)"
+            )
+        if step.gate is not None:
+            errors += _gate_settings_errors(f"{at} gate", step.gate, cfg)
+    return errors
+
+
 def budget_errors(mode: ModeDef) -> list[str]:
     """Problems with ``mode``'s budgets: each key must be one of ``BUDGET_KEYS`` and each value
     a finite number >= 0, a whole number except for ``cost_limit``. An ``overridable`` path
     ``budgets.<key>`` must name one of ``BUDGET_KEYS`` too."""
-    errors: list[str] = []
     label = f"{mode.id}@{mode.version}"
-    for key, value in mode.budgets.items():
-        where = f"mode {label!r} budgets.{key}"
-        if key not in BUDGET_KEYS:
-            errors.append(f"{where}: unknown budget; valid budgets: {list(BUDGET_KEYS)}")
-        elif not math.isfinite(value) or value < 0:
-            errors.append(f"{where}: must be a number >= 0, got {value!r}")
-        elif key not in _FRACTIONAL_BUDGETS and value != int(value):
-            errors.append(f"{where}: must be a whole number, got {value!r}")
+    errors = _budget_errors(mode.budgets, f"mode {label!r} budgets")
+    for step in mode.steps:
+        errors += _budget_errors(step.budgets, f"mode {label!r} step {step.id!r} budgets")
     for path in mode.overridable:
         head, _, key = path.partition(".")
         if head == "budgets" and key and key not in BUDGET_KEYS:
@@ -315,6 +352,19 @@ def budget_errors(mode: ModeDef) -> list[str]:
                 f"mode {label!r} overridable {path!r} names unknown budget {key!r}; "
                 f"valid budgets: {list(BUDGET_KEYS)}"
             )
+    return errors
+
+
+def _budget_errors(budgets: Mapping[str, float], prefix: str) -> list[str]:
+    errors: list[str] = []
+    for key, value in budgets.items():
+        where = f"{prefix}.{key}"
+        if key not in BUDGET_KEYS:
+            errors.append(f"{where}: unknown budget; valid budgets: {list(BUDGET_KEYS)}")
+        elif not math.isfinite(value) or value < 0:
+            errors.append(f"{where}: must be a number >= 0, got {value!r}")
+        elif key not in _FRACTIONAL_BUDGETS and value != int(value):
+            errors.append(f"{where}: must be a whole number, got {value!r}")
     return errors
 
 
