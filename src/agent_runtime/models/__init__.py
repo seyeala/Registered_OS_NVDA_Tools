@@ -5,19 +5,36 @@ This is the only module that imports provider classes.
 
 from __future__ import annotations
 
+import logging
 import os
 from collections.abc import Callable
 
 from pydantic_ai.models import Model
 from pydantic_ai.models.openai import OpenAIChatModel
 from pydantic_ai.models.test import TestModel
+from pydantic_ai.profiles.openai import SAMPLING_PARAMS as OPENAI_SAMPLING_PARAMS
 from pydantic_ai.providers.deepseek import DeepSeekProvider
 from pydantic_ai.providers.openai import OpenAIProvider
+from pydantic_ai.settings import ModelSettings
 
 from agent_runtime.config import resolve_secret
 from agent_runtime.contracts import ConfigError, ModelEntry, ProviderProfile, RuntimeConfig
 
-__all__ = ["Builder", "adapters", "build", "model_name", "register"]
+__all__ = [
+    "SAMPLING_SETTINGS",
+    "Builder",
+    "adapters",
+    "build",
+    "model_name",
+    "register",
+    "request_settings",
+    "sampling_settings",
+]
+
+logger = logging.getLogger(__name__)
+
+# The profile's sampling settings (WP25), sent with every request where the model supports them.
+SAMPLING_SETTINGS = ("temperature", "seed")
 
 # A builder receives the provider profile and the chosen model entry.
 Builder = Callable[[ProviderProfile, ModelEntry], Model]
@@ -72,6 +89,59 @@ def model_name(entry: ModelEntry) -> str:
     raise ConfigError("model entry needs 'id' or 'id_env'")
 
 
+def _provider(profile_ref: str, config: RuntimeConfig) -> ProviderProfile:
+    provider = config.providers.get(profile_ref.partition("/")[0])
+    if provider is None:
+        raise ConfigError(f"unknown provider in model profile {profile_ref!r}")
+    return provider
+
+
+def _ignored(model: Model) -> frozenset[str]:
+    """The settings ``model`` does not send: those its class declares; for the OpenAI classes,
+    those its model profile adds; and the sampling settings of a model that reasons by default,
+    which the OpenAI classes drop from every request (agents set no reasoning effort)."""
+    profile = model.profile
+    ignored = frozenset(type(model).unsupported_settings) | frozenset(
+        profile.get("openai_unsupported_model_settings", ())
+    )
+    if profile.get("openai_supports_reasoning", False):
+        efforts = profile.get("openai_reasoning_efforts")
+        can_stop = (
+            "none" in efforts
+            if efforts is not None
+            else profile.get("openai_supports_reasoning_effort_none", False)
+        )
+        if not can_stop or profile.get("thinking_enabled_by_default", False):
+            ignored |= frozenset(OPENAI_SAMPLING_PARAMS)
+    return ignored
+
+
+def sampling_settings(profile_ref: str, config: RuntimeConfig, model: Model) -> ModelSettings:
+    """The profile's ``temperature`` and ``seed`` that ``model`` sends (WP25).
+
+    A setting the model class does not send (Pydantic AI's ``Model.unsupported_settings``) is
+    left out, with a warning, so a task's record names only what its requests carried. Sent
+    is not honoured: a service behind an OpenAI-compatible API may still ignore a field.
+    """
+    provider = _provider(profile_ref, config)
+    ignored = _ignored(model)
+    settings: dict[str, object] = {}
+    for name in SAMPLING_SETTINGS:
+        value = getattr(provider, name)
+        if value is None:
+            continue
+        if name in ignored:
+            logger.warning(
+                "provider %r sets %s, which model %s does not send; leaving it out",
+                provider.id,
+                name,
+                model.model_id,
+            )
+            continue
+        settings[name] = value
+    return ModelSettings(**settings)  # type: ignore[typeddict-item]
+
+
 def _env(name: str | None, what: str) -> str | None:
     if name is None:
         return None
@@ -95,6 +165,12 @@ NO_API_KEY = "api-key-not-set"
 _AMBIENT_OPENAI_SETTINGS = ("organization", "project", "admin_api_key", "webhook_secret")
 
 
+def request_settings(provider: ProviderProfile) -> ModelSettings:
+    """The profile's per-request limits: ``timeout`` applies to each attempt, and the client
+    retries a failed request at most ``max_retries`` times (ADR-0011)."""
+    return ModelSettings(timeout=provider.timeout_s, max_retries=provider.max_retries)
+
+
 def _own_settings_only(provider: OpenAIProvider | DeepSeekProvider) -> None:
     """Drop what the provider's OpenAI client took from the environment beyond its profile."""
     for name in _AMBIENT_OPENAI_SETTINGS:
@@ -113,14 +189,18 @@ def _openai_compatible(provider: ProviderProfile, entry: ModelEntry) -> Model:
         api_key=_secret(provider) or NO_API_KEY,
     )
     _own_settings_only(openai_provider)
-    return OpenAIChatModel(model_name(entry), provider=openai_provider)
+    return OpenAIChatModel(
+        model_name(entry), provider=openai_provider, settings=request_settings(provider)
+    )
 
 
 @register("deepseek")
 def _deepseek(provider: ProviderProfile, entry: ModelEntry) -> Model:
     deepseek_provider = DeepSeekProvider(api_key=_secret(provider))
     _own_settings_only(deepseek_provider)
-    return OpenAIChatModel(model_name(entry), provider=deepseek_provider)
+    return OpenAIChatModel(
+        model_name(entry), provider=deepseek_provider, settings=request_settings(provider)
+    )
 
 
 @register("test")

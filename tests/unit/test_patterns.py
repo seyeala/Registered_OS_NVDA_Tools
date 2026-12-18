@@ -56,6 +56,13 @@ async def run(
         ("  revise\n- fix the title", (False, "fix the title")),
         ("REVISE", (False, "REVISE")),
         ("Needs work: too short.", (False, "Needs work: too short.")),
+        # A reviewer with an output schema (WP21) returns a JSON object.
+        ('{"verdict": "APPROVE", "findings": []}', (True, "")),
+        ('{"verdict": "REVISE", "findings": ["add a test", "fix x"]}',
+         (False, "- add a test\n- fix x")),
+        ('{"verdict": "REVISE", "findings": "too short"}', (False, "too short")),
+        ('{"verdict": "REVISE"}', (False, '{"verdict": "REVISE"}')),
+        ('{"other": 1}', (False, '{"other": 1}')),
     ],
 )
 def test_parse_verdict(reply: str, expected: tuple[bool, str]) -> None:

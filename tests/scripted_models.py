@@ -12,6 +12,18 @@
   both tool returns, joined by `` | ``.
 - ``looper`` calls ``append_count`` once per turn and never answers, so only a usage limit or
   a time limit stops it.
+- ``reporter`` returns a structured output (for an agent whose schema is ``REPORT_SCHEMA``):
+  a valid report when its prompt contains ``valid``, otherwise ``{"verdict": "MAYBE"}`` (not in
+  the enum, and ``findings`` missing) every time it is asked.
+- ``fixer`` (a gate's executor) replies ``result v1``, or ``result v<N+1>`` when asked to revise
+  ``result v<N>``.
+- ``verifier``, ``strict`` and ``escalator`` are gate checkers (typed verdict, WP22): they
+  answer ``APPROVE``; ``REVISE`` with finding ``FINDING``; ``ESCALATE`` with ``FINDING``.
+  ``deferrer`` escalates ``result v1`` and approves any later version (WP23).
+- ``stepper`` is a workflow step (WP24): it records its prompt in ``PROMPTS``. With an output
+  schema (``STEP_SCHEMA``) it hands off ``{"step": k}``, ``k`` one more than the hand-off it
+  was given (1 when none); without one it answers ``done after <k - 1>``. ``misfit`` always
+  hands off an object ``STEP_SCHEMA`` rejects.
 
 Every call is appended to ``CALLS`` as the script's name, so tests can count role calls.
 The adapter builds the script named by the model entry's ``id``.
@@ -121,6 +133,91 @@ def looper(messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
     return ModelResponse(parts=[ToolCallPart("append_count", {"n": n}, f"count-{n}")])
 
 
+REPORT_SCHEMA = {
+    "title": "report",
+    "type": "object",
+    "properties": {
+        "verdict": {"enum": ["APPROVE", "REVISE"]},
+        "findings": {"type": "array", "items": {"type": "string"}},
+    },
+    "required": ["verdict", "findings"],
+    "additionalProperties": False,
+}
+
+
+def reporter(messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
+    CALLS.append("reporter")
+    tool = info.output_tools[0].name
+    prompt = next(
+        (p.content for m in messages for p in m.parts
+         if isinstance(p, UserPromptPart) and isinstance(p.content, str)),
+        "",
+    )
+    if "valid" in prompt:
+        report = {"verdict": "APPROVE", "findings": ["é works"]}
+    else:
+        report = {"verdict": "MAYBE"}
+    return ModelResponse(parts=[ToolCallPart(tool, report)])
+
+
+def fixer(messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
+    previous = re.search(r"Your previous result:\nresult v(\d+)", last_prompt(messages))
+    version = int(previous.group(1)) + 1 if previous else 1
+    return _reply("fixer", f"result v{version}")
+
+
+FINDING = "the result does not cite its source"
+
+
+def _verdict(name: str, info: AgentInfo, verdict: str) -> ModelResponse:
+    CALLS.append(name)
+    findings = [] if verdict == "APPROVE" else [FINDING]
+    args = {"verdict": verdict, "findings": findings}
+    return ModelResponse(parts=[ToolCallPart(info.output_tools[0].name, args)])
+
+
+def verifier(messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
+    return _verdict("verifier", info, "APPROVE")
+
+
+def strict(messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
+    return _verdict("strict", info, "REVISE")
+
+
+STEP_SCHEMA = {
+    "type": "object",
+    "properties": {"step": {"type": "integer"}},
+    "required": ["step"],
+    "additionalProperties": False,
+}
+PROMPTS: list[str] = []
+
+
+def stepper(messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
+    prompt = last_prompt(messages)
+    PROMPTS.append(prompt)
+    previous = re.search(r'"step": ?(\d+)', prompt)
+    k = int(previous.group(1)) + 1 if previous else 1
+    if not info.output_tools:
+        return _reply("stepper", f"done after {k - 1}")
+    CALLS.append("stepper")
+    return ModelResponse(parts=[ToolCallPart(info.output_tools[0].name, {"step": k})])
+
+
+def misfit(messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
+    CALLS.append("misfit")
+    return ModelResponse(parts=[ToolCallPart(info.output_tools[0].name, {"stage": "one"})])
+
+
+def escalator(messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
+    return _verdict("escalator", info, "ESCALATE")
+
+
+def deferrer(messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
+    first = "Result to verify:\nresult v1\n" in last_prompt(messages)
+    return _verdict("deferrer", info, "ESCALATE" if first else "APPROVE")
+
+
 SCRIPTS: dict[str, Script] = {
     "planner": planner,
     "writer": writer,
@@ -130,6 +227,14 @@ SCRIPTS: dict[str, Script] = {
     "notary2": notary2,
     "clerk": clerk,
     "looper": looper,
+    "reporter": reporter,
+    "fixer": fixer,
+    "verifier": verifier,
+    "strict": strict,
+    "escalator": escalator,
+    "deferrer": deferrer,
+    "stepper": stepper,
+    "misfit": misfit,
 }
 
 

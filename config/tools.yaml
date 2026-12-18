@@ -57,3 +57,41 @@ tools:
     idempotency: natural
     approval: never
     status: enabled
+
+  # File tools under one root (ADR-0011 layer 3, kind aci): numbered read, search, and small
+  # edits that change only the lines or JSON value they name, each followed by the check.
+  # The root comes from $AGENT_RT_ACI_ROOT when the tool is called; edits are journaled in
+  # <root>/.aci-journal so a recovered step does not apply them twice.
+  - id: files.read
+    kind: aci
+    target: read
+    aci: {root_env: AGENT_RT_ACI_ROOT}
+    effects: read
+    approval: never
+    status: proposed
+
+  - id: files.search
+    kind: aci
+    target: search
+    aci: {root_env: AGENT_RT_ACI_ROOT}
+    effects: read
+    approval: never
+    status: proposed
+
+  - id: files.edit_json
+    kind: aci
+    target: edit_json
+    aci: {root_env: AGENT_RT_ACI_ROOT, check: [python, -m, json.tool, "{path}"]}
+    effects: write
+    idempotency: keyed
+    approval: never
+    status: proposed
+
+  - id: files.edit_range
+    kind: aci
+    target: edit_range
+    aci: {root_env: AGENT_RT_ACI_ROOT}
+    effects: write
+    idempotency: keyed
+    approval: never
+    status: proposed

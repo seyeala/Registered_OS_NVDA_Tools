@@ -10,11 +10,14 @@ stub engine to cover the states a scripted agent never reaches.
 from __future__ import annotations
 
 import importlib.util
+import json
+import logging
 import shutil
 import sys
 from datetime import UTC, datetime
 from pathlib import Path
 from types import ModuleType
+from typing import Any
 
 import pytest
 
@@ -179,6 +182,136 @@ def test_table_and_records_for_standard_and_pro(
         "mode 'pro@1' is enabled on a run with all models simulated; "
         "enabling needs a recorded run on real models"
     ]
+
+
+def test_a_replay_set_built_from_recorded_tasks_replays_identically(
+    tmp_path: Path,
+    tasks_file: Path,
+    capsys: pytest.CaptureFixture[str],
+    temporal_scope: str | None,
+) -> None:
+    """WP25: record a run, build a replay set from it, run the set twice: identical logs."""
+    # A DBOS log handler made while another test captured stderr writes to a closed stream,
+    # which fails the next DBOS start; DBOS adds a fresh one when it finds none.
+    dbos_logger = logging.getLogger("dbos")
+    for handler in list(dbos_logger.handlers):
+        if getattr(getattr(handler, "stream", None), "closed", False):
+            dbos_logger.removeHandler(handler)
+    config_dir = scripted_config_dir(tmp_path / "config")
+    common = ["--config", str(config_dir), "--modes", "standard", "pro"]
+    recorded, replay = tmp_path / "recorded.jsonl", tmp_path / "replay.yaml"
+    try:
+        records = tmp_path / "records"
+        argv = [*common, "--tasks", str(tasks_file), "--log", str(recorded)]
+        assert eval_modes.main([*argv, "--records", str(records)]) == 0
+        argv = ["--replay-from", str(recorded), "--tasks", str(tasks_file)]
+        assert eval_modes.main([*argv, "--replay-out", str(replay)]) == 0
+        logs = []
+        for i in (1, 2):
+            log = tmp_path / f"replay-{i}.jsonl"
+            assert eval_modes.main([*common, "--tasks", str(replay), "--log", str(log)]) == 0
+            logs.append(log.read_text())
+    finally:
+        scripted_models.CALLS.clear()
+    capsys.readouterr()
+    assert logs[0] == logs[1]
+
+    # The log: what each run was given, did and ran on; nothing that differs between runs.
+    first = [json.loads(line) for line in recorded.read_text().splitlines()]
+    draft = next(e for e in first if (e["mode"], e["task"]) == ("standard@1", "draft"))
+    assert (draft["agent"], draft["input"], draft["output"]) == (
+        "demo.assistant",
+        "Write a draft.",
+        "draft v1",
+    )
+    assert draft["record"] == {
+        "mode": "standard@1",
+        "pattern": "single",
+        "agents": [
+            {
+                "agent": "demo.assistant",
+                "model": "function:function:writer:",  # system:model_name of a FunctionModel
+                "reported": ["function:writer:"],
+                "settings": {},
+            }
+        ],
+    }
+    assert not {"seconds", "task_id", "date"} & set(draft)
+    assert "- Reported models: demo.assistant: function:writer:" in (
+        records / "standard@1.md"
+    ).read_text()
+
+    # The replay set: the recorded inputs, outputs as expected outputs, the tasks' own checks.
+    replay_set = eval_modes.load_tasks(replay)
+    assert [case.name for case in replay_set.cases] == ["draft", "unknown-agent"]
+    case = replay_set.cases[0]
+    assert (case.inputs.agent, case.expected_output) == ("demo.assistant", "draft v1")
+    assert [type(e).__name__ for e in case.evaluators] == ["Contains", "Matches"]
+    assert [type(e).__name__ for e in replay_set.evaluators] == ["EqualsExpected"]
+    assert replay_set.cases[1].expected_output is None  # it failed when recorded
+
+    # Replayed, standard answers as recorded; pro answers "draft v2", which the replay reports.
+    entries = {(e["mode"], e["task"]): e for e in map(json.loads, logs[0].splitlines())}
+    assert entries["standard@1", "draft"]["passed"] is True
+    assert "EqualsExpected" in entries["pro@1", "draft"]["failed_checks"]
+
+
+def test_replay_needs_both_paths(capsys: pytest.CaptureFixture[str], tmp_path: Path) -> None:
+    with pytest.raises(SystemExit):
+        eval_modes.main(["--replay-from", str(tmp_path / "log.jsonl")])
+    assert "--replay-from and --replay-out go together" in capsys.readouterr().err
+
+
+def _entry(task: str, mode: str, state: str, output: str | None) -> dict[str, Any]:
+    return {
+        "task": task,
+        "mode": mode,
+        "agent": "demo.assistant",
+        "input": "Write a draft.",
+        "state": state,
+        "output": output,
+    }
+
+
+def test_a_replay_case_comes_from_a_completed_run_when_the_log_has_one() -> None:
+    entries = [
+        _entry("draft", "standard@1", "failed", None),
+        _entry("draft", "pro@1", "completed", "draft v1"),
+        _entry("draft", "pro@2", "completed", "draft v2"),
+        _entry("other", "standard@1", "failed", None),
+    ]
+    replay = eval_modes.replay_set(entries)
+    by_name = {case.name: case for case in replay.cases}
+    assert by_name["draft"].expected_output == "draft v1"
+    assert by_name["draft"].metadata == {"recorded_mode": "pro@1", "recorded_state": "completed"}
+    assert by_name["other"].expected_output is None
+
+
+def test_a_malformed_log_or_a_missing_task_set_exits_with_an_error(
+    capsys: pytest.CaptureFixture[str], tmp_path: Path
+) -> None:
+    log = tmp_path / "log.jsonl"
+    out = tmp_path / "replay.yaml"
+    log.write_text(json.dumps({"task": "draft"}) + "\n")
+    assert eval_modes.main(["--replay-from", str(log), "--replay-out", str(out)]) == 2
+    assert "entry 1 lacks mode, agent, input, state, output" in capsys.readouterr().err
+    log.write_text(json.dumps(_entry("draft", "standard@1", "completed", "x")) + "\n")
+    missing = tmp_path / "no-such-tasks.yaml"
+    argv = ["--replay-from", str(log), "--replay-out", str(out), "--tasks", str(missing)]
+    assert eval_modes.main(argv) == 2
+    assert "no-such-tasks.yaml" in capsys.readouterr().err
+    assert not out.exists()
+
+
+def test_a_logged_task_missing_from_the_task_set_is_warned_about(
+    capsys: pytest.CaptureFixture[str], tasks_file: Path, tmp_path: Path
+) -> None:
+    log = tmp_path / "log.jsonl"
+    log.write_text(json.dumps(_entry("renamed", "standard@1", "completed", "x")) + "\n")
+    out = tmp_path / "replay.yaml"
+    argv = ["--replay-from", str(log), "--replay-out", str(out), "--tasks", str(tasks_file)]
+    assert eval_modes.main(argv) == 0
+    assert "task 'renamed' is not in tiny@1" in capsys.readouterr().err
 
 
 def test_bad_config_exits_with_an_error(

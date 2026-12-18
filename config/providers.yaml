@@ -1,4 +1,6 @@
 # Model providers. Model IDs and base URLs come from env vars; never hard-code them.
+# A profile may set timeout_s (seconds per request attempt, default 300) and max_retries
+# (client retries of a failed request, default 2).
 providers:
   - id: test
     adapter: test

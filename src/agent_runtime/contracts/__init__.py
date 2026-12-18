@@ -3,16 +3,29 @@
 from .engine import ApprovalError, TaskEngine
 from .pattern import AgentFactory, Pattern
 from .registry import (
+    AciSettings,
     AgentDef,
     ConfigError,
+    ContextSettings,
+    GateCheck,
+    GateSettings,
     ModeDef,
     ModelEntry,
     ProviderProfile,
     ResolvedRun,
     RuntimeConfig,
+    StepDef,
     ToolEntry,
 )
-from .task import PendingApproval, TaskRequest, TaskResult, TaskState, TaskStatus
+from .task import (
+    AgentRecord,
+    PendingApproval,
+    RunRecord,
+    TaskRequest,
+    TaskResult,
+    TaskState,
+    TaskStatus,
+)
 from .workspace import (
     FINAL_JOB_STATES,
     WORKSPACE_INTERFACE_VERSION,
@@ -32,11 +45,16 @@ from .workspace import (
 __all__ = [
     "FINAL_JOB_STATES",
     "WORKSPACE_INTERFACE_VERSION",
+    "AciSettings",
     "AgentDef",
+    "AgentRecord",
     "AgentFactory",
     "ApprovalError",
     "ArtifactRef",
     "ConfigError",
+    "ContextSettings",
+    "GateCheck",
+    "GateSettings",
     "IdempotencyConflictError",
     "ModeDef",
     "ModelEntry",
@@ -44,7 +62,9 @@ __all__ = [
     "PendingApproval",
     "ProviderProfile",
     "ResolvedRun",
+    "RunRecord",
     "RuntimeConfig",
+    "StepDef",
     "TaskEngine",
     "TaskRequest",
     "TaskResult",

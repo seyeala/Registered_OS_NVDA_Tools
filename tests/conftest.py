@@ -60,7 +60,9 @@ class FakeEngine:
     def cancel(self, task_id: str) -> None: ...
     def result(self, task_id: str) -> TaskResult:
         raise NotImplementedError
-    def approve(self, task_id: str, decisions: Mapping[str, bool]) -> None:
+    def approve(
+        self, task_id: str, decisions: Mapping[str, bool], answer: str | None = None
+    ) -> None:
         raise NotImplementedError
     def durability_capabilities(self) -> list[Any]:
         return []

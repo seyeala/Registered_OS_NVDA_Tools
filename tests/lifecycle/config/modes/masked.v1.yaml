@@ -1,0 +1,7 @@
+# WP19: the standard pattern with observation masking: only the newest tool result is shown.
+id: masked
+version: 1
+pattern: single
+context:
+  mask_after: 1
+status: enabled

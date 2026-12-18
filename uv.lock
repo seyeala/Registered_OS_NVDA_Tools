@@ -8,7 +8,7 @@ version = "0.1.0"
 source = { editable = "." }
 dependencies = [
     { name = "httpx2" },
-    { name = "pydantic-ai", extra = ["dbos", "temporal"] },
+    { name = "pydantic-ai", extra = ["dbos", "jsonschema", "temporal"] },
     { name = "pyyaml" },
     { name = "typer" },
 ]
@@ -24,7 +24,7 @@ dev = [
 [package.metadata]
 requires-dist = [
     { name = "httpx2" },
-    { name = "pydantic-ai", extras = ["dbos", "temporal"] },
+    { name = "pydantic-ai", extras = ["dbos", "jsonschema", "temporal"] },
     { name = "pyyaml" },
     { name = "typer" },
 ]
@@ -1151,6 +1151,9 @@ wheels = [
 dbos = [
     { name = "pydantic-ai-slim", extra = ["dbos"] },
 ]
+jsonschema = [
+    { name = "pydantic-ai-slim", extra = ["jsonschema"] },
+]
 temporal = [
     { name = "pydantic-ai-slim", extra = ["temporal"] },
 ]
@@ -1195,6 +1198,9 @@ evals = [
 ]
 google = [
     { name = "google-genai" },
+]
+jsonschema = [
+    { name = "jsonschema" },
 ]
 logfire = [
     { name = "logfire", extra = ["httpx"] },

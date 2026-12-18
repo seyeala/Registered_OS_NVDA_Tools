@@ -1,0 +1,15 @@
+# WP24: three steps, three tool calls each. Steps 1 and 2 hand off {"counted": 3}.
+id: steps
+version: 1
+pattern: workflow
+steps:
+  - id: first
+    agent: test.count_a
+    goal: Count to three.
+  - id: second
+    agent: test.count_b
+    goal: Count to three again.
+  - id: third
+    agent: test.counter
+    goal: Count to three a last time.
+status: enabled

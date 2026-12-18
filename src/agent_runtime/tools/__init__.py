@@ -13,26 +13,54 @@ Approval (``ToolEntry.approval``):
 
 Kinds ``nvidia-embedding`` and ``nvidia-rerank`` turn an NVIDIA retrieval endpoint into one
 tool; the request and response handling is in ``tools/nvidia_retrieval.py`` (ADR-0009).
+
+Checkpointed steps (ADR-0011): a tool that is checkpointed is named after its entry
+(``<kind>[<entry id>]``), so two entries that share a Python function get two steps, and it
+is wrapped once per engine however many agents use it, so DBOS registers each step once.
+
+Trace (ADR-0011): when ``$AGENT_RT_TOOL_TRACE`` names a file, every call of a Python or
+endpoint tool appends one JSON line to it: time, entry id, agent, run id, tool call id,
+arguments, result size in characters, seconds and error. A checkpointed call is traced inside
+its step, so a recovered task that replays the recorded result does not trace it again; a
+read tool is not checkpointed and is traced each time it runs. MCP tools are traced the same
+way, around the MCP call.
+
+Kind ``aci`` is a file tool confined to one root: a numbered ``read``, a ``search`` and two
+small edits (a line range, a JSON value), each edit followed by an optional check; see
+``tools/aci.py`` (ADR-0011 layer 3). Its edits are checkpointed.
+
+Retries: ``ToolEntry.max_retries`` is how many times the model may retry a call that failed
+validation or raised ``ModelRetry`` (pydantic_ai's tool ``max_retries``; its default is 1).
 """
 
 from __future__ import annotations
 
+import functools
 import importlib
+import inspect
+import json
 import os
 import shlex
 import sys
+import threading
+import time
+import weakref
 from collections.abc import Callable
+from datetime import UTC, datetime
 from typing import Any
 
 from fastmcp.client.transports import SSETransport, StdioTransport, StreamableHttpTransport
+from pydantic_ai import RunContext
+from pydantic_ai._run_context import get_current_run_context
 from pydantic_ai.mcp import MCPToolset
 from pydantic_ai.toolsets import AbstractToolset, FunctionToolset
 
 from agent_runtime.config import resolve_secret
 from agent_runtime.contracts import AgentDef, ConfigError, RuntimeConfig, ToolEntry
-from agent_runtime.tools import nvidia_retrieval
+from agent_runtime.tools import aci, nvidia_retrieval
 
 __all__ = [
+    "TRACE_ENV",
     "Checkpoint",
     "Loader",
     "build_toolsets",
@@ -45,6 +73,16 @@ Checkpoint = Callable[[Callable[..., Any]], Callable[..., Any]]
 Loader = Callable[[ToolEntry, Checkpoint], AbstractToolset[Any]]
 
 _KINDS: dict[str, Loader] = {}
+
+# Names the JSON Lines file that tool calls are traced to; unset, nothing is traced.
+TRACE_ENV = "AGENT_RT_TOOL_TRACE"
+_trace_lock = threading.Lock()
+
+# The checkpointed tool of each entry, per engine (the owner of the ``checkpoint`` given), so
+# an entry several agents use is wrapped, and registered as a step, once.
+_checkpointed: weakref.WeakKeyDictionary[Any, dict[tuple[str, int], Callable[..., Any]]] = (
+    weakref.WeakKeyDictionary()
+)
 
 
 def register_kind(kind: str) -> Callable[[Loader], Loader]:
@@ -95,15 +133,130 @@ def _import_target(target: str) -> Callable[..., Any]:
         raise ConfigError(f"cannot import python tool target {target!r}: {exc}") from exc
 
 
+def _trace(entry: ToolEntry, args: Any, started: float, result: Any, error: str | None) -> None:
+    """Append one tool call to the trace file, if ``$AGENT_RT_TOOL_TRACE`` names one.
+
+    Never raises: a trace that cannot be built or written must not change the call's outcome
+    (a checkpointed write tool has already done its work) nor hide the tool's own error.
+    """
+    path = os.environ.get(TRACE_ENV)
+    if not path:
+        return
+    try:
+        ctx = get_current_run_context()
+        record = {
+            "time": datetime.now(UTC).isoformat(),
+            "tool": entry.id,
+            "effects": entry.effects,
+            "agent": getattr(ctx.agent, "name", None) if ctx is not None else None,
+            "run_id": ctx.run_id if ctx is not None else None,
+            "tool_call_id": ctx.tool_call_id if ctx is not None else None,
+            "args": args,
+            "result_chars": None if error is not None else _size(result),
+            "seconds": round(time.monotonic() - started, 3),
+            "error": error,
+        }
+        line = json.dumps(record, default=repr)
+        with _trace_lock, open(path, "a", encoding="utf-8") as out:
+            out.write(line + "\n")
+    except Exception as exc:  # noqa: BLE001 - tracing must never fail the tool call
+        print(f"agent_runtime: cannot write tool trace {path!r}: {exc!r}", file=sys.stderr)
+
+
+def _size(result: Any) -> int | None:
+    """The result's length in characters as text, or ``None`` if it has no JSON form."""
+    if isinstance(result, str):
+        return len(result)
+    try:
+        return len(json.dumps(result, default=repr))
+    except (TypeError, ValueError):
+        return None
+
+
+def _call_args(fn: Callable[..., Any], args: tuple[Any, ...], kwargs: dict[str, Any]) -> Any:
+    """The call's arguments by name, leaving out a ``RunContext`` (durable engines pass a
+    subclass of it)."""
+    try:
+        bound = inspect.signature(fn).bind_partial(*args, **kwargs)
+    except TypeError:
+        return {"args": [a for a in args if not isinstance(a, RunContext)], "kwargs": kwargs}
+    return {k: v for k, v in bound.arguments.items() if not isinstance(v, RunContext)}
+
+
+def traced(fn: Callable[..., Any], entry: ToolEntry) -> Callable[..., Any]:
+    """``fn`` wrapped to trace each call, named ``<kind>[<entry id>]`` for its checkpoint step.
+
+    The wrapper keeps ``fn``'s name, docstring and signature, so the model sees the same tool.
+    """
+    if inspect.iscoroutinefunction(fn):
+
+        @functools.wraps(fn)
+        async def wrapper(*args: Any, **kwargs: Any) -> Any:
+            started = time.monotonic()
+            try:
+                result = await fn(*args, **kwargs)
+            except BaseException as exc:
+                _trace(entry, _call_args(fn, args, kwargs), started, None, repr(exc))
+                raise
+            _trace(entry, _call_args(fn, args, kwargs), started, result, None)
+            return result
+
+    else:
+
+        @functools.wraps(fn)
+        def wrapper(*args: Any, **kwargs: Any) -> Any:
+            started = time.monotonic()
+            try:
+                result = fn(*args, **kwargs)
+            except BaseException as exc:
+                _trace(entry, _call_args(fn, args, kwargs), started, None, repr(exc))
+                raise
+            _trace(entry, _call_args(fn, args, kwargs), started, result, None)
+            return result
+
+    # Durable engines name the checkpoint step after the qualified name: one name per entry.
+    wrapper.__qualname__ = f"{entry.kind}[{entry.id}]"
+    return wrapper
+
+
+def _tool(
+    entry: ToolEntry,
+    checkpoint: Checkpoint,
+    make: Callable[[], Callable[..., Any]],
+    *,
+    durable: bool,
+) -> Callable[..., Any]:
+    """The entry's tool function, traced; with ``durable``, checkpointed once per engine."""
+    if not durable:
+        return traced(make(), entry)
+    owner = getattr(checkpoint, "__self__", checkpoint)
+    try:
+        done = _checkpointed.setdefault(owner, {})
+    except TypeError:  # an owner that cannot be weakly referenced: no sharing
+        done = {}
+    key = (entry.id, entry.version)
+    if key not in done:
+        done[key] = checkpoint(traced(make(), entry))
+    return done[key]
+
+
+def _function_toolset(entry: ToolEntry, fn: Callable[..., Any]) -> FunctionToolset[Any]:
+    return FunctionToolset(
+        [fn],
+        id=entry.id,
+        max_retries=entry.max_retries,
+        requires_approval=requires_approval(entry),
+    )
+
+
 @register_kind("python")
 def _python(entry: ToolEntry, checkpoint: Checkpoint) -> AbstractToolset[Any]:
     if not entry.target:
         raise ConfigError(f"python tool {entry.id!r} needs a target")
-    fn = _import_target(entry.target)
-    if entry.effects != "read":
-        # Side effects must be recorded so a recovered task does not repeat them.
-        fn = checkpoint(fn)
-    return FunctionToolset([fn], id=entry.id, requires_approval=requires_approval(entry))
+    target = entry.target
+    # Side effects must be recorded so a recovered task does not repeat them.
+    fn = _tool(entry, checkpoint, lambda: _import_target(target), durable=entry.effects != "read")
+    return _function_toolset(entry, fn)
 
 
 @register_kind("mcp")
@@ -141,26 +294,54 @@ def _mcp(entry: ToolEntry, checkpoint: Checkpoint) -> AbstractToolset[Any]:
     else:
         raise ConfigError(f"MCP tool {entry.id!r}: unsupported transport {transport!r}")
     # The id must be unique and stable: DBOS derives step names from it.
-    toolset = MCPToolset(client, id=entry.id, read_timeout=entry.timeout_seconds)
+    toolset = MCPToolset(
+        client,
+        id=entry.id,
+        read_timeout=entry.timeout_seconds,
+        max_retries=entry.max_retries,
+        process_tool_call=_mcp_tracer(entry),
+    )
     return toolset.approval_required() if requires_approval(entry) else toolset
+
+
+def _mcp_tracer(entry: ToolEntry) -> Any:
+    """A ``process_tool_call`` hook that traces each MCP call (see the module docstring)."""
+
+    async def trace_call(ctx: Any, call_tool: Any, name: str, args: dict[str, Any]) -> Any:
+        started = time.monotonic()
+        record_args = {"mcp_tool": name, "arguments": args}
+        try:
+            result = await call_tool(name, args)
+        except BaseException as exc:
+            _trace(entry, record_args, started, None, repr(exc))
+            raise
+        _trace(entry, record_args, started, result, None)
+        return result
+
+    return trace_call
 
 
 @register_kind("nvidia-embedding")
 def _nvidia_embedding(entry: ToolEntry, checkpoint: Checkpoint) -> AbstractToolset[Any]:
-    return _endpoint_toolset(entry, checkpoint, nvidia_retrieval.embedding_tool(entry))
+    return _endpoint_toolset(entry, checkpoint, lambda: nvidia_retrieval.embedding_tool(entry))
 
 
 @register_kind("nvidia-rerank")
 def _nvidia_rerank(entry: ToolEntry, checkpoint: Checkpoint) -> AbstractToolset[Any]:
-    return _endpoint_toolset(entry, checkpoint, nvidia_retrieval.rerank_tool(entry))
+    return _endpoint_toolset(entry, checkpoint, lambda: nvidia_retrieval.rerank_tool(entry))
 
 
 def _endpoint_toolset(
-    entry: ToolEntry, checkpoint: Checkpoint, fn: Callable[..., Any]
+    entry: ToolEntry, checkpoint: Checkpoint, make: Callable[[], Callable[..., Any]]
 ) -> AbstractToolset[Any]:
     # A call is network I/O, so it is checkpointed whatever its effects: a recovered task
     # replays the recorded result instead of calling the endpoint again, and the workflow
     # stays deterministic (the DBOS durability docs ask for I/O to run in a step).
-    return FunctionToolset(
-        [checkpoint(fn)], id=entry.id, requires_approval=requires_approval(entry)
-    )
+    return _function_toolset(entry, _tool(entry, checkpoint, make, durable=True))
+
+
+@register_kind("aci")
+def _aci(entry: ToolEntry, checkpoint: Checkpoint) -> AbstractToolset[Any]:
+    aci.make_tool(entry)  # refuse a bad entry when it is loaded, not when it is called
+    fn = _tool(entry, checkpoint, lambda: aci.make_tool(entry), durable=entry.effects != "read")
+    return _function_toolset(entry, fn)

@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import copy
 import dataclasses
+import json
 import math
 import os
 from collections.abc import Callable, Mapping
@@ -10,12 +12,14 @@ from pathlib import Path
 from typing import Any
 
 import yaml
-from pydantic import BaseModel, ValidationError
-from pydantic_ai import UsageLimits
+from pydantic import BaseModel, TypeAdapter, ValidationError
+from pydantic_ai import RunUsage, StructuredDict, UsageLimits
+from pydantic_ai.exceptions import UsageLimitExceeded, UserError
 
 from agent_runtime.contracts import (
     AgentDef,
     ConfigError,
+    GateSettings,
     ModeDef,
     ProviderProfile,
     RuntimeConfig,
@@ -25,6 +29,7 @@ from agent_runtime.contracts import (
 __all__ = [
     "BUDGET_KEYS",
     "ConfigError",
+    "TaskLimits",
     "RuntimeConfig",
     "budget_errors",
     "config_dir",
@@ -35,13 +40,56 @@ __all__ = [
     "secret_name",
 ]
 
-# A mode's ``budgets`` keys: the limit fields of pydantic_ai's ``UsageLimits`` (request_limit,
-# tool_calls_limit, input_tokens_limit, output_tokens_limit, total_tokens_limit, ...).
+def new_tokens(usage: RunUsage) -> int:
+    """Tokens the provider had to process afresh: input not read from its prompt cache, plus
+    output. A long agent run resends its whole history on every request, and most of it is a
+    cache read, so ``total_tokens`` grows with the square of the turns while this does not."""
+    return usage.input_tokens - usage.cache_read_tokens + usage.output_tokens
+
+
+@dataclasses.dataclass(repr=False, kw_only=True)
+class TaskLimits(UsageLimits):
+    """pydantic_ai's ``UsageLimits`` plus ``new_tokens_limit`` (ADR-0011), checked where
+    pydantic_ai checks its token limits: before each request, after each response, and on the
+    provisional usage of a stream or continuation (which calls ``_check_token_limits``).
+
+    Under Temporal, an activity rebuilds the limits as plain ``UsageLimits``, so the check
+    inside an activity is skipped; the workflow still checks every response."""
+
+    new_tokens_limit: int | None = None
+    """The maximum of ``new_tokens(usage)``: input tokens not read from cache, plus output."""
+
+    def has_token_limits(self) -> bool:
+        return self.new_tokens_limit is not None or super().has_token_limits()
+
+    def check_before_request(self, usage: RunUsage) -> None:
+        super().check_before_request(usage)
+        self._check_new_tokens(usage, "The next request would exceed")
+
+    def _check_token_limits(self, usage: RunUsage) -> None:
+        # pydantic_ai's private hook, called by check_tokens and by the provisional checks of
+        # streamed and continued responses; overriding it covers every path.
+        super()._check_token_limits(usage)
+        self._check_new_tokens(usage, "Exceeded")
+
+    def _check_new_tokens(self, usage: RunUsage, prefix: str) -> None:
+        limit = self.new_tokens_limit
+        if limit is not None and (spent := new_tokens(usage)) > limit:
+            raise UsageLimitExceeded(
+                f"{prefix} the new_tokens_limit of {limit} (new_tokens={spent})"
+            )
+
+
+# A mode's ``budgets`` keys: the limit fields of ``TaskLimits``, which are pydantic_ai's
+# ``UsageLimits`` fields (request_limit, tool_calls_limit, input_tokens_limit,
+# output_tokens_limit, total_tokens_limit, ...) plus ``new_tokens_limit``.
 BUDGET_KEYS: tuple[str, ...] = tuple(
-    f.name for f in dataclasses.fields(UsageLimits) if f.name.endswith("_limit")
+    f.name for f in dataclasses.fields(TaskLimits) if f.name.endswith("_limit")
 )
 # The one budget that may be fractional (US dollars); every other budget is a count.
 _FRACTIONAL_BUDGETS = ("cost_limit",)
+# Patterns that run a verifier gate, so the mode's ``escalation`` setting applies.
+GATED_PATTERNS = ("execute_verify", "workflow")
 
 
 def _read(path: Path, key: str | None, errors: list[str]) -> list[dict[str, Any]]:
@@ -116,6 +164,11 @@ def load(directory: str | Path) -> RuntimeConfig:
         agents=_index(agents, lambda a: a.id, "agent", errors),
         modes=_index(modes, lambda m: f"{m.id}@{m.version}", "mode", errors),
     )
+    for agent in cfg.agents.values():
+        if agent.output_schema is not None:
+            schema = _output_schema(root, agent.output_schema, errors, agent.id)
+            if schema is not None:
+                cfg.output_schemas[agent.id] = schema
 
     for agent in cfg.agents.values():
         for tool_id in agent.tools:
@@ -127,6 +180,8 @@ def load(directory: str | Path) -> RuntimeConfig:
     for mode in cfg.modes.values():
         errors += mode_role_errors(mode, cfg.agents)
         errors += budget_errors(mode)
+        errors += gate_errors(mode, cfg)
+        errors += step_errors(mode, cfg)
     for kind, entries in (("provider", cfg.providers), ("tool", cfg.tools)):
         for entry in entries.values():
             if entry.credential_ref:
@@ -139,6 +194,54 @@ def load(directory: str | Path) -> RuntimeConfig:
         listed = "\n  - ".join(errors)
         raise ConfigError(f"invalid configuration in {root}:\n  - {listed}")
     return cfg
+
+
+def _output_schema(
+    root: Path, name: str, errors: list[str], agent_id: str
+) -> dict[str, Any] | None:
+    """The JSON Schema file ``name`` under ``root``, checked as Pydantic AI will use it."""
+    where = f"agent {agent_id!r}: output_schema {name!r}"
+    path = (root / name).resolve()
+    if not path.is_relative_to(root.resolve()):
+        errors.append(f"{where} is outside the config directory")
+        return None
+    try:
+        schema = json.loads(path.read_text(encoding="utf-8"), parse_constant=_no_constant)
+    except OSError as exc:
+        errors.append(f"{where} cannot be read: {exc.strerror or exc}")
+        return None
+    except (ValueError, RecursionError) as exc:
+        errors.append(f"{where} is not valid JSON: {exc}")
+        return None
+    if not isinstance(schema, dict):
+        errors.append(f"{where} must be a JSON object (a schema of type 'object')")
+        return None
+    outside = sorted(ref for ref in _refs(schema) if not ref.startswith("#"))
+    if outside:
+        errors.append(f"{where}: $ref must point inside the schema, not {outside[0]!r}")
+        return None
+    try:
+        # As agents.build will use it: StructuredDict refuses a schema that is not an object or
+        # not valid, and the JSON schema the model is given is built as the Agent builds it.
+        TypeAdapter(StructuredDict(copy.deepcopy(schema), validate=True)).json_schema()
+    except (UserError, TypeError, ValueError, KeyError, RecursionError) as exc:
+        errors.append(f"{where}: {type(exc).__name__}: {exc}")
+        return None
+    return schema
+
+
+def _no_constant(name: str) -> Any:
+    raise ValueError(f"{name} is not JSON")
+
+
+def _refs(node: Any) -> list[str]:
+    """Every ``$ref`` value in a JSON schema."""
+    if isinstance(node, dict):
+        found = [node["$ref"]] if isinstance(node.get("$ref"), str) else []
+        return found + [ref for value in node.values() for ref in _refs(value)]
+    if isinstance(node, list):
+        return [ref for value in node for ref in _refs(value)]
+    return []
 
 
 def mode_role_errors(mode: ModeDef, agents: Mapping[str, AgentDef]) -> list[str]:
@@ -158,20 +261,90 @@ def mode_role_errors(mode: ModeDef, agents: Mapping[str, AgentDef]) -> list[str]
     return errors
 
 
+def gate_errors(mode: ModeDef, cfg: RuntimeConfig) -> list[str]:
+    """Problems with ``mode``'s verifier gate: only pattern ``execute_verify`` uses one, only it
+    and ``workflow`` (whose steps have gates) use ``escalation``, and a checker must be a known
+    agent whose tools only read (ADR-0011 layers 5 and 7)."""
+    where = f"mode '{mode.id}@{mode.version}'"
+    if mode.escalation != "off" and mode.pattern not in GATED_PATTERNS:
+        return [f"{where}: escalation is used only by patterns {list(GATED_PATTERNS)}"]
+    gate = mode.gate
+    if gate is None:
+        if mode.pattern == "execute_verify":
+            return [f"{where}: pattern 'execute_verify' needs a gate"]
+        return []
+    if mode.pattern != "execute_verify":
+        hint = "; give each step its own gate" if mode.pattern == "workflow" else ""
+        return [
+            f"{where}: gate is used only by pattern 'execute_verify', not {mode.pattern!r}{hint}"
+        ]
+    return _gate_settings_errors(f"{where} gate", gate, cfg)
+
+
+def _gate_settings_errors(where: str, gate: GateSettings, cfg: RuntimeConfig) -> list[str]:
+    errors: list[str] = []
+    ids = [check.id for check in gate.checks]
+    duplicates = sorted({i for i in ids if ids.count(i) > 1})
+    errors += [f"{where}.checks: duplicate id {i!r}" for i in duplicates]
+    if gate.checker is None:
+        return errors
+    checker = cfg.agents.get(gate.checker)
+    if checker is None:
+        return [*errors, f"{where}.checker names unknown agent {gate.checker!r}"]
+    if checker.output_schema is not None:
+        errors.append(
+            f"{where}.checker {checker.id!r} must not name an output_schema: "
+            "the gate gives the checker its verdict type"
+        )
+    errors += [
+        f"{where}.checker {checker.id!r} may only have read tools; "
+        f"{tool_id!r} has effects {cfg.tools[tool_id].effects!r}"
+        for tool_id in checker.tools
+        if tool_id in cfg.tools and cfg.tools[tool_id].effects != "read"
+    ]
+    return errors
+
+
+def step_errors(mode: ModeDef, cfg: RuntimeConfig) -> list[str]:
+    """Problems with ``mode``'s steps (pattern ``workflow``, ADR-0011 layers 1-2): it needs at
+    least one, only it uses them, ids are unique, each agent is known, every step but the last
+    has a hand-off schema (its agent's ``output_schema``), and each step's gate is valid."""
+    where = f"mode '{mode.id}@{mode.version}'"
+    if mode.pattern != "workflow":
+        if mode.steps:
+            return [f"{where}: steps are used only by pattern 'workflow', not {mode.pattern!r}"]
+        return []
+    if not mode.steps:
+        return [f"{where}: pattern 'workflow' needs at least one step"]
+    errors: list[str] = []
+    ids = [step.id for step in mode.steps]
+    errors += [
+        f"{where} steps: duplicate id {i!r}" for i in sorted({i for i in ids if ids.count(i) > 1})
+    ]
+    last = len(mode.steps) - 1
+    for index, step in enumerate(mode.steps):
+        at = f"{where} step {step.id!r}"
+        agent = cfg.agents.get(step.agent)
+        if agent is None:
+            errors.append(f"{at} names unknown agent {step.agent!r}")
+        elif index < last and agent.output_schema is None:
+            errors.append(
+                f"{at}: agent {agent.id!r} needs an output_schema, the step's hand-off schema "
+                "(every step but the last hands a validated object to the next)"
+            )
+        if step.gate is not None:
+            errors += _gate_settings_errors(f"{at} gate", step.gate, cfg)
+    return errors
+
+
 def budget_errors(mode: ModeDef) -> list[str]:
     """Problems with ``mode``'s budgets: each key must be one of ``BUDGET_KEYS`` and each value
     a finite number >= 0, a whole number except for ``cost_limit``. An ``overridable`` path
     ``budgets.<key>`` must name one of ``BUDGET_KEYS`` too."""
-    errors: list[str] = []
     label = f"{mode.id}@{mode.version}"
-    for key, value in mode.budgets.items():
-        where = f"mode {label!r} budgets.{key}"
-        if key not in BUDGET_KEYS:
-            errors.append(f"{where}: unknown budget; valid budgets: {list(BUDGET_KEYS)}")
-        elif not math.isfinite(value) or value < 0:
-            errors.append(f"{where}: must be a number >= 0, got {value!r}")
-        elif key not in _FRACTIONAL_BUDGETS and value != int(value):
-            errors.append(f"{where}: must be a whole number, got {value!r}")
+    errors = _budget_errors(mode.budgets, f"mode {label!r} budgets")
+    for step in mode.steps:
+        errors += _budget_errors(step.budgets, f"mode {label!r} step {step.id!r} budgets")
     for path in mode.overridable:
         head, _, key = path.partition(".")
         if head == "budgets" and key and key not in BUDGET_KEYS:
@@ -179,6 +352,19 @@ def budget_errors(mode: ModeDef) -> list[str]:
                 f"mode {label!r} overridable {path!r} names unknown budget {key!r}; "
                 f"valid budgets: {list(BUDGET_KEYS)}"
             )
+    return errors
+
+
+def _budget_errors(budgets: Mapping[str, float], prefix: str) -> list[str]:
+    errors: list[str] = []
+    for key, value in budgets.items():
+        where = f"{prefix}.{key}"
+        if key not in BUDGET_KEYS:
+            errors.append(f"{where}: unknown budget; valid budgets: {list(BUDGET_KEYS)}")
+        elif not math.isfinite(value) or value < 0:
+            errors.append(f"{where}: must be a number >= 0, got {value!r}")
+        elif key not in _FRACTIONAL_BUDGETS and value != int(value):
+            errors.append(f"{where}: must be a whole number, got {value!r}")
     return errors
 
 

@@ -121,6 +121,7 @@ class TaskResult(BaseModel):
     state: TaskState
     output: str | None = None
     usage: dict[str, int] = {}
+    record: RunRecord | None = None   # mode@version, pattern, agents: model, reported, settings (WP25)
 
 # contracts/registry.py
 class ModelEntry(BaseModel):   id: str | None = None; id_env: str | None = None; capabilities: list[str] = []
@@ -129,10 +130,12 @@ class ProviderProfile(BaseModel):
     base_url_env: str | None = None; credential_ref: str | None = None
     access_class: Literal["prototype", "metered", "local", "paid"]
     models: list[ModelEntry] = []
+    timeout_s: float = 300; max_retries: int = 2   # per model request (WP18, ADR-0011)
+    temperature: float | None = None; seed: int | None = None   # sent where supported (WP25)
 
 class ToolEntry(BaseModel):         # the 8 core fields of the architecture plan, section 6
     id: str; version: int = 1
-    kind: Literal["python", "mcp"]; transport: str | None = None
+    kind: Literal["python", "mcp", "nvidia-embedding", "nvidia-rerank", "aci"]; transport: str | None = None
     target: str | None = None       # python: "pkg.module:function"; mcp: stdio command
     endpoint_env: str | None = None; credential_ref: str | None = None
     effects: Literal["read", "write", "execute"]
@@ -141,6 +144,8 @@ class ToolEntry(BaseModel):         # the 8 core fields of the architecture plan
     retry: Literal["none", "bounded-read", "idempotent-write"] = "none"
     idempotency: Literal["natural", "keyed", "none"] = "none"
     approval: Literal["never", "policy", "always"] = "policy"
+    max_retries: int | None = None  # model retries of a failed call; None: Pydantic AI's 1 (WP18)
+    aci: AciSettings | None = None  # kind aci: root_env, check, max_lines, max_matches (WP20)
     status: Literal["proposed", "installed", "tested", "approved", "enabled", "disabled", "deprecated"] = "proposed"
 
 class AgentDef(BaseModel):
@@ -148,12 +153,17 @@ class AgentDef(BaseModel):
     instructions: str
     model_profile: str              # "provider_id/capability", e.g. "nvidia-catalog/chat"
     tools: list[str] = []           # ToolEntry ids; only status == "enabled" are loaded
+    output_schema: str | None = None  # JSON Schema file, relative to the config dir (WP21)
 
 class ModeDef(BaseModel):
     id: str; version: int = 1
     pattern: str                    # key in the pattern registry
     roles: dict[str, dict[str, Any]] = {}
     budgets: dict[str, float] = {}
+    context: ContextSettings = ContextSettings()  # mask_after: int | None; notes: bool (WP19)
+    gate: GateSettings | None = None  # checks, checker, checklist, max_retries, commit, cwd_env (WP22)
+    escalation: Literal["off", "ask"] = "off"  # off fails the task; ask waits for a person (WP23)
+    steps: list[StepDef] = []       # pattern workflow: id, agent, goal, budgets, gate (WP24)
     overridable: list[str] = []
     status: str = "proposed"
 
@@ -252,12 +262,34 @@ Done when: the owner runs it against NVIDIA Build and DeepSeek and records pass/
 
 **WP17 — Workspace adapters.** Depends on: WP10. Private integration work; only the public adapter interface lives here.
 
+### Layered agent flow (ADR-0011)
+
+Field fixes first, then the layers. Each WP that adds a config field adds it to `contracts/registry.py` under ADR-0011.
+
+**WP18 — Runtime fixes from the first live multi-role run.** Depends on: WP13. (a) Model profiles take `timeout_s` and `max_retries`, passed to the provider's HTTP client, with stated defaults (300 s per attempt, 2 retries) instead of the client library's 600 s. (b) A checkpointed tool's step is named after its tool entry (`tool:<module>.<kind>[<entry id>]`), and each entry is wrapped once per engine, so two agents sharing a tool register one step; the DBOS application version goes to `2`. (c) Tool calls, read tools included, are written to a JSON Lines trace when `$AGENT_RT_TOOL_TRACE` names a file (tool, agent, run id, arguments, result size, seconds, error); read tools stay outside checkpoints, and a checkpointed call is traced inside its step, so replay does not trace it again. (d) Budgets accept `new_tokens_limit` (input − cache reads + output), checked before every request and after every model response next to the Pydantic AI limits. (e) A tool entry may set `max_retries` (Pydantic AI's tool retries; default 1). Done when: a `FunctionModel` test that sleeps past `timeout_s` fails within it and retries `max_retries` times; a config with two agents sharing a Python tool starts without duplicate-registration warnings and still passes WP8's kill-and-resume test; a run's trace lists its read-tool calls; a task whose cache-heavy usage passes `total_tokens_limit`'s old value but not `new_tokens_limit` stops on the latter.
+
+**WP19 — Context management (layer 6).** Depends on: WP18. A mode `context` setting `mask_after: k` replaces tool results older than the last k model turns with a one-line placeholder (tool, arguments, size) before each request; the model's own turns are kept. Optional `notes: true` gives the agent an `update_notes` tool whose current text is added to each request's instructions. The notes live in the run's history (the latest call's arguments), not in a file, so workflow code does no I/O and recovery replays them; a later step that needs them gets them through its hand-off (WP24). Both are built into every agent (`agents/context.py`) and read the task's settings from a context variable, as the shared usage does; `context.*` paths may be listed in `overridable`. Done when: a 40-turn `FunctionModel` run with 10 KB tool results keeps every request under a fixed size with masking on, and grows without it; recovery after SIGKILL replays the same masked history.
+
+**WP20 — Agent-computer interface tools (layer 3).** Depends on: WP4. Tool kind `aci` in `tools/aci.py`; an entry's `target` names the operation: `read(path, start, count)` with numbered lines, `search(path, pattern, regex, context)`, `edit_range(path, start, end, text)` and `edit_json(path, pointer, value)` (RFC 6901 pointer; `-` appends to an array, a missing last key is added). The entry's `aci` settings (`AciSettings`: `root_env`, `check`, `max_lines`, `max_matches`) give the root, read from the named env var when the tool is called, and the check command (argv, `{path}` replaced). Each edit is checkpointed (effects `write`) and idempotent (a journal in `<root>/.aci-journal` keyed by run id and tool call id, with the file's digest before and after), changes only the bytes it names, and is followed by the check, whose exit code and output tail are returned with the edit. Paths that resolve outside the root (`..`, absolute, symlinks) or into the journal are refused. Done when: tests edit one field of a 60 KB JSON file without rewriting it, reject a path outside the root, and return a failing check's output with the edit.
+
+**WP21 — Structured outputs (layer 4).** Depends on: WP5. An agent entry may name `output_schema` (a JSON Schema file, relative to the config directory); `config.load` reads and checks it into `RuntimeConfig.output_schemas`, the agent is built with output type `StructuredDict(schema, validate=True)` (Pydantic AI's `jsonschema` extra), and the result is validated before it is returned: an invalid object is sent back to the model, and when the output retries are spent the run fails with the last schema error in its message. Patterns receive a structured output as JSON text, so `TaskResult.output` stays a string. Done when: a `FunctionModel` agent returning an invalid object is retried by Pydantic AI and then fails with the schema error; a valid object reaches `api.result` as JSON.
+
+**WP22 — Verifier gate (layer 5).** Depends on: WP21, WP20. Pattern `execute_verify`: run the executor; run the mode's `gate.checks` (commands or `pkg.module:function` callables, each returning pass/fail and a report); if they pass and `gate.checker` names an agent, run it with its own read tools and `gate.checklist`, typed verdict `APPROVE | REVISE | ESCALATE` with findings; on `REVISE`, re-run the executor with the findings, at most `gate.max_retries` times; on `APPROVE`, run `gate.commit` (a checkpointed callable) and finish. The executor's own tools must not perform the commit. Done when: a scripted executor that first fails a check, then passes, commits once; a checker that never approves ends the task after `max_retries` with its findings in the result; the commit never runs without `APPROVE`. As built: the mode's `gate` is a `GateSettings` (`checks` of `GateCheck`, each a `command` argv run in the directory `cwd_env` names with the executor's output on stdin, or a `call`; `checker`; `checklist`; `max_retries`, default 2; `commit`; `cwd_env`). The engine runs checks and the commit as the recorded step `gate_step` (`patterns.execute(step=, task_id=)`), so the payload carries the task id. With escalation off, `ESCALATE` or spent retries fail the task with `GateFailed`, whose message (the task's `error`) holds the findings and check reports.
+
+**WP23 — Escalation (layer 7).** Depends on: WP22, WP13. Mode setting `escalation: off | ask`, **default `off`**. `off`: `ESCALATE` or exhausted retries end the task `failed`, with the reason and gate report in the result. `ask`: the task enters `waiting` with the question; `api.approve` carries the answer and decision, and the gate resumes with it. Done when: the same scripted escalation fails the task under the default and waits under `ask`; an answer given after a worker restart resumes the task once. As built: `ModeDef.escalation: Literal["off", "ask"] = "off"`; `config.load` refuses `ask` on any pattern but `execute_verify` (and `workflow`, WP24). Under `ask` the gate calls the engine's hook (`patterns.execute(escalate=)`), which publishes one pending call, id `escalation-<n>`, tool name `gate.escalate`, args `{question, findings, output}`; the task is `waiting` and `api.approve(task_id, approve|deny, answer=)` decides it (`--answer` on the CLI, `answer` on the MCP tool). Denied: the task fails with `GateFailed` and the answer. Approved without an answer: the output is accepted and committed (also over failed checks: the person overrides them). Approved with an answer: the executor revises with it and the gate starts over, its retries counted from zero. An answer for a plain tool-approval wait is refused with `ApprovalError`. DBOS waits with `wait_for_external_event` through `DBOSDurability(name="agent_runtime.gate").external_event_waiter()` (recorded steps `agent_runtime.gate__external_event.escalation` and `.ask`); Temporal waits in workflow code (`workflow.uuid4` token, memo, `wait_condition`) for the signal `agent_rt.escalation_answered`, since pydantic-ai's Temporal waiter is bound per agent and its ask activity is private. No reply within the approval timeout, or a cancel, fails the task.
+
+**WP24 — Step workflow (layers 1–2).** Depends on: WP22. Pattern `workflow`: the mode lists `steps`, each with an agent, its own budgets, an optional gate and a hand-off schema; each step starts from a fresh context holding the task input and the previous step's validated hand-off; a step's failure stops the workflow and reports which step. Done when: a three-step scripted workflow runs end to end; killing the worker in step 2 resumes at step 2 without re-running step 1; per-step budgets are enforced separately. As built: `ModeDef.steps: list[StepDef]` (`id`, `agent`, `goal`, `budgets`, `gate`); a step's hand-off schema is its agent's `output_schema` (WP21), which `config.load` requires on every step but the last, and the last step's output is the task's. `config.load` also refuses steps on other patterns, a workflow without steps, duplicate step ids, unknown agents, a mode-level `gate` on `workflow` (each step has its own) and bad step budgets; resolving refuses a step agent with tools the task agent lacks. Each step's prompt holds the task input, its position and goal, and the previous step's hand-off, nothing else. A step runs with its own usage, added to the task's when it ends: held to its own budgets (`modes.step_limits`, passed as `patterns.execute(step_limits=)`) or, without budgets, to the task's limits for that step alone. The mode's budgets therefore bound each step, not the sum of the steps; a mode that needs a total cap gives each step a share. A step's gate is the WP22 gate (`execute_verify.verify`), its payloads carrying `step` and its escalations named `escalation-<step>-<n>`; escalation `ask` is set on the mode. A failure raises `StepFailed` ("step i of n 'id' (agent 'x') failed: ...") and a spent step budget `UsageLimitExceeded` naming the step; engine control exceptions (cancellation) and `RunCancelled`/`RunTimedOut` pass through unchanged, while a failed step or activity (`DBOSMaxStepRetriesExceeded`, Temporal `ActivityError`) is reported as the step's failure. Not checked: a step gate's checker may have read tools the task agent lacks, as a mode gate's checker may (WP22).
+
+**WP25 — Reproducibility and replay.** Depends on: WP12, WP24. Model profiles accept `temperature` and `seed` (passed only where the provider supports them); the run record names the reported model id, mode version and these settings; optional OpenTelemetry export of the trace. `scripts/eval_modes.py` gains a replay task set built from recorded tasks (inputs and deterministic checks only). Done when: two offline runs of the replay set give identical records; a live run's record names the model id and settings. As built: `ProviderProfile.temperature` and `seed` become the agent's `model_settings` through `models.sampling_settings`, which leaves out (with a warning) a setting the model does not send (its class's unsupported settings, its profile's, and on the OpenAI classes the sampling settings of a model that reasons by default), so the record names only what was sent. `TaskResult.record` is a `RunRecord`: the mode as `id@version`, the pattern, and per agent run an `AgentRecord` with the configured model id, the model names the provider reported in its responses (a failed run included), and the settings sent; `patterns.execute(agents_used=)` collects it, and the engines return it with the output, or publish it on failure (DBOS event `record`, Temporal memo `record`). It holds no times, so equal runs give equal records. OpenTelemetry export (`agents/telemetry.py`) is off unless `$AGENT_RT_OTEL` is set; it uses its own tracer provider and the OTLP HTTP exporter, configured by the standard `OTEL_EXPORTER_OTLP_*` variables, and leaves prompts and outputs out unless `$AGENT_RT_OTEL_CONTENT` is set (no new dependency: the SDK and exporter come with `pydantic-ai-slim[logfire]`). `scripts/eval_modes.py --log` writes one JSON line per run (inputs, state, failed checks, output, usage, record, no times); `--replay-from LOG --replay-out FILE` builds a replay task set from it: one case per recorded task (from its first completed run, else its first run), with the task set's own evaluators and, for a completed run, the recorded output checked by `EqualsExpected`. The identical records of the done-when test are these logs; the Markdown records still carry dates. Temporal paths are untested here (no server).
+
 ### Order and parallelism
 
 ```text
 WP0 -> WP1 -> WP2 -> (WP3 | WP4) -> WP5 -> WP6 -> WP7 -> (WP8 | WP9)
 after WP6: WP11 -> WP12, WP13      after WP7: WP10 -> WP17
 after WP8: WP14, WP15              after WP4: WP16
+after WP13: WP18 -> WP19          after WP4: WP20    after WP5: WP21
+after WP20+WP21: WP22 -> (WP23 | WP24) -> WP25
 ```
 
 WP3 and WP4 can be given to two agents at once. WP6 is the hardest package; give it to the strongest available agent and review it by hand.

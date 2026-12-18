@@ -143,7 +143,10 @@ def test_one_unsandboxed_workflow_with_a_stable_name() -> None:
     assert defn is not None
     assert defn.name == "agent_runtime.run_task"
     assert defn.sandboxed is False
-    assert set(defn.signals) == {temporal_engine.APPROVAL_REQUESTED_SIGNAL}
+    assert set(defn.signals) == {
+        temporal_engine.APPROVAL_REQUESTED_SIGNAL,
+        temporal_engine.ESCALATION_ANSWER_SIGNAL,  # WP23
+    }
 
 
 def test_external_event_signal_matches_pydantic_ai() -> None:

@@ -19,7 +19,9 @@ returned whether or not it was approved.
 
 Reviewer convention: the reply starts with ``APPROVE`` when the draft is acceptable, or with
 ``REVISE`` followed by the feedback when it is not. A reply that starts with neither counts as
-a revision request, with the whole reply as feedback.
+a revision request, with the whole reply as feedback. A reviewer with an ``output_schema``
+(ADR-0011 layer 4) may instead return a JSON object with a ``verdict`` (``APPROVE`` or
+``REVISE``) and optional ``findings`` (a string or a list of strings), used as the feedback.
 
 Agents run strictly one after another: a durable engine replays a workflow's steps in the
 order they started, so concurrent runs in one task would break recovery.
@@ -27,6 +29,7 @@ order they started, so concurrent runs in one task would break recovery.
 
 from __future__ import annotations
 
+import json
 from typing import Any
 
 from agent_runtime.contracts import AgentFactory, ConfigError, ResolvedRun
@@ -42,6 +45,9 @@ _DECORATION = " \t\r\n*_#>`"
 
 def parse_verdict(reply: str) -> tuple[bool, str]:
     """Read a reviewer reply as ``(approved, feedback)``. See the module docstring."""
+    structured = _structured_verdict(reply)
+    if structured is not None:
+        return structured
     text = reply.lstrip(_DECORATION)
     if text.upper().startswith(APPROVE):
         return True, ""
@@ -49,6 +55,29 @@ def parse_verdict(reply: str) -> tuple[bool, str]:
         feedback = text[len(REVISE) :].lstrip(_DECORATION + ":-").strip()
         return False, feedback or reply.strip()
     return False, reply.strip()
+
+
+def _structured_verdict(reply: str) -> tuple[bool, str] | None:
+    """A structured reply (a JSON object with a string ``verdict``) as ``(approved, feedback)``;
+    ``None`` for any other reply."""
+    if not reply.lstrip().startswith("{"):
+        return None
+    try:
+        data = json.loads(reply)
+    except ValueError:
+        return None
+    if not isinstance(data, dict) or not isinstance(data.get("verdict"), str):
+        return None
+    if data["verdict"].strip().upper() == APPROVE:
+        return True, ""
+    findings = data.get("findings")
+    if isinstance(findings, list):
+        feedback = "\n".join(f"- {item}" for item in findings)
+    elif findings is None:
+        feedback = ""
+    else:
+        feedback = str(findings)
+    return False, feedback or reply.strip()
 
 
 def _role(run: ResolvedRun, name: str) -> dict[str, Any]:

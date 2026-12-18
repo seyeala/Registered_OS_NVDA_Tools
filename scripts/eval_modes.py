@@ -2,6 +2,8 @@
 
     uv run python scripts/eval_modes.py [--modes standard pro ...] [--config DIR]
         [--tasks FILE] [--repeat N] [--timeout SECONDS] [--out FILE] [--records DIR]
+        [--log FILE]
+    uv run python scripts/eval_modes.py --replay-from LOG [--tasks FILE] --replay-out FILE
 
 Every task goes through the real runtime path: an in-process worker of the configured engine
 (``$ENGINE``, default DBOS) on a temporary SQLite system database. Tasks are submitted with
@@ -22,7 +24,18 @@ the output: ``Matches`` (below), or Pydantic Evals' built-in ``Contains``, ``Equ
 The result, a Markdown document with one table row per mode, goes to stdout and to ``--out``.
 ``--records DIR`` also writes one record per mode to ``DIR/<id>@<version>.md``. A mode may be
 set to ``status: enabled`` only with a record made on real models (ADR-0004, enforced by
-tests/unit/test_mode_records.py). The record says which models produced it.
+tests/unit/test_mode_records.py). The record says which models produced it: the configured
+model and sampling settings of each agent, and the model names the provider reported (WP25).
+
+``--log FILE`` writes one JSON line per run, the run's reproducible record: mode, task, agent,
+input, state, output, usage, the error's type, failed checks and the task's ``RunRecord``. It
+holds no time, date or task id, so two runs that behave the same give identical logs.
+
+Replay (WP25): ``--replay-from LOG --replay-out FILE`` builds a task set from the tasks a log
+recorded, and exits. Each case keeps the task's agent and input, the recorded output (when
+the run completed) as its expected output, and the deterministic checks the task had in
+``--tasks``; the set adds ``EqualsExpected``, so a replay that answers differently is reported.
+Run it like any task set (``--tasks FILE``) against the modes to compare.
 
 On the sample config every agent uses the offline test model: such a run proves the harness,
 not a mode's quality. With a config whose agents use real providers, the script calls those
@@ -33,6 +46,7 @@ tests never do. Set ``PYDANTIC_AI_NO_VERSION_CHECK=1`` to keep an offline run fu
 from __future__ import annotations
 
 import argparse
+import json
 import re
 import statistics
 import sys
@@ -46,7 +60,7 @@ from typing import Any
 
 import yaml
 from pydantic import BaseModel
-from pydantic_evals import Dataset, increment_eval_metric, set_eval_attribute
+from pydantic_evals import Case, Dataset, increment_eval_metric, set_eval_attribute
 from pydantic_evals.evaluators import (
     Contains,
     Equals,
@@ -159,6 +173,7 @@ class ModelUse:
     provider: str
     access: str
     simulated: bool
+    settings: dict[str, Any]  # sampling settings sent with its requests (WP25)
 
 
 def mode_agents(mode: ModeDef, task_agents: Sequence[str]) -> list[str]:
@@ -176,6 +191,7 @@ def model_uses(mode: ModeDef, task_agents: Sequence[str], cfg: RuntimeConfig) ->
             continue  # its tasks fail, and the run says why
         provider = cfg.providers[agent.model_profile.partition("/")[0]]
         model = models.build(agent.model_profile, cfg)
+        settings = dict(models.sampling_settings(agent.model_profile, cfg, model))
         uses.append(
             ModelUse(
                 agent=agent_id,
@@ -183,6 +199,7 @@ def model_uses(mode: ModeDef, task_agents: Sequence[str], cfg: RuntimeConfig) ->
                 provider=provider.id,
                 access=provider.access_class,
                 simulated=model.system in SIMULATED_SYSTEMS,
+                settings=settings,
             )
         )
     return uses
@@ -203,6 +220,10 @@ class Run:
     seconds: float | None
     usage: dict[str, int]
     error: str | None = None
+    agent: str = ""
+    input: str = ""
+    output: str = ""
+    record: dict[str, Any] | None = None  # the task's RunRecord, as JSON (WP25)
 
 
 def make_task(
@@ -218,7 +239,7 @@ def make_task(
         nonlocal count
         count += 1
         started = time.monotonic()
-        state, error, output = _submit_and_wait(task, cfg, eng, mode_label, timeout)
+        state, error, output, record = _submit_and_wait(task, cfg, eng, mode_label, timeout)
         detail = f": {error}" if error else ""
         print(
             f"{mode_label} run {count}: {state} in {time.monotonic() - started:.1f}s{detail}",
@@ -227,6 +248,8 @@ def make_task(
         set_eval_attribute("state", state)
         if error:
             set_eval_attribute("error", error)
+        if record is not None:
+            set_eval_attribute("record", record)
         return output
 
     return run_task
@@ -234,23 +257,25 @@ def make_task(
 
 def _submit_and_wait(
     task: TaskInput, cfg: RuntimeConfig, eng: TaskEngine, mode_label: str, timeout: float
-) -> tuple[str, str | None, str]:
-    """Return the run's state, error and output; add its usage to the case's metrics."""
+) -> tuple[str, str | None, str, dict[str, Any] | None]:
+    """Return the run's state, error, output and record; add its usage to the case's
+    metrics."""
     request = TaskRequest(agent=task.agent, input=task.input, mode=mode_label)
     try:
         task_id = api.create(request, config=cfg, engine=eng).task_id
     except ConfigError as exc:
-        return FAILED, f"ConfigError: {exc}", ""
+        return FAILED, f"ConfigError: {exc}", "", None
     deadline = time.monotonic() + timeout
     while (status := api.status(task_id, engine=eng)).state in _PENDING:
         if time.monotonic() >= deadline:
             api.cancel(task_id, engine=eng)
-            return TIMED_OUT, None, ""
+            return TIMED_OUT, None, "", None
         time.sleep(POLL_SECONDS)
     result = api.result(task_id, engine=eng)
     for name, value in result.usage.items():
         increment_eval_metric(name, value)
-    return result.state.value, status.error, result.output or ""
+    record = result.record.model_dump(mode="json") if result.record else None
+    return result.state.value, status.error, result.output or "", record
 
 
 def runs_from(report: EvaluationReport) -> list[Run]:
@@ -269,6 +294,10 @@ def runs_from(report: EvaluationReport) -> list[Run]:
                 seconds=case.task_duration,
                 usage={name: int(value) for name, value in case.metrics.items()},
                 error=case.attributes.get("error"),
+                agent=case.inputs.agent,
+                input=case.inputs.input,
+                output=str(case.output or ""),
+                record=case.attributes.get("record"),
             )
         )
     for failure in report.failures:  # the task function itself raised
@@ -282,6 +311,8 @@ def runs_from(report: EvaluationReport) -> list[Run]:
                 seconds=None,
                 usage={},
                 error=failure.error_message,
+                agent=failure.inputs.agent,
+                input=failure.inputs.input,
             )
         )
     return runs
@@ -519,13 +550,35 @@ def _meta_lines(meta: Meta) -> list[str]:
     ]
 
 
+def _settings_text(settings: dict[str, Any]) -> str:
+    return ", ".join(f"{name} {value}" for name, value in sorted(settings.items()))
+
+
 def _models_line(uses: Sequence[ModelUse]) -> str:
     parts = [
         f"{u.agent}: {u.model} (provider {u.provider}, {u.access}"
+        + (f", {_settings_text(u.settings)}" if u.settings else "")
         + (", simulated)" if u.simulated else ")")
         for u in uses
     ]
     return "- Models: " + ("; ".join(parts) or "none")
+
+
+def reported_models(runs: Sequence[Run]) -> dict[str, list[str]]:
+    """The model names each agent's provider reported, over all runs, in first-seen order."""
+    reported: dict[str, list[str]] = {}
+    for run in runs:
+        for entry in (run.record or {}).get("agents", []):
+            names = reported.setdefault(entry["agent"], [])
+            names += [name for name in entry.get("reported", []) if name not in names]
+    return reported
+
+
+def _reported_line(runs: Sequence[Run]) -> str:
+    parts = [
+        f"{agent}: {', '.join(names) or 'none'}" for agent, names in reported_models(runs).items()
+    ]
+    return "- Reported models: " + ("; ".join(parts) or "none")
 
 
 def render_results(meta: Meta, evals: Sequence[ModeEval]) -> str:
@@ -541,9 +594,18 @@ def render_results(meta: Meta, evals: Sequence[ModeEval]) -> str:
         "## Models",
         "",
         *_table(
-            ("Mode", "Agent", "Model", "Provider", "Access", "Simulated"),
+            ("Mode", "Agent", "Model", "Reported", "Settings", "Provider", "Access", "Simulated"),
             [
-                [ev.label, u.agent, u.model, u.provider, u.access, "yes" if u.simulated else "no"]
+                [
+                    ev.label,
+                    u.agent,
+                    u.model,
+                    ", ".join(reported_models(ev.runs).get(u.agent, [])),
+                    _settings_text(u.settings),
+                    u.provider,
+                    u.access,
+                    "yes" if u.simulated else "no",
+                ]
                 for ev in evals
                 for u in ev.models
             ],
@@ -572,6 +634,7 @@ def render_record(meta: Meta, ev: ModeEval) -> str:
         f"- Status when run: {ev.mode.status}",
         *_meta_lines(meta),
         _models_line(ev.models),
+        _reported_line(ev.runs),
         f"- Simulated models: {ev.simulated}",
         f"- Completed runs: {s.completed}/{s.runs}",
         "",
@@ -592,6 +655,100 @@ def render_record(meta: Meta, ev: ModeEval) -> str:
         COLUMNS,
     ]
     return "\n".join(lines) + "\n"
+
+
+# -- run log and replay (WP25) -------------------------------------------------------------
+
+
+def log_entry(ev: ModeEval, run: Run) -> dict[str, Any]:
+    """One run's reproducible record: what it was given, what it did and what it ran on.
+
+    No time, date or task id: two runs that behave the same give the same entry.
+    """
+    return {
+        "mode": ev.label,
+        "task": run.task,
+        "run": run.name,
+        "agent": run.agent,
+        "input": run.input,
+        "state": run.state,
+        "passed": run.passed,
+        "failed_checks": run.failed_checks,
+        "output": run.output,
+        "usage": run.usage,
+        "error": _error_kind(run.error),
+        "record": run.record,
+    }
+
+
+def render_log(evals: Sequence[ModeEval]) -> str:
+    lines = [
+        json.dumps(log_entry(ev, run), sort_keys=True, ensure_ascii=False)
+        for ev in evals
+        for run in ev.runs
+    ]
+    return "".join(line + "\n" for line in lines)
+
+
+LOG_KEYS = ("task", "mode", "agent", "input", "state", "output")
+"""The log fields ``replay_set`` reads."""
+
+
+def read_log(path: Path) -> list[dict[str, Any]]:
+    try:
+        lines = path.read_text(encoding="utf-8").splitlines()
+        entries = [json.loads(line) for line in lines if line.strip()]
+    except (OSError, ValueError) as exc:
+        raise ConfigError(f"{path}: {exc}") from exc
+    for number, entry in enumerate(entries, start=1):
+        missing = [k for k in LOG_KEYS if not isinstance(entry, dict) or k not in entry]
+        if missing:
+            raise ConfigError(f"{path}: entry {number} lacks {', '.join(missing)}")
+    return entries
+
+
+def replay_set(entries: Sequence[dict[str, Any]], tasks: TaskSet | None = None) -> TaskSet:
+    """A task set built from logged runs: one case per task, from its first completed run in
+    the log (else its first run), with its agent and input, its output as the expected output
+    when the run completed, and the deterministic checks the task had in ``tasks``.
+    ``EqualsExpected`` applies to every case; a case from a run that did not complete is
+    checked only by those checks."""
+    checks = {case.name: case.evaluators for case in tasks.cases} if tasks else {}
+    chosen: dict[str, dict[str, Any]] = {}
+    for entry in entries:
+        name = entry["task"]
+        if name not in chosen or (
+            chosen[name]["state"] != COMPLETED and entry["state"] == COMPLETED
+        ):
+            chosen[name] = entry
+    cases: dict[str, Case[TaskInput, str, Any]] = {}
+    for name, entry in chosen.items():
+        completed = entry["state"] == COMPLETED
+        cases[name] = Case(
+            name=name,
+            inputs=TaskInput(agent=entry["agent"], input=entry["input"]),
+            expected_output=entry["output"] if completed else None,
+            metadata={"recorded_mode": entry["mode"], "recorded_state": entry["state"]},
+            evaluators=tuple(checks.get(name, ())),
+        )
+    shared = [*(tasks.evaluators if tasks else []), EqualsExpected()]
+    unique = list({repr(evaluator): evaluator for evaluator in shared}.values())
+    source = tasks.name if tasks and tasks.name else "log"
+    return TaskSet(name=f"replay of {source}", cases=list(cases.values()), evaluators=unique)
+
+
+def write_replay(log: Path, out: Path, tasks: TaskSet | None) -> int:
+    entries = read_log(log)
+    if tasks is not None:
+        known = {case.name for case in tasks.cases}
+        for name in sorted({entry["task"] for entry in entries} - known):
+            print(f"warning: task {name!r} is not in {tasks.name or 'the task set'}; "
+                  "its replay case has no checks of its own", file=sys.stderr)
+    replay = replay_set(entries, tasks)
+    out.parent.mkdir(parents=True, exist_ok=True)
+    replay.to_file(out, schema_path=None, custom_evaluator_types=[Matches])
+    print(f"wrote {len(replay.cases)} replay tasks to {_shown(out)}", file=sys.stderr)
+    return 0
 
 
 # -- command line ------------------------------------------------------------------------
@@ -654,17 +811,32 @@ def parse_args(argv: Sequence[str] | None) -> argparse.Namespace:
     )
     parser.add_argument("--out", type=Path, help="also write the result to this file")
     parser.add_argument("--records", type=Path, help="write DIR/<id>@<version>.md per mode")
+    parser.add_argument("--log", type=Path, help="write one JSON line per run to this file")
+    parser.add_argument(
+        "--replay-from", type=Path, help="build a replay task set from this run log, and exit"
+    )
+    parser.add_argument("--replay-out", type=Path, help="where --replay-from writes the set")
     args = parser.parse_args(argv)
     if args.repeat < 1:
         parser.error("--repeat must be at least 1")
     if args.timeout < 0:
         parser.error("--timeout must not be negative")
+    if (args.replay_from is None) != (args.replay_out is None):
+        parser.error("--replay-from and --replay-out go together")
     return args
 
 
 def main(argv: Sequence[str] | None = None) -> int:
     args = parse_args(argv)
     config_dir = args.config or config.config_dir()
+    if args.replay_from is not None:
+        try:  # the default task set is optional here: it only supplies the tasks' checks
+            named = args.tasks != DEFAULT_TASKS or args.tasks.exists()
+            tasks = load_tasks(args.tasks) if named else None
+            return write_replay(args.replay_from, args.replay_out, tasks)
+        except ConfigError as exc:
+            print(f"error: {exc}", file=sys.stderr)
+            return 2
     try:
         cfg = config.load(config_dir)
         tasks = load_tasks(args.tasks)
@@ -693,6 +865,9 @@ def main(argv: Sequence[str] | None = None) -> int:
         args.records.mkdir(parents=True, exist_ok=True)
         for ev in evals:
             (args.records / f"{ev.label}.md").write_text(render_record(meta, ev))
+    if args.log:
+        args.log.parent.mkdir(parents=True, exist_ok=True)
+        args.log.write_text(render_log(evals), encoding="utf-8")
     return 0
 
 
