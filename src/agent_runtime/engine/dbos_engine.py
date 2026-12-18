@@ -70,6 +70,7 @@ from agent_runtime.contracts import (
     TaskState,
     TaskStatus,
 )
+from agent_runtime.patterns import gate
 
 APP_NAME = "agent_runtime"
 QUEUE = "agent_runtime_tasks"
@@ -91,6 +92,14 @@ DEADLINE_SLACK_MS = 2000
 # Pinned so a client enqueues for the version the worker serves. Bump it when the workflow
 # code changes in a way that would break recovery of tasks already in flight.
 APP_VERSION = "2"  # 2: tool steps named after their entry (WP18)
+# Names the gate's recorded steps (WP22); changing it breaks recovery. Adding it needs no new
+# APP_VERSION: tasks of the older patterns record no such step. Upgrade every worker before
+# submitting execute_verify tasks, or an older worker fails them as an unknown pattern.
+GATE_STEP = "gate_step"
+
+# The verifier gate's checks and commit (patterns.gate), recorded as the step "gate_step".
+# Not retried: a failed check is a result, and a commit that raised must not run again.
+_gate_step = DBOS.step(name=GATE_STEP)(gate.run_step)
 
 # Set by DBOSEngine.start() before DBOS.launch(); read by the workflow.
 _agent_for: AgentFactory | None = None
@@ -109,7 +118,12 @@ async def run_task(run: dict[str, Any]) -> dict[str, Any]:
     usage = RunUsage()
     try:
         output, totals = await patterns.execute(
-            resolved, _agent_for, usage_limits=limits, usage=usage
+            resolved,
+            _agent_for,
+            usage_limits=limits,
+            usage=usage,
+            step=_gate_step,
+            task_id=DBOS.workflow_id,
         )
     except dbos_error.DBOSException:
         raise

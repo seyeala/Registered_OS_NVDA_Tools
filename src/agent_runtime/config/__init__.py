@@ -177,6 +177,7 @@ def load(directory: str | Path) -> RuntimeConfig:
     for mode in cfg.modes.values():
         errors += mode_role_errors(mode, cfg.agents)
         errors += budget_errors(mode)
+        errors += gate_errors(mode, cfg)
     for kind, entries in (("provider", cfg.providers), ("tool", cfg.tools)):
         for entry in entries.values():
             if entry.credential_ref:
@@ -253,6 +254,40 @@ def mode_role_errors(mode: ModeDef, agents: Mapping[str, AgentDef]) -> list[str]
             errors.append(f"{where}: agent must be an agent id, got {agent_id!r}")
         elif agent_id not in agents:
             errors.append(f"{where} names unknown agent {agent_id!r}")
+    return errors
+
+
+def gate_errors(mode: ModeDef, cfg: RuntimeConfig) -> list[str]:
+    """Problems with ``mode``'s verifier gate: only pattern ``execute_verify`` uses one, and its
+    checker must be a known agent whose tools only read (ADR-0011 layer 5)."""
+    where = f"mode '{mode.id}@{mode.version}'"
+    gate = mode.gate
+    if gate is None:
+        if mode.pattern == "execute_verify":
+            return [f"{where}: pattern 'execute_verify' needs a gate"]
+        return []
+    if mode.pattern != "execute_verify":
+        return [f"{where}: gate is used only by pattern 'execute_verify', not {mode.pattern!r}"]
+    errors: list[str] = []
+    ids = [check.id for check in gate.checks]
+    duplicates = sorted({i for i in ids if ids.count(i) > 1})
+    errors += [f"{where} gate.checks: duplicate id {i!r}" for i in duplicates]
+    if gate.checker is None:
+        return errors
+    checker = cfg.agents.get(gate.checker)
+    if checker is None:
+        return [*errors, f"{where} gate.checker names unknown agent {gate.checker!r}"]
+    if checker.output_schema is not None:
+        errors.append(
+            f"{where} gate.checker {checker.id!r} must not name an output_schema: "
+            "the gate gives the checker its verdict type"
+        )
+    errors += [
+        f"{where} gate.checker {checker.id!r} may only have read tools; "
+        f"{tool_id!r} has effects {cfg.tools[tool_id].effects!r}"
+        for tool_id in checker.tools
+        if tool_id in cfg.tools and cfg.tools[tool_id].effects != "read"
+    ]
     return errors
 
 

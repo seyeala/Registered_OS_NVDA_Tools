@@ -110,6 +110,7 @@ from agent_runtime.contracts import (
     TaskState,
     TaskStatus,
 )
+from agent_runtime.patterns import gate
 
 ADDRESS_ENV = "TEMPORAL_ADDRESS"
 NAMESPACE_ENV = "TEMPORAL_NAMESPACE"
@@ -162,6 +163,49 @@ ACTIVITY_CONFIG = ActivityConfig(
     retry_policy=RetryPolicy(maximum_attempts=ACTIVITY_ATTEMPTS),
 )
 
+# The verifier gate's checks and commit (patterns.gate) run as the activity "gate_step";
+# changing the name breaks recovery. A check gets its own timeout plus this margin.
+GATE_STEP = "gate_step"
+GATE_MARGIN_SECONDS = 60
+
+
+@activity.defn(name=GATE_STEP)
+async def gate_step_activity(
+    kind: str, spec: dict[str, Any], payload: dict[str, Any]
+) -> dict[str, Any]:
+    """Run one gate step. A failed check is a result; an error is final, as on DBOS (a
+    callable that raised, or a commit, must not run again). It heartbeats, so a lost worker is
+    noticed within HEARTBEAT_SECONDS and the step is retried; a commit may then run again."""
+    beat = asyncio.get_running_loop().create_task(_heartbeat())
+    try:
+        return await gate.run_step(kind, spec, payload)
+    except Exception as exc:
+        raise ApplicationError(str(exc), type=type(exc).__name__, non_retryable=True) from None
+    finally:
+        beat.cancel()
+
+
+async def _heartbeat() -> None:
+    while True:
+        activity.heartbeat()
+        await asyncio.sleep(HEARTBEAT_SECONDS / 2)
+
+
+async def _gate_step(kind: str, spec: dict[str, Any], payload: dict[str, Any]) -> dict[str, Any]:
+    """Workflow code: run a gate step as an activity, recorded in the history."""
+    if kind == "check":
+        seconds = spec["check"]["timeout_seconds"] + GATE_MARGIN_SECONDS
+    else:
+        seconds = ACTIVITY_MINUTES * SECONDS_PER_MINUTE
+    return await workflow.execute_activity(
+        gate_step_activity,
+        args=[kind, spec, payload],
+        start_to_close_timeout=timedelta(seconds=seconds),
+        heartbeat_timeout=timedelta(seconds=HEARTBEAT_SECONDS),
+        retry_policy=RetryPolicy(maximum_attempts=ACTIVITY_ATTEMPTS),
+    )
+
+
 # Set by TemporalEngine.start() before the worker runs; read by the workflow.
 _agent_for: AgentFactory | None = None
 
@@ -205,7 +249,12 @@ class RunTask:
             if _agent_for is None:
                 raise RuntimeError("worker not started: agents are not built")
             output, totals = await patterns.execute(
-                resolved, _agent_for, usage_limits=modes.usage_limits(resolved), usage=usage
+                resolved,
+                _agent_for,
+                usage_limits=modes.usage_limits(resolved),
+                usage=usage,
+                step=_gate_step,
+                task_id=workflow.info().workflow_id,
             )
         except Exception as exc:
             _publish(**{USAGE_MEMO: patterns.usage_totals(usage)})
@@ -464,6 +513,7 @@ class TemporalEngine:
             client,
             task_queue=self.task_queue,
             workflows=[RunTask],
+            activities=[gate_step_activity],
             plugins=plugins,
             identity=identity,
             sticky_queue_schedule_to_start_timeout=timedelta(seconds=STICKY_SECONDS),

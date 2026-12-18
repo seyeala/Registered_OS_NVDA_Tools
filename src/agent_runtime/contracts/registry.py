@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from typing import Any, Literal
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 
 class ModelEntry(BaseModel):
@@ -93,6 +93,50 @@ class ContextSettings(BaseModel):
     notes: bool = False
 
 
+# "pkg.module:function": a callable the gate imports by name.
+CALLABLE_PATTERN = r"^[A-Za-z_][\w]*(\.[A-Za-z_][\w]*)*:[A-Za-z_][\w]*$"
+
+
+class GateCheck(BaseModel):
+    """One deterministic check of a verifier gate (ADR-0011 layer 5): a command or a callable."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    id: str
+    # Command (argv, no shell) run in the gate's directory with the executor's output on stdin;
+    # exit status 0 passes and the end of its output is the report.
+    command: list[str] = []
+    # Or a "pkg.module:function" called with {task_id, input, output}; it returns a bool, a
+    # (passed, report) pair or a {"passed", "report"} mapping, and may be async.
+    call: str | None = Field(default=None, pattern=CALLABLE_PATTERN)
+    timeout_seconds: int = Field(default=300, ge=1)
+
+    @model_validator(mode="after")
+    def _one_kind(self) -> GateCheck:
+        if bool(self.command) == (self.call is not None):
+            raise ValueError("a gate check needs exactly one of 'command' and 'call'")
+        return self
+
+
+class GateSettings(BaseModel):
+    """The verifier gate of pattern ``execute_verify`` (ADR-0011 layer 5)."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    checks: list[GateCheck] = []
+    # Agent id of the checker run after the checks pass; it may have read tools only.
+    checker: str | None = None
+    checklist: list[str] = []  # what the checker must confirm
+    # Times the executor may revise its output after a failed check or a REVISE verdict.
+    max_retries: int = Field(default=2, ge=0)
+    # "pkg.module:function" run once, after APPROVE, with {task_id, input, output}. It runs as
+    # a recorded step but may run again if the worker stops during it: make it idempotent,
+    # keyed by task_id.
+    commit: str | None = Field(default=None, pattern=CALLABLE_PATTERN)
+    # Env var naming the directory check commands run in; unset: the worker's directory.
+    cwd_env: str | None = None
+
+
 class ModeDef(BaseModel):
     id: str
     version: int = 1
@@ -100,6 +144,7 @@ class ModeDef(BaseModel):
     roles: dict[str, dict[str, Any]] = {}
     budgets: dict[str, float] = {}
     context: ContextSettings = ContextSettings()
+    gate: GateSettings | None = None  # used by pattern ``execute_verify``
     overridable: list[str] = []
     status: str = "proposed"
 

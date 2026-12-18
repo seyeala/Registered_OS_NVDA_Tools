@@ -9,6 +9,10 @@ The limits cap the whole task, not each agent run. With no limits given, a task 
 most ``DEFAULT_REQUEST_LIMIT`` model requests across all its agents. The engine passes the limits
 built from the mode's ``budgets`` (``modes.usage_limits``).
 
+A pattern that does I/O outside an agent run (the verifier gate's checks and commit) calls
+``gate_step``. The engine passes ``step``, which runs it as a recorded step (DBOS step,
+Temporal activity), and the ``task_id``; without them the step runs directly.
+
 A pattern may register a ``check`` that rejects a run it cannot execute (a missing role, a
 parameter out of range). Engines call ``check`` before they accept a task, so such a task is
 refused at submission instead of failing on the worker.
@@ -18,7 +22,7 @@ from __future__ import annotations
 
 import dataclasses
 import json
-from collections.abc import Callable, Iterator
+from collections.abc import Awaitable, Callable, Iterator
 from contextlib import contextmanager
 from contextvars import ContextVar
 from typing import Any
@@ -37,17 +41,21 @@ from agent_runtime.contracts import (
     RuntimeConfig,
     TaskEngine,
 )
+from agent_runtime.patterns import gate
 
 __all__ = [
     "DEFAULT_REQUEST_LIMIT",
     "Check",
+    "Step",
     "agent_factory",
     "check",
     "execute",
+    "gate_step",
     "get",
     "names",
     "register",
     "run_agent",
+    "run_agent_output",
     "task_usage",
     "usage_totals",
 ]
@@ -60,6 +68,11 @@ _CHECKS: dict[str, Check] = {}
 # The usage and limits shared by every agent run of the task in progress (see task_usage).
 _usage: ContextVar[RunUsage | None] = ContextVar("agent_runtime_task_usage", default=None)
 _limits: ContextVar[UsageLimits | None] = ContextVar("agent_runtime_task_limits", default=None)
+
+# Runs one gate step (kind, spec, payload) -> result; see gate_step. Results are JSON objects.
+Step = Callable[[str, dict[str, Any], dict[str, Any]], Awaitable[dict[str, Any]]]
+_step: ContextVar[Step | None] = ContextVar("agent_runtime_gate_step", default=None)
+_task_id: ContextVar[str | None] = ContextVar("agent_runtime_task_id", default=None)
 
 # Always reported, so a TaskResult has the same keys whatever the provider returns.
 _CORE_USAGE = ("requests", "tool_calls", "input_tokens", "output_tokens")
@@ -157,19 +170,43 @@ async def run_agent(
     Patterns must run agents one after another, never concurrently: durable engines replay a
     workflow's steps in the order they started.
     """
+    output = await run_agent_output(agent, prompt, usage_limits=usage_limits)
+    return output if isinstance(output, str) else json.dumps(output, ensure_ascii=False)
+
+
+async def run_agent_output(
+    agent: Any,
+    prompt: str,
+    *,
+    usage_limits: UsageLimits | None = None,
+    output_type: Any = None,
+) -> Any:
+    """``run_agent``, but return the output as it is; ``output_type`` replaces the agent's
+    output type for this run (the gate's typed verdict)."""
+    kwargs = {} if output_type is None else {"output_type": output_type}
     try:
         result = await agent.run(
             prompt,
             usage=_usage.get(),
             usage_limits=usage_limits if usage_limits is not None else _limits.get(),
+            **kwargs,
         )
     except OutputRetriesExceeded as exc:
         detailed = _with_last_error(exc)
         if detailed is None:
             raise
         raise detailed from exc
-    output = result.output
-    return output if isinstance(output, str) else json.dumps(output, ensure_ascii=False)
+    return result.output
+
+
+async def gate_step(kind: str, spec: dict[str, Any], payload: dict[str, Any]) -> dict[str, Any]:
+    """Run one gate step (``gate.run_step``) through the engine's recorded step, so a
+    recovered task replays its result; ``payload`` gains the task's ``task_id``."""
+    payload = {**payload, "task_id": _task_id.get()}
+    step = _step.get()
+    if step is None:
+        return await gate.run_step(kind, spec, payload)
+    return await step(kind, spec, payload)
 
 
 def _with_last_error(exc: OutputRetriesExceeded) -> OutputRetriesExceeded | None:
@@ -203,18 +240,31 @@ async def execute(
     *,
     usage_limits: UsageLimits | None = None,
     usage: RunUsage | None = None,
+    step: Step | None = None,
+    task_id: str | None = None,
 ) -> tuple[str, dict[str, int]]:
     """Run the mode's pattern with one shared usage; return its output and usage totals.
 
     ``usage_limits`` applies to the whole task, across every child agent; without it, the
     task may make ``DEFAULT_REQUEST_LIMIT`` requests in all. Pass ``usage`` to read what the
-    task spent when the pattern raises, for example on hitting a limit.
+    task spent when the pattern raises, for example on hitting a limit. ``step`` runs the
+    pattern's gate steps as recorded steps, and ``task_id`` is passed to them (``gate_step``).
     """
     pattern = get(run.mode.pattern)
-    with task_usage(usage_limits, usage) as usage, context.use(run.mode.context):
-        output = await pattern(run, agent_for)
+    step_token = _step.set(step)
+    task_token = _task_id.set(task_id)
+    try:
+        with task_usage(usage_limits, usage) as usage, context.use(run.mode.context):
+            output = await pattern(run, agent_for)
+    finally:
+        _task_id.reset(task_token)
+        _step.reset(step_token)
     return output, usage_totals(usage)
 
 
 # Register the built-in patterns.
-from agent_runtime.patterns import plan_execute_review, single  # noqa: E402,F401
+from agent_runtime.patterns import (  # noqa: E402,F401
+    execute_verify,
+    plan_execute_review,
+    single,
+)

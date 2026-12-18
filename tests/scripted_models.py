@@ -15,6 +15,10 @@
 - ``reporter`` returns a structured output (for an agent whose schema is ``REPORT_SCHEMA``):
   a valid report when its prompt contains ``valid``, otherwise ``{"verdict": "MAYBE"}`` (not in
   the enum, and ``findings`` missing) every time it is asked.
+- ``fixer`` (a gate's executor) replies ``result v1``, or ``result v<N+1>`` when asked to revise
+  ``result v<N>``.
+- ``verifier``, ``strict`` and ``escalator`` are gate checkers (typed verdict, WP22): they
+  answer ``APPROVE``; ``REVISE`` with finding ``FINDING``; ``ESCALATE`` with ``FINDING``.
 
 Every call is appended to ``CALLS`` as the script's name, so tests can count role calls.
 The adapter builds the script named by the model entry's ``id``.
@@ -151,6 +155,34 @@ def reporter(messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
     return ModelResponse(parts=[ToolCallPart(tool, report)])
 
 
+def fixer(messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
+    previous = re.search(r"Your previous result:\nresult v(\d+)", last_prompt(messages))
+    version = int(previous.group(1)) + 1 if previous else 1
+    return _reply("fixer", f"result v{version}")
+
+
+FINDING = "the result does not cite its source"
+
+
+def _verdict(name: str, info: AgentInfo, verdict: str) -> ModelResponse:
+    CALLS.append(name)
+    findings = [] if verdict == "APPROVE" else [FINDING]
+    args = {"verdict": verdict, "findings": findings}
+    return ModelResponse(parts=[ToolCallPart(info.output_tools[0].name, args)])
+
+
+def verifier(messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
+    return _verdict("verifier", info, "APPROVE")
+
+
+def strict(messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
+    return _verdict("strict", info, "REVISE")
+
+
+def escalator(messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
+    return _verdict("escalator", info, "ESCALATE")
+
+
 SCRIPTS: dict[str, Script] = {
     "planner": planner,
     "writer": writer,
@@ -161,6 +193,10 @@ SCRIPTS: dict[str, Script] = {
     "clerk": clerk,
     "looper": looper,
     "reporter": reporter,
+    "fixer": fixer,
+    "verifier": verifier,
+    "strict": strict,
+    "escalator": escalator,
 }
 
 

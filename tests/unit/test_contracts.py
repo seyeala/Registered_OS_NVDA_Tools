@@ -12,6 +12,8 @@ from agent_runtime.contracts import (
     AgentDef,
     ArtifactRef,
     ContextSettings,
+    GateCheck,
+    GateSettings,
     ModeDef,
     ModelEntry,
     PendingApproval,
@@ -66,6 +68,15 @@ VALID: list[BaseModel] = [
     ModelEntry(id_env="NVIDIA_CHAT_MODEL", capabilities=["chat"]),
     ContextSettings(mask_after=3, notes=True),
     AciSettings(root_env="WORKSPACE_ROOT", check=["make", "lint"], max_lines=50),
+    GateCheck(id="tests", command=["pytest", "-q"], timeout_seconds=120),
+    GateSettings(
+        checks=[GateCheck(id="schema", call="pkg.checks:schema_ok")],
+        checker="demo.checker",
+        checklist=["cites sources"],
+        max_retries=1,
+        commit="pkg.commits:publish",
+        cwd_env="WORKSPACE_ROOT",
+    ),
     ProviderProfile(
         id="nvidia-catalog",
         adapter="openai-compatible",
@@ -116,6 +127,12 @@ INVALID: list[tuple[type[BaseModel], dict]] = [
     (ContextSettings, {"mask_afer": 3}),  # a misspelt setting is refused, not ignored
     (AciSettings, {"root_env": "R", "max_lines": 0}),
     (AciSettings, {"root": "/srv"}),  # root_env is required; a literal root is not a setting
+    (GateCheck, {"id": "c"}),  # a check needs a command or a call
+    (GateCheck, {"id": "c", "command": ["true"], "call": "pkg.m:f"}),  # not both
+    (GateCheck, {"id": "c", "call": "pkg.m"}),  # a call is "pkg.module:function"
+    (GateSettings, {"max_retries": -1}),
+    (GateSettings, {"commit": "not a callable"}),
+    (GateSettings, {"escalation": "ask"}),  # WP23; refused until then, not ignored
     (ProviderProfile, {"id": "p", "adapter": "x", "access_class": "free"}),
     (ToolEntry, {"id": "t", "kind": "rest", "effects": "read"}),
     (AgentDef, {"id": "a", "model_profile": "p/chat"}),
