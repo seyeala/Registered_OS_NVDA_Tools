@@ -145,6 +145,9 @@ class ModeDef(BaseModel):
     budgets: dict[str, float] = {}
     context: ContextSettings = ContextSettings()
     gate: GateSettings | None = None  # used by pattern ``execute_verify``
+    # What the gate does when its checker escalates or its retries run out (ADR-0011 layer 7):
+    # ``off`` fails the task; ``ask`` waits for a person to answer (``api.approve``).
+    escalation: Literal["off", "ask"] = "off"
     overridable: list[str] = []
     status: str = "proposed"
 

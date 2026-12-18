@@ -51,6 +51,7 @@ def approve(
     *,
     approve: Iterable[str] = (),
     deny: Iterable[str] = (),
+    answer: str | None = None,
     engine: TaskEngine,
 ) -> TaskStatus:
     """Approve and deny the pending tool calls of a waiting task, by tool call id.
@@ -59,11 +60,18 @@ def approve(
     is final: the calls leave ``pending_approvals`` at once and deciding them again fails.
     Returns the status right after the decision is sent; the task picks it up and moves on
     shortly, so ``last_progress`` can lag behind for a moment.
+
+    A task whose verifier gate escalated (mode setting ``escalation: ask``) waits on one call,
+    ``escalation-<n>`` with tool name ``gate.escalate``; its ``args`` hold the question. Deny it
+    to fail the task; approve it without ``answer`` to accept the output as it is; approve it
+    with ``answer`` to have the executor revise the output with that answer.
     """
+    if answer is not None and not answer.strip():
+        raise ApprovalError("an answer must not be blank; leave it out to accept the output")
     approved, denied = list(approve), list(deny)
     both = sorted(set(approved) & set(denied))
     if both:
         raise ApprovalError(f"tool calls {both} are both approved and denied")
     decisions = {call_id: True for call_id in approved} | {call_id: False for call_id in denied}
-    engine.approve(task_id, decisions)
+    engine.approve(task_id, decisions, answer)
     return engine.status(task_id)

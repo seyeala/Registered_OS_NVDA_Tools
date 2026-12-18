@@ -74,6 +74,7 @@ from pydantic_ai.durable_exec.temporal import (
     resolve_external_event,
 )
 from pydantic_ai.exceptions import UsageLimitExceeded
+from pydantic_ai.external_events import ExternalEventError
 from pydantic_core import to_jsonable_python
 from temporalio import activity, workflow
 from temporalio.api.enums.v1 import TaskQueueType
@@ -111,6 +112,7 @@ from agent_runtime.contracts import (
     TaskStatus,
 )
 from agent_runtime.patterns import gate
+from agent_runtime.patterns.execute_verify import ESCALATION_TOOL
 
 ADDRESS_ENV = "TEMPORAL_ADDRESS"
 NAMESPACE_ENV = "TEMPORAL_NAMESPACE"
@@ -135,6 +137,9 @@ EXTERNAL_EVENT_SIGNAL = "pydantic_ai__external_event"
 # Names the handler's activity (agent__{agent}__capability__approval__ask) and the wait. Changing
 # it breaks recovery of tasks that are waiting.
 APPROVAL_WAIT = "approval"
+# approve() answers the gate's escalation wait (WP23) with this signal: {"token", "payload"}.
+# Changing it breaks recovery of tasks waiting on a person.
+ESCALATION_ANSWER_SIGNAL = "agent_rt.escalation_answered"
 APPROVAL_TIMEOUT_ENV = "AGENT_RT_APPROVAL_TIMEOUT_SECONDS"
 DEFAULT_APPROVAL_TIMEOUT_SECONDS = 24 * 60 * 60
 SECONDS_PER_MINUTE = 60  # max_minutes -> workflow execution timeout
@@ -208,6 +213,7 @@ async def _gate_step(kind: str, spec: dict[str, Any], payload: dict[str, Any]) -
 
 # Set by TemporalEngine.start() before the worker runs; read by the workflow.
 _agent_for: AgentFactory | None = None
+_approval_timeout: float = DEFAULT_APPROVAL_TIMEOUT_SECONDS
 
 logger = logging.getLogger(__name__)
 
@@ -226,6 +232,8 @@ class RunTask:
     def __init__(self) -> None:
         self.waits = 0  # approval waits in progress (set by _ApprovalWait)
         self.requests: set[str] = set()  # tokens already published
+        self.escalation: str | None = None  # token of the escalation wait in progress
+        self.answer: dict[str, Any] | None = None  # the reply to that wait, once signalled
 
     @workflow.run
     async def run(self, run: dict[str, Any]) -> dict[str, Any]:
@@ -255,6 +263,7 @@ class RunTask:
                 usage=usage,
                 step=_gate_step,
                 task_id=workflow.info().workflow_id,
+                escalate=self._escalate,
             )
         except Exception as exc:
             _publish(**{USAGE_MEMO: patterns.usage_totals(usage)})
@@ -266,6 +275,51 @@ class RunTask:
             raise
         _publish(**{PROGRESS_MEMO: "finished"})
         return {"output": output, "usage": totals}
+
+    async def _escalate(self, request: dict[str, Any]) -> dict[str, Any]:
+        """The gate's question to a person (mode ``escalation: ask``), as a durable wait.
+
+        Workflow code, with no activity: the token comes from ``workflow.uuid4``, the request
+        is published in the memo like an approval request (so the task is ``waiting`` and
+        ``approve()`` decides it), and the reply is the signal ESCALATION_ANSWER_SIGNAL, which
+        the history records. No reply within the approval timeout fails the task; a cancel
+        interrupts the wait.
+        """
+        token = f"{workflow.info().workflow_id}:{workflow.uuid4().hex}"
+        self.escalation, self.answer = token, None
+        _publish(
+            **{
+                PROGRESS_MEMO: f"waiting for a person: {request['question']}",
+                APPROVAL_MEMO: {"token": token, "calls": request["calls"]},
+            }
+        )
+        try:
+            await workflow.wait_condition(
+                lambda: self.answer is not None,
+                timeout=timedelta(seconds=_approval_timeout),
+                timeout_summary="escalation",
+            )
+        except TimeoutError:
+            raise ExternalEventError(
+                f"no answer to the escalation within {_approval_timeout:g} seconds"
+            ) from None
+        finally:
+            self.escalation = None
+        answer, self.answer = self.answer, None
+        _publish(**{APPROVAL_MEMO: None, PROGRESS_MEMO: "a person answered; running"})
+        return answer or {}
+
+    @workflow.signal(name=ESCALATION_ANSWER_SIGNAL)
+    def escalation_answered(self, message: dict[str, Any]) -> None:
+        """The reply to the escalation wait in progress; any other, or a second, is ignored."""
+        payload = message.get("payload")
+        if (
+            self.escalation is not None
+            and message.get("token") == self.escalation
+            and self.answer is None
+            and isinstance(payload, dict)
+        ):
+            self.answer = payload
 
     @workflow.signal(name=APPROVAL_REQUESTED_SIGNAL)
     def approval_requested(self, request: dict[str, Any]) -> None:
@@ -493,7 +547,8 @@ class TemporalEngine:
     def start(self) -> None:
         """Connect, build all agents, and serve the task queue until ``shutdown()``. Returns
         once the server sees the worker poll; raises if it cannot start."""
-        global _agent_for
+        global _agent_for, _approval_timeout
+        _approval_timeout = self.approval_timeout
         # Agents are built here, from the config, not at import; the unsandboxed workflow
         # uses these same objects.
         _agent_for = patterns.agent_factory(self.config, self)
@@ -686,10 +741,14 @@ class TemporalEngine:
             if not event.HasField("workflow_execution_signaled_event_attributes"):
                 continue
             signal = event.workflow_execution_signaled_event_attributes
-            if signal.signal_name != EXTERNAL_EVENT_SIGNAL:
+            if signal.signal_name == EXTERNAL_EVENT_SIGNAL:
+                key, value = "event_key", event_key
+            elif signal.signal_name == ESCALATION_ANSWER_SIGNAL:
+                key, value = "token", token
+            else:
                 continue
             values = await self._client.data_converter.decode(signal.input.payloads)
-            if values and isinstance(values[0], dict) and values[0].get("event_key") == event_key:
+            if values and isinstance(values[0], dict) and values[0].get(key) == value:
                 return True
         return False
 
@@ -738,16 +797,23 @@ class TemporalEngine:
             usage = snap.memo.get(USAGE_MEMO) or {}
         return TaskResult(task_id=task_id, state=state, output=output, usage=usage)
 
-    def approve(self, task_id: str, decisions: Mapping[str, bool]) -> None:
+    def approve(
+        self, task_id: str, decisions: Mapping[str, bool], answer: str | None = None
+    ) -> None:
         """Approve (``True``) or deny (``False``) every pending tool call of a waiting task.
+
+        ``answer`` is given only to a task waiting on a person (an escalation call, tool name
+        ``gate.escalate``): it goes to the gate with the decision.
 
         A decision is final. Once it is sent the task no longer lists the calls as pending,
         and a second ``approve`` for the same wait fails, even before a worker has picked up
         the first. Only two calls at the same moment can both pass; the first one recorded wins.
         """
-        self._run(self._approve(task_id, decisions))
+        self._run(self._approve(task_id, decisions, answer))
 
-    async def _approve(self, task_id: str, decisions: Mapping[str, bool]) -> None:
+    async def _approve(
+        self, task_id: str, decisions: Mapping[str, bool], answer: str | None
+    ) -> None:
         snap = await self._snapshot(task_id)  # raises KeyError for an unknown id
         approval = snap.approval
         if approval is None:
@@ -772,10 +838,24 @@ class TemporalEngine:
                 f"approve or deny every pending tool call of task {task_id!r}; "
                 f"undecided: {undecided}"
             )
-        answer = {"approvals": {call_id: bool(decisions[call_id]) for call_id in pending}}
+        escalation = all(call["tool_name"] == ESCALATION_TOOL for call in approval["calls"])
+        if answer is not None and not escalation:
+            raise ApprovalError(
+                f"task {task_id!r} waits for tool approvals, not for an answer to an "
+                "escalation; approve or deny its calls without an answer"
+            )
+        payload: dict[str, Any] = {
+            "approvals": {call_id: bool(decisions[call_id]) for call_id in pending}
+        }
         assert self._client is not None
         try:
-            await resolve_external_event(self._client, approval["token"], answer)
+            if escalation:
+                payload["answer"] = answer
+                await self._client.get_workflow_handle(task_id).signal(
+                    ESCALATION_ANSWER_SIGNAL, {"token": approval["token"], "payload": payload}
+                )
+            else:
+                await resolve_external_event(self._client, approval["token"], payload)
         except RPCError as exc:
             if exc.status != RPCStatusCode.NOT_FOUND:
                 raise

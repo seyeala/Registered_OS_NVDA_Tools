@@ -90,6 +90,7 @@ def test_approve_a_waiting_task(
         ([task_id, "--approve", "nope"], "has no pending tool call 'nope'"),
         ([task_id], "undecided: ["),
         ([task_id, "--approve", call_id, "--deny", call_id], "both approved and denied"),
+        ([task_id, "--approve", call_id, "--answer", "yes"], "not for an answer"),  # WP23
     ]:
         out = runner.invoke(app, ["approve", *args])
         assert out.exit_code == 1, out.output

@@ -19,6 +19,7 @@
   ``result v<N>``.
 - ``verifier``, ``strict`` and ``escalator`` are gate checkers (typed verdict, WP22): they
   answer ``APPROVE``; ``REVISE`` with finding ``FINDING``; ``ESCALATE`` with ``FINDING``.
+  ``deferrer`` escalates ``result v1`` and approves any later version (WP23).
 
 Every call is appended to ``CALLS`` as the script's name, so tests can count role calls.
 The adapter builds the script named by the model entry's ``id``.
@@ -183,6 +184,11 @@ def escalator(messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
     return _verdict("escalator", info, "ESCALATE")
 
 
+def deferrer(messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
+    first = "Result to verify:\nresult v1\n" in last_prompt(messages)
+    return _verdict("deferrer", info, "ESCALATE" if first else "APPROVE")
+
+
 SCRIPTS: dict[str, Script] = {
     "planner": planner,
     "writer": writer,
@@ -197,6 +203,7 @@ SCRIPTS: dict[str, Script] = {
     "verifier": verifier,
     "strict": strict,
     "escalator": escalator,
+    "deferrer": deferrer,
 }
 
 

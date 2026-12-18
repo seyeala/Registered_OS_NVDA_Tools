@@ -120,13 +120,20 @@ def build_server(
 
     @server.tool(name="agent_task.approve")
     def approve(
-        task_id: str, approve: list[str] | None = None, deny: list[str] | None = None
+        task_id: str,
+        approve: list[str] | None = None,
+        deny: list[str] | None = None,
+        answer: str | None = None,
     ) -> TaskStatus:
         """Approve or deny, by tool_call_id, the pending_approvals of a task in state waiting.
         Every pending call must be approved or denied. A decision is final. Returns the task's
-        status."""
+        status. A call with tool_name gate.escalate asks a person a question (in its args):
+        deny it to fail the task, approve it to accept the output, or approve it with an
+        answer to have the output revised with that answer."""
         return call(
-            lambda: api.approve(task_id, approve=approve or [], deny=deny or [], engine=eng)
+            lambda: api.approve(
+                task_id, approve=approve or [], deny=deny or [], answer=answer, engine=eng
+            )
         )
 
     return server

@@ -77,6 +77,7 @@ VALID: list[BaseModel] = [
         commit="pkg.commits:publish",
         cwd_env="WORKSPACE_ROOT",
     ),
+    ModeDef(id="verify", pattern="execute_verify", gate=GateSettings(), escalation="ask"),
     ProviderProfile(
         id="nvidia-catalog",
         adapter="openai-compatible",
@@ -132,7 +133,8 @@ INVALID: list[tuple[type[BaseModel], dict]] = [
     (GateCheck, {"id": "c", "call": "pkg.m"}),  # a call is "pkg.module:function"
     (GateSettings, {"max_retries": -1}),
     (GateSettings, {"commit": "not a callable"}),
-    (GateSettings, {"escalation": "ask"}),  # WP23; refused until then, not ignored
+    (GateSettings, {"escalation": "ask"}),  # a mode setting (WP23), not a gate setting
+    (ModeDef, {"id": "m", "pattern": "execute_verify", "escalation": "yes"}),
     (ProviderProfile, {"id": "p", "adapter": "x", "access_class": "free"}),
     (ToolEntry, {"id": "t", "kind": "rest", "effects": "read"}),
     (AgentDef, {"id": "a", "model_profile": "p/chat"}),

@@ -91,15 +91,20 @@ def approve_cmd(
     deny: Annotated[
         list[str] | None, typer.Option("--deny", help="Tool call id to deny (repeatable)")
     ] = None,
+    answer: Annotated[
+        str | None, typer.Option("--answer", help="Your answer to an escalation")
+    ] = None,
 ) -> None:
     """Approve or deny the pending tool calls of a waiting task; prints its status.
 
     Every call listed in the task's pending_approvals must be approved or denied. A decision
-    is final; the task continues once its worker picks it up.
+    is final; the task continues once its worker picks it up. An escalation (tool name
+    gate.escalate) takes an --answer: approve with one to have the output revised, without one
+    to accept it; deny to fail the task.
     """
     _run(
         lambda cfg, eng: api.approve(
-            task_id, approve=approve or [], deny=deny or [], engine=eng
+            task_id, approve=approve or [], deny=deny or [], answer=answer, engine=eng
         )
     )
 

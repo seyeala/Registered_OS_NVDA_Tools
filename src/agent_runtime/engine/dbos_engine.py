@@ -56,6 +56,7 @@ from pydantic_ai.durable_exec.dbos import (
     resolve_external_event,
 )
 from pydantic_ai.exceptions import UsageLimitExceeded
+from pydantic_ai.external_events import external_event_scope, wait_for_external_event
 from pydantic_core import to_jsonable_python
 
 from agent_runtime import modes, patterns
@@ -71,6 +72,7 @@ from agent_runtime.contracts import (
     TaskStatus,
 )
 from agent_runtime.patterns import gate
+from agent_runtime.patterns.execute_verify import ESCALATION_TOOL
 
 APP_NAME = "agent_runtime"
 QUEUE = "agent_runtime_tasks"
@@ -101,8 +103,39 @@ GATE_STEP = "gate_step"
 # Not retried: a failed check is a result, and a commit that raised must not run again.
 _gate_step = DBOS.step(name=GATE_STEP)(gate.run_step)
 
+# Names the escalation wait's recorded steps (WP23): "agent_runtime.gate__external_event.
+# escalation" and ".ask". Changing either breaks recovery of tasks waiting on a person.
+ESCALATION_UNIT = "agent_runtime.gate"
+ESCALATION_WAIT = "escalation"
+_escalation_waiter = DBOSDurability(name=ESCALATION_UNIT).external_event_waiter()
+
 # Set by DBOSEngine.start() before DBOS.launch(); read by the workflow.
 _agent_for: AgentFactory | None = None
+_approval_timeout: float = DEFAULT_APPROVAL_TIMEOUT_SECONDS
+
+
+async def _escalate(request: dict[str, Any]) -> dict[str, Any]:
+    """The gate's question to a person (mode ``escalation: ask``), as a durable wait.
+
+    Published like an approval request, so the task is ``waiting`` with the escalation call
+    pending and ``approve()`` decides it. Workflow code: the wait's key, ``ask`` and the reply
+    are recorded, so a recovered task neither asks again nor loses a reply sent while no
+    worker ran. No reply within the approval timeout, or a cancel, fails the task.
+    """
+    calls = request["calls"]
+
+    async def ask(token: str) -> None:  # runs in the recorded step "...escalation.ask"
+        await DBOS.set_event_async(PROGRESS_EVENT, f"waiting for a person: {request['question']}")
+        await DBOS.set_event_async(APPROVAL_EVENT, {"token": token, "calls": calls})
+        return None
+
+    with external_event_scope(_escalation_waiter):
+        reply = await wait_for_external_event(
+            ESCALATION_WAIT, ask=ask, timeout=timedelta(seconds=_approval_timeout)
+        )
+    await DBOS.set_event_async(APPROVAL_EVENT, None)
+    await DBOS.set_event_async(PROGRESS_EVENT, "a person answered; running")
+    return reply if isinstance(reply, dict) else {}
 
 
 @DBOS.workflow(name=WORKFLOW_NAME)
@@ -124,6 +157,7 @@ async def run_task(run: dict[str, Any]) -> dict[str, Any]:
             usage=usage,
             step=_gate_step,
             task_id=DBOS.workflow_id,
+            escalate=_escalate,
         )
     except dbos_error.DBOSException:
         raise
@@ -284,7 +318,8 @@ class DBOSEngine:
 
     def start(self) -> None:
         """Create DBOS, build all agents, launch, and start serving the task queue."""
-        global _agent_for
+        global _agent_for, _approval_timeout
+        _approval_timeout = self.approval_timeout
         DBOS(
             config={
                 "name": APP_NAME,
@@ -424,8 +459,13 @@ class DBOSEngine:
             usage=usage,
         )
 
-    def approve(self, task_id: str, decisions: Mapping[str, bool]) -> None:
+    def approve(
+        self, task_id: str, decisions: Mapping[str, bool], answer: str | None = None
+    ) -> None:
         """Approve (``True``) or deny (``False``) every pending tool call of a waiting task.
+
+        ``answer`` is given only to a task waiting on a person (an escalation call, tool name
+        ``gate.escalate``): it goes to the gate with the decision.
 
         A decision is final. Once it is sent the task no longer lists the calls as pending,
         and a second ``approve`` for the same wait fails, even before a worker has picked up
@@ -457,8 +497,18 @@ class DBOSEngine:
                 f"approve or deny every pending tool call of task {task_id!r}; "
                 f"undecided: {undecided}"
             )
-        answer = {"approvals": {call_id: bool(decisions[call_id]) for call_id in pending}}
-        asyncio.run(resolve_external_event(approval["token"], answer, client=self.client))
+        escalation = all(call["tool_name"] == ESCALATION_TOOL for call in approval["calls"])
+        if answer is not None and not escalation:
+            raise ApprovalError(
+                f"task {task_id!r} waits for tool approvals, not for an answer to an "
+                "escalation; approve or deny its calls without an answer"
+            )
+        payload: dict[str, Any] = {
+            "approvals": {call_id: bool(decisions[call_id]) for call_id in pending}
+        }
+        if escalation:
+            payload["answer"] = answer
+        asyncio.run(resolve_external_event(approval["token"], payload, client=self.client))
         # Then mark the wait decided. In this order a failed send leaves the wait open.
         self.client.update_workflow_attributes(
             task_id, {DECIDED_ATTRIBUTE: approval["token"]}, merge=True

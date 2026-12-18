@@ -7,7 +7,7 @@ import sys
 import time
 from collections.abc import Iterator
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 
 import pytest
 from pydantic_ai import Agent
@@ -20,6 +20,7 @@ from agent_runtime.contracts import (
     GateCheck,
     GateSettings,
     ModeDef,
+    PendingApproval,
     ResolvedRun,
     RuntimeConfig,
     ToolEntry,
@@ -283,7 +284,9 @@ def test_a_broken_callable_is_a_config_error(call: str, message: str) -> None:
 
 
 def _config(
-    gate_settings: GateSettings | None, pattern: str = "execute_verify"
+    gate_settings: GateSettings | None,
+    pattern: str = "execute_verify",
+    escalation: Literal["off", "ask"] = "off",
 ) -> RuntimeConfig:
     tools = {
         "r": ToolEntry(id="r", kind="python", target="m:f", effects="read"),
@@ -294,7 +297,7 @@ def _config(
         "typed": AgentDef(id="typed", instructions="x", model_profile="p/c", output_schema="s"),
         "writer": AgentDef(id="writer", instructions="x", model_profile="p/c", tools=["r", "w"]),
     }
-    mode = ModeDef(id="v", pattern=pattern, gate=gate_settings)
+    mode = ModeDef(id="v", pattern=pattern, gate=gate_settings, escalation=escalation)
     return RuntimeConfig(providers={}, tools=tools, agents=agents, modes={"v@1": mode})
 
 
@@ -324,3 +327,139 @@ def test_load_refuses_a_bad_gate(
     cfg = _config(settings, pattern)
     (error,) = config.gate_errors(cfg.modes["v@1"], cfg)
     assert message in error
+
+
+def test_load_takes_escalation_ask_only_on_the_gate_pattern() -> None:
+    cfg = _config(GateSettings(), escalation="ask")
+    assert config.gate_errors(cfg.modes["v@1"], cfg) == []
+    cfg = _config(None, "single", escalation="ask")
+    (error,) = config.gate_errors(cfg.modes["v@1"], cfg)
+    assert "escalation is used only by pattern 'execute_verify'" in error
+
+
+# -- escalation (WP23) --------------------------------------------------------------------
+
+
+class Person:
+    """A fake ``escalate`` hook: records each request and gives the next scripted reply."""
+
+    def __init__(self, *replies: tuple[bool, str | None]) -> None:
+        self.replies = list(replies)
+        self.requests: list[dict[str, Any]] = []
+
+    async def __call__(self, request: dict[str, Any]) -> dict[str, Any]:
+        self.requests.append(request)
+        approve, answer = self.replies.pop(0)
+        (call,) = request["calls"]
+        return {"approvals": {call["tool_call_id"]: approve}, "answer": answer}
+
+
+def _ask(**settings: Any) -> ResolvedRun:
+    gate_settings = GateSettings(checker="t.check", commit=COMMIT, **settings)
+    mode = ModeDef(id="verify", pattern="execute_verify", gate=gate_settings, escalation="ask")
+    return ResolvedRun(agent=TASK, mode=mode, params={}, input="Do the task.")
+
+
+def test_escalation_off_is_the_default_and_fails_the_task() -> None:
+    assert ModeDef(id="m", pattern="execute_verify").escalation == "off"
+    person = Person((True, None))
+    run = _run(GateSettings(checker="t.check", commit=COMMIT))
+    with pytest.raises(GateFailed, match="escalated"):
+        _execute(run, checker="deferrer", escalate=person)
+    assert person.requests == []  # never asked
+    assert gate_hooks.COMMITS == []
+
+
+def test_ask_waits_on_one_escalation_call_with_the_question() -> None:
+    person = Person((True, None))
+    _execute(_ask(), checker="deferrer", escalate=person)
+    (request,) = person.requests
+    assert "escalated" in request["question"]
+    (call,) = request["calls"]
+    assert call["tool_call_id"] == "escalation-1"
+    assert call["tool_name"] == "gate.escalate"
+    assert call["args"]["output"] == "result v1"
+    assert scripted_models.FINDING in call["args"]["findings"]
+    PendingApproval.model_validate(call)  # what status lists as pending
+
+
+def test_ask_approved_without_an_answer_accepts_the_output() -> None:
+    person = Person((True, None))
+    assert _execute(_ask(), checker="deferrer", escalate=person, task_id="t-1") == "result v1"
+    assert scripted_models.CALLS == ["fixer", "deferrer"]
+    assert gate_hooks.COMMITS == ["t-1"]
+
+
+def test_ask_with_an_answer_revises_with_it_and_runs_the_gate_again() -> None:
+    prompts: list[str] = []
+
+    def executor(messages: Any, info: Any) -> Any:
+        prompts.append(scripted_models.last_prompt(messages))
+        return scripted_models.fixer(messages, info)
+
+    built = {
+        "t.exec": Agent(FunctionModel(executor), name="t_exec"),
+        "t.check": Agent(FunctionModel(scripted_models.deferrer), name="t_check"),
+    }
+    person = Person((True, "Cite the handbook."))
+    output, _ = asyncio.run(
+        patterns.execute(_ask(), built.__getitem__, escalate=person, task_id="t-1")
+    )
+    assert output == "result v2"
+    # The executor gets the findings the answer replies to, and the answer.
+    assert scripted_models.FINDING in prompts[1]
+    assert "and answered:\nCite the handbook." in prompts[1]
+    assert scripted_models.CALLS == ["fixer", "deferrer"] * 2  # the checker ran again
+    assert gate_hooks.COMMITS == ["t-1"]
+
+
+def test_the_checker_sees_the_persons_answer_on_the_next_round() -> None:
+    prompts: list[str] = []
+
+    def checker(messages: Any, info: Any) -> Any:
+        prompts.append(scripted_models.last_prompt(messages))
+        return scripted_models.deferrer(messages, info)
+
+    built = {
+        "t.exec": Agent(FunctionModel(scripted_models.fixer), name="t_exec"),
+        "t.check": Agent(FunctionModel(checker), name="t_check"),
+    }
+    person = Person((True, "Finding 1 is acceptable."))
+    asyncio.run(patterns.execute(_ask(), built.__getitem__, escalate=person))
+    assert "Finding 1 is acceptable." not in prompts[0]
+    assert "and answered:\nFinding 1 is acceptable." in prompts[1]
+
+
+def test_ask_denied_fails_the_task_with_the_reason() -> None:
+    person = Person((False, "Out of scope."))
+    with pytest.raises(GateFailed, match="declined the escalation: Out of scope.") as failed:
+        _execute(_ask(), checker="deferrer", escalate=person)
+    assert scripted_models.FINDING in str(failed.value)
+    assert gate_hooks.COMMITS == []
+
+
+def test_ask_after_spent_retries_and_retries_start_over_after_an_answer() -> None:
+    # strict never approves: 1 retry, escalation-1 (answered), 1 retry, escalation-2 (denied).
+    person = Person((True, "Try harder."), (False, None))
+    with pytest.raises(GateFailed, match="declined"):
+        _execute(_ask(max_retries=1), checker="strict", escalate=person)
+    assert [r["calls"][0]["tool_call_id"] for r in person.requests] == [
+        "escalation-1",
+        "escalation-2",
+    ]
+    assert all("did not approve after 1 retries" in r["question"] for r in person.requests)
+    assert scripted_models.CALLS == ["fixer", "strict"] * 4
+
+
+def test_ask_with_failing_checks_approved_commits_the_output() -> None:
+    always = GateCheck(id="never", call="tests.gate_hooks:always_fails")
+    person = Person((True, None))
+    run = _ask(checks=[always], max_retries=0)
+    assert _execute(run, checker="verifier", escalate=person) == "result v1"
+    assert "Checks failed" in person.requests[0]["calls"][0]["args"]["findings"]
+    assert gate_hooks.COMMITS == [None]
+
+
+def test_ask_without_an_engine_hook_is_a_config_error() -> None:
+    with pytest.raises(ConfigError, match="needs an engine that can wait for a person"):
+        _execute(_ask(), checker="deferrer")

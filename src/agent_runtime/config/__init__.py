@@ -258,9 +258,12 @@ def mode_role_errors(mode: ModeDef, agents: Mapping[str, AgentDef]) -> list[str]
 
 
 def gate_errors(mode: ModeDef, cfg: RuntimeConfig) -> list[str]:
-    """Problems with ``mode``'s verifier gate: only pattern ``execute_verify`` uses one, and its
-    checker must be a known agent whose tools only read (ADR-0011 layer 5)."""
+    """Problems with ``mode``'s verifier gate: only pattern ``execute_verify`` uses one (and its
+    ``escalation`` setting), and its checker must be a known agent whose tools only read
+    (ADR-0011 layers 5 and 7)."""
     where = f"mode '{mode.id}@{mode.version}'"
+    if mode.escalation != "off" and mode.pattern != "execute_verify":
+        return [f"{where}: escalation is used only by pattern 'execute_verify'"]
     gate = mode.gate
     if gate is None:
         if mode.pattern == "execute_verify":

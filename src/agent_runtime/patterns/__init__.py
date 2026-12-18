@@ -11,7 +11,9 @@ built from the mode's ``budgets`` (``modes.usage_limits``).
 
 A pattern that does I/O outside an agent run (the verifier gate's checks and commit) calls
 ``gate_step``. The engine passes ``step``, which runs it as a recorded step (DBOS step,
-Temporal activity), and the ``task_id``; without them the step runs directly.
+Temporal activity), and the ``task_id``; without them the step runs directly. A pattern that
+asks a person (the gate's escalation) calls ``escalate``, which the engine passes as a durable
+wait; without it, escalation is refused.
 
 A pattern may register a ``check`` that rejects a run it cannot execute (a missing role, a
 parameter out of range). Engines call ``check`` before they accept a task, so such a task is
@@ -46,9 +48,11 @@ from agent_runtime.patterns import gate
 __all__ = [
     "DEFAULT_REQUEST_LIMIT",
     "Check",
+    "Escalate",
     "Step",
     "agent_factory",
     "check",
+    "escalate",
     "execute",
     "gate_step",
     "get",
@@ -73,6 +77,10 @@ _limits: ContextVar[UsageLimits | None] = ContextVar("agent_runtime_task_limits"
 Step = Callable[[str, dict[str, Any], dict[str, Any]], Awaitable[dict[str, Any]]]
 _step: ContextVar[Step | None] = ContextVar("agent_runtime_gate_step", default=None)
 _task_id: ContextVar[str | None] = ContextVar("agent_runtime_task_id", default=None)
+# Publishes a request ({"question", "calls"}) and waits durably for a person's reply
+# ({"approvals": {call id: bool}, "answer": str | None}); see escalate.
+Escalate = Callable[[dict[str, Any]], Awaitable[dict[str, Any]]]
+_escalate: ContextVar[Escalate | None] = ContextVar("agent_runtime_escalate", default=None)
 
 # Always reported, so a TaskResult has the same keys whatever the provider returns.
 _CORE_USAGE = ("requests", "tool_calls", "input_tokens", "output_tokens")
@@ -224,6 +232,16 @@ def _with_last_error(exc: OutputRetriesExceeded) -> OutputRetriesExceeded | None
     )
 
 
+async def escalate(request: dict[str, Any]) -> dict[str, Any]:
+    """Ask a person, through the engine, and wait for the reply. ``request`` holds the
+    ``question`` and the ``calls`` (``PendingApproval`` dicts) the task's status lists while it
+    waits; the reply is ``{"approvals": {call id: approved}, "answer": text or None}``."""
+    wait = _escalate.get()
+    if wait is None:
+        raise ConfigError("escalation 'ask' needs an engine that can wait for a person")
+    return await wait(request)
+
+
 def usage_totals(usage: RunUsage) -> dict[str, int]:
     """``RunUsage`` as ``TaskResult.usage``: the core counters, plus any other non-zero count."""
     out = {name: getattr(usage, name) for name in _CORE_USAGE}
@@ -242,6 +260,7 @@ async def execute(
     usage: RunUsage | None = None,
     step: Step | None = None,
     task_id: str | None = None,
+    escalate: Escalate | None = None,
 ) -> tuple[str, dict[str, int]]:
     """Run the mode's pattern with one shared usage; return its output and usage totals.
 
@@ -249,14 +268,17 @@ async def execute(
     task may make ``DEFAULT_REQUEST_LIMIT`` requests in all. Pass ``usage`` to read what the
     task spent when the pattern raises, for example on hitting a limit. ``step`` runs the
     pattern's gate steps as recorded steps, and ``task_id`` is passed to them (``gate_step``).
+    ``escalate`` is the engine's durable wait for a person (``escalate``).
     """
     pattern = get(run.mode.pattern)
     step_token = _step.set(step)
     task_token = _task_id.set(task_id)
+    escalate_token = _escalate.set(escalate)
     try:
         with task_usage(usage_limits, usage) as usage, context.use(run.mode.context):
             output = await pattern(run, agent_for)
     finally:
+        _escalate.reset(escalate_token)
         _task_id.reset(task_token)
         _step.reset(step_token)
     return output, usage_totals(usage)
