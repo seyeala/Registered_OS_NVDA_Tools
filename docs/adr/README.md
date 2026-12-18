@@ -16,3 +16,4 @@ Each record has: **Status** (proposed, accepted, superseded), **Date**, **Contex
 | [0008](0008-temporal-engine.md) | The Temporal engine | Proposed |
 | [0009](0009-nvidia-retrieval-tool-kinds.md) | NVIDIA embedding and rerank endpoints as tool kinds | Proposed |
 | [0010](0010-extension-seams-as-built.md) | What adding a pattern, engine, tool kind or front end touches | Proposed |
+| [0011](0011-agentic-flow-architecture.md) | A layered architecture for long, tool-using agent tasks, and the runtime fixes it needs | Proposed |

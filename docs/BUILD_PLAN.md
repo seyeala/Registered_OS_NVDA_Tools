@@ -252,12 +252,34 @@ Done when: the owner runs it against NVIDIA Build and DeepSeek and records pass/
 
 **WP17 — Workspace adapters.** Depends on: WP10. Private integration work; only the public adapter interface lives here.
 
+### Layered agent flow (ADR-0011)
+
+Field fixes first, then the layers. Each WP that adds a config field adds it to `contracts/registry.py` under ADR-0011.
+
+**WP18 — Runtime fixes from the first live multi-role run.** Depends on: WP13. (a) Model profiles take `timeout_s` and `max_retries`, passed to the provider's HTTP client, with stated defaults (120 s, 2) instead of the client library's 600 s. (b) `checkpoint` names a step after the tool entry (`tool:<entry id>`), and the engine wraps each entry once, so two agents sharing a tool register one step. (c) Read-tool calls are written to the trace (tool, arguments, result size, seconds) without being checkpointed. (d) Budgets accept `new_tokens_limit` (input − cache reads + output), checked after every model response next to the Pydantic AI limits. Done when: a `FunctionModel` test that sleeps past `timeout_s` fails within it and retries `max_retries` times; a config with two agents sharing a Python tool starts without duplicate-registration warnings and still passes WP8's kill-and-resume test; a run's trace lists its read-tool calls; a task whose cache-heavy usage passes `total_tokens_limit`'s old value but not `new_tokens_limit` stops on the latter.
+
+**WP19 — Context management (layer 6).** Depends on: WP18. A mode `context` setting `mask_after: k` replaces tool results older than the last k model turns with a one-line placeholder (tool, arguments, size) before each request; the model's own turns are kept. Optional `notes: path` gives the agent a notes tool whose current text is added to each request. Done when: a 40-turn `FunctionModel` run with 10 KB tool results keeps every request under a fixed size with masking on, and grows without it; recovery after SIGKILL replays the same masked history.
+
+**WP20 — Agent-computer interface tools (layer 3).** Depends on: WP4. Python tool helpers in `tools/`: `read(path, start, count)` with numbered lines, `search(path, pattern, regex, context)`, `edit_range(path, start, end, text)` and `edit_json(path, pointer, value)` (RFC 6901 pointer), each writing tool checkpointed and idempotent, each edit optionally followed by a configured check command whose result is returned with the edit. Paths are confined to a configured root. Done when: tests edit one field of a 60 KB JSON file without rewriting it, reject a path outside the root, and return a failing check's output with the edit.
+
+**WP21 — Structured outputs (layer 4).** Depends on: WP5. An agent entry may name `output_schema` (a JSON Schema file); the agent is built with a matching output type, and the result is validated before it is returned. Done when: a `FunctionModel` agent returning an invalid object is retried by Pydantic AI and then fails with the schema error; a valid object reaches `api.result` as JSON.
+
+**WP22 — Verifier gate (layer 5).** Depends on: WP21, WP20. Pattern `execute_verify`: run the executor; run the mode's `gate.checks` (commands or `pkg.module:function` callables, each returning pass/fail and a report); if they pass and `gate.checker` names an agent, run it with its own read tools and `gate.checklist`, typed verdict `APPROVE | REVISE | ESCALATE` with findings; on `REVISE`, re-run the executor with the findings, at most `gate.max_retries` times; on `APPROVE`, run `gate.commit` (a checkpointed callable) and finish. The executor's own tools must not perform the commit. Done when: a scripted executor that first fails a check, then passes, commits once; a checker that never approves ends the task after `max_retries` with its findings in the result; the commit never runs without `APPROVE`.
+
+**WP23 — Escalation (layer 7).** Depends on: WP22, WP13. Mode setting `escalation: off | ask`, **default `off`**. `off`: `ESCALATE` or exhausted retries end the task `failed`, with the reason and gate report in the result. `ask`: the task enters `waiting` with the question; `api.approve` carries the answer and decision, and the gate resumes with it. Done when: the same scripted escalation fails the task under the default and waits under `ask`; an answer given after a worker restart resumes the task once.
+
+**WP24 — Step workflow (layers 1–2).** Depends on: WP22. Pattern `workflow`: the mode lists `steps`, each with an agent, its own budgets, an optional gate and a hand-off schema; each step starts from a fresh context holding the task input and the previous step's validated hand-off; a step's failure stops the workflow and reports which step. Done when: a three-step scripted workflow runs end to end; killing the worker in step 2 resumes at step 2 without re-running step 1; per-step budgets are enforced separately.
+
+**WP25 — Reproducibility and replay.** Depends on: WP12, WP24. Model profiles accept `temperature` and `seed` (passed only where the provider supports them); the run record names the reported model id, mode version and these settings; optional OpenTelemetry export of the trace. `scripts/eval_modes.py` gains a replay task set built from recorded tasks (inputs and deterministic checks only). Done when: two offline runs of the replay set give identical records; a live run's record names the model id and settings.
+
 ### Order and parallelism
 
 ```text
 WP0 -> WP1 -> WP2 -> (WP3 | WP4) -> WP5 -> WP6 -> WP7 -> (WP8 | WP9)
 after WP6: WP11 -> WP12, WP13      after WP7: WP10 -> WP17
 after WP8: WP14, WP15              after WP4: WP16
+after WP13: WP18 -> WP19          after WP4: WP20    after WP5: WP21
+after WP20+WP21: WP22 -> (WP23 | WP24) -> WP25
 ```
 
 WP3 and WP4 can be given to two agents at once. WP6 is the hardest package; give it to the strongest available agent and review it by hand.
