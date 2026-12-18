@@ -19,6 +19,10 @@ A pattern whose parts each have their own budget (the steps of pattern ``workflo
 part inside ``separate_usage``: the part's runs count in a usage of their own, held to the
 part's limits (``limits_for``, from ``execute(step_limits=)``), which is then added to the task's.
 
+``execute(agents_used=)`` collects what every agent run ran on: the configured model, the
+sampling settings sent and the model names the provider reported. ``run_record`` turns it into
+the task's ``RunRecord`` (WP25).
+
 A pattern may register a ``check`` that rejects a run it cannot execute (a missing role, a
 parameter out of range). Engines call ``check`` before they accept a task, so such a task is
 refused at submission instead of failing on the worker.
@@ -34,16 +38,18 @@ from contextvars import ContextVar
 from typing import Any
 
 from pydantic import ValidationError
-from pydantic_ai import RunUsage, UsageLimits
+from pydantic_ai import RunUsage, UsageLimits, capture_run_messages
 from pydantic_ai.exceptions import OutputRetriesExceeded
 
 from agent_runtime import agents
 from agent_runtime.agents import context
 from agent_runtime.contracts import (
     AgentFactory,
+    AgentRecord,
     ConfigError,
     Pattern,
     ResolvedRun,
+    RunRecord,
     RuntimeConfig,
     TaskEngine,
 )
@@ -52,6 +58,7 @@ from agent_runtime.patterns import gate
 __all__ = [
     "DEFAULT_REQUEST_LIMIT",
     "Check",
+    "AgentsUsed",
     "Escalate",
     "Step",
     "agent_factory",
@@ -65,6 +72,7 @@ __all__ = [
     "register",
     "run_agent",
     "run_agent_output",
+    "run_record",
     "separate_usage",
     "task_usage",
     "usage_totals",
@@ -87,6 +95,9 @@ _part_limits: ContextVar[Mapping[str, UsageLimits] | None] = ContextVar(
 Step = Callable[[str, dict[str, Any], dict[str, Any]], Awaitable[dict[str, Any]]]
 _step: ContextVar[Step | None] = ContextVar("agent_runtime_gate_step", default=None)
 _task_id: ContextVar[str | None] = ContextVar("agent_runtime_task_id", default=None)
+# What each agent of the task ran on, by agent name (``AgentRecord`` fields), in first-run order.
+AgentsUsed = dict[str, dict[str, Any]]
+_agents_used: ContextVar[AgentsUsed | None] = ContextVar("agent_runtime_agents_used", default=None)
 # Publishes a request ({"question", "calls"}) and waits durably for a person's reply
 # ({"approvals": {call id: bool}, "answer": str | None}); see escalate.
 Escalate = Callable[[dict[str, Any]], Awaitable[dict[str, Any]]]
@@ -223,19 +234,64 @@ async def run_agent_output(
     """``run_agent``, but return the output as it is; ``output_type`` replaces the agent's
     output type for this run (the gate's typed verdict)."""
     kwargs = {} if output_type is None else {"output_type": output_type}
-    try:
-        result = await agent.run(
-            prompt,
-            usage=_usage.get(),
-            usage_limits=usage_limits if usage_limits is not None else _limits.get(),
-            **kwargs,
-        )
-    except OutputRetriesExceeded as exc:
-        detailed = _with_last_error(exc)
-        if detailed is None:
-            raise
-        raise detailed from exc
+    used = _note_agent(agent)
+    with capture_run_messages() as messages:
+        try:
+            result = await agent.run(
+                prompt,
+                usage=_usage.get(),
+                usage_limits=usage_limits if usage_limits is not None else _limits.get(),
+                **kwargs,
+            )
+        except OutputRetriesExceeded as exc:
+            detailed = _with_last_error(exc)
+            if detailed is None:
+                raise
+            raise detailed from exc
+        finally:
+            # A failed run still names the models that answered it (WP25).
+            if used is not None:
+                _note_reported(used, messages)
     return result.output
+
+
+def _note_reported(used: dict[str, Any], messages: list[Any]) -> None:
+    """Add the model names the provider reported in ``messages`` to ``used``, in order."""
+    for message in messages:
+        name = getattr(message, "model_name", None) if message.kind == "response" else None
+        if name and name not in used["reported"]:
+            used["reported"].append(name)
+
+
+def _note_agent(agent: Any) -> dict[str, Any] | None:
+    """Add ``agent`` to the task's record (``run_record``), once; return its entry."""
+    agents_used = _agents_used.get()
+    if agents_used is None:
+        return None
+    name = str(agent.name)
+    if name not in agents_used:
+        model = agent.model
+        agents_used[name] = {
+            "agent": name,
+            "model": str(getattr(model, "model_id", model)),
+            "reported": [],
+            "settings": dict(agent.model_settings or {}),
+        }
+    return agents_used[name]
+
+
+def run_record(run: ResolvedRun, agents_used: AgentsUsed) -> dict[str, Any]:
+    """The task's ``RunRecord``, as JSON: its mode and what each agent ran on.
+
+    ``agents_used`` is what ``execute(agents_used=)`` filled. Built from the agents' recorded
+    responses, so a recovered task gets the same record.
+    """
+    record = RunRecord(
+        mode=f"{run.mode.id}@{run.mode.version}",
+        pattern=run.mode.pattern,
+        agents=[AgentRecord.model_validate(entry) for entry in agents_used.values()],
+    )
+    return record.model_dump(mode="json")
 
 
 async def gate_step(kind: str, spec: dict[str, Any], payload: dict[str, Any]) -> dict[str, Any]:
@@ -293,6 +349,7 @@ async def execute(
     task_id: str | None = None,
     escalate: Escalate | None = None,
     step_limits: Mapping[str, UsageLimits] | None = None,
+    agents_used: AgentsUsed | None = None,
 ) -> tuple[str, dict[str, int]]:
     """Run the mode's pattern with one shared usage; return its output and usage totals.
 
@@ -302,17 +359,20 @@ async def execute(
     pattern's gate steps as recorded steps, and ``task_id`` is passed to them (``gate_step``).
     ``escalate`` is the engine's durable wait for a person (``escalate``). ``step_limits``
     holds the limits of the workflow steps that set budgets, by step id (``modes.step_limits``);
-    each such step is held to its own limits instead of the task's.
+    each such step is held to its own limits instead of the task's. ``agents_used`` is filled
+    with what each agent ran on, read even when the pattern raises (``run_record``).
     """
     pattern = get(run.mode.pattern)
     step_token = _step.set(step)
     task_token = _task_id.set(task_id)
     escalate_token = _escalate.set(escalate)
     limits_token = _part_limits.set(step_limits)
+    used_token = _agents_used.set(agents_used)
     try:
         with task_usage(usage_limits, usage) as usage, context.use(run.mode.context):
             output = await pattern(run, agent_for)
     finally:
+        _agents_used.reset(used_token)
         _part_limits.reset(limits_token)
         _escalate.reset(escalate_token)
         _task_id.reset(task_token)

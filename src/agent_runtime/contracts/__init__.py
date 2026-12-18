@@ -17,7 +17,15 @@ from .registry import (
     StepDef,
     ToolEntry,
 )
-from .task import PendingApproval, TaskRequest, TaskResult, TaskState, TaskStatus
+from .task import (
+    AgentRecord,
+    PendingApproval,
+    RunRecord,
+    TaskRequest,
+    TaskResult,
+    TaskState,
+    TaskStatus,
+)
 from .workspace import (
     FINAL_JOB_STATES,
     WORKSPACE_INTERFACE_VERSION,
@@ -39,6 +47,7 @@ __all__ = [
     "WORKSPACE_INTERFACE_VERSION",
     "AciSettings",
     "AgentDef",
+    "AgentRecord",
     "AgentFactory",
     "ApprovalError",
     "ArtifactRef",
@@ -53,6 +62,7 @@ __all__ = [
     "PendingApproval",
     "ProviderProfile",
     "ResolvedRun",
+    "RunRecord",
     "RuntimeConfig",
     "StepDef",
     "TaskEngine",

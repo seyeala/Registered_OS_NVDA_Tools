@@ -79,6 +79,7 @@ QUEUE = "agent_runtime_tasks"
 WORKFLOW_NAME = "agent_runtime.run_task"
 PROGRESS_EVENT = "progress"
 USAGE_EVENT = "usage"  # usage spent by a task whose pattern failed
+RECORD_EVENT = "record"  # the RunRecord of a task whose pattern failed (WP25)
 APPROVAL_EVENT = "approval"  # {"token": ..., "calls": [...]} while a run waits for a decision
 # Workflow attribute: the token of the wait approve() last sent a decision for.
 DECIDED_ATTRIBUTE = "agent_rt_approval_decided"
@@ -149,6 +150,7 @@ async def run_task(run: dict[str, Any]) -> dict[str, Any]:
     # Every agent of the task shares one usage total and one set of limits. The total is
     # rebuilt from recorded steps on recovery, so it stays deterministic.
     usage = RunUsage()
+    agents_used: patterns.AgentsUsed = {}  # rebuilt from recorded responses too
     try:
         output, totals = await patterns.execute(
             resolved,
@@ -159,11 +161,13 @@ async def run_task(run: dict[str, Any]) -> dict[str, Any]:
             task_id=DBOS.workflow_id,
             step_limits=modes.step_limits(resolved),
             escalate=_escalate,
+            agents_used=agents_used,
         )
     except dbos_error.DBOSException:
         raise
     except Exception as exc:
         await DBOS.set_event_async(USAGE_EVENT, patterns.usage_totals(usage))
+        await DBOS.set_event_async(RECORD_EVENT, patterns.run_record(resolved, agents_used))
         if isinstance(exc, UsageLimitExceeded):
             # A new error: the one the run raised carries its whole conversation, which DBOS
             # would store with the workflow.
@@ -172,7 +176,8 @@ async def run_task(run: dict[str, Any]) -> dict[str, Any]:
             ) from None
         raise
     await DBOS.set_event_async(PROGRESS_EVENT, "finished")
-    return {"output": output, "usage": totals}
+    record = patterns.run_record(resolved, agents_used)
+    return {"output": output, "usage": totals, "record": record}
 
 
 async def ask_for_approval(
@@ -447,10 +452,13 @@ class DBOSEngine:
         wf = self._workflow(task_id)
         state = self._state(wf, self._approval(wf))
         done = state is TaskState.completed and bool(wf.output)
+        record: dict[str, Any] | None = None
         if done:
             usage = wf.output.get("usage", {})
+            record = wf.output.get("record")
         elif state in _STOPPED:  # what it spent before its pattern failed, when recorded
             usage = self.client.get_event(task_id, USAGE_EVENT, timeout_seconds=0) or {}
+            record = self.client.get_event(task_id, RECORD_EVENT, timeout_seconds=0)
         else:
             usage = {}
         return TaskResult(
@@ -458,6 +466,7 @@ class DBOSEngine:
             state=state,
             output=wf.output["output"] if done else None,
             usage=usage,
+            record=record,
         )
 
     def approve(

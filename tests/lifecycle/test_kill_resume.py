@@ -259,6 +259,12 @@ def test_kill_and_resume_workflow(env: Env, client: tuple[RuntimeConfig, TaskEng
     # Four requests per step (three tool calls and the answer), rebuilt after the restart.
     assert result.usage["requests"] == 12
     assert result.usage["tool_calls"] == 9
+    # WP25: the record is rebuilt from recorded responses, step 1's included.
+    assert result.record is not None and result.record.mode == "steps@1"
+    steps = ("test.count_a", "test.count_b", "test.counter")
+    assert [(a.agent, a.reported) for a in result.record.agents] == [
+        (agent, ["function:counting:"]) for agent in steps
+    ]
 
 
 @pytest.mark.parametrize("env", [5.0], indirect=True)

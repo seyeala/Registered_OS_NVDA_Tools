@@ -128,6 +128,7 @@ MODE_MEMO = "mode"
 PROGRESS_MEMO = "progress"  # set by the workflow's first task: the task has started
 UPDATED_MEMO = "updated"  # workflow time of the last memo change
 USAGE_MEMO = "usage"  # usage spent by a task whose pattern failed
+RECORD_MEMO = "record"  # the RunRecord of a task whose pattern failed (WP25)
 APPROVAL_MEMO = "approval"  # {"token": ..., "calls": [...]} while a run waits for a decision
 # The handler's activity signals its workflow with the request under this name.
 APPROVAL_REQUESTED_SIGNAL = "agent_rt.approval_requested"
@@ -253,6 +254,7 @@ class RunTask:
         # Every agent of the task shares one usage total and one set of limits. The total is
         # rebuilt from recorded activity results on replay, so it stays deterministic.
         usage = RunUsage()
+        agents_used: patterns.AgentsUsed = {}  # rebuilt from recorded results on replay too
         try:
             if _agent_for is None:
                 raise RuntimeError("worker not started: agents are not built")
@@ -265,9 +267,15 @@ class RunTask:
                 task_id=workflow.info().workflow_id,
                 step_limits=modes.step_limits(resolved),
                 escalate=self._escalate,
+                agents_used=agents_used,
             )
         except Exception as exc:
-            _publish(**{USAGE_MEMO: patterns.usage_totals(usage)})
+            _publish(
+                **{
+                    USAGE_MEMO: patterns.usage_totals(usage),
+                    RECORD_MEMO: patterns.run_record(resolved, agents_used),
+                }
+            )
             if isinstance(exc, UsageLimitExceeded):
                 # A new error: the one the run raised carries its whole conversation.
                 raise UsageLimitExceeded(
@@ -275,7 +283,8 @@ class RunTask:
                 ) from None
             raise
         _publish(**{PROGRESS_MEMO: "finished"})
-        return {"output": output, "usage": totals}
+        record = patterns.run_record(resolved, agents_used)
+        return {"output": output, "usage": totals, "record": record}
 
     async def _escalate(self, request: dict[str, Any]) -> dict[str, Any]:
         """The gate's question to a person (mode ``escalation: ask``), as a durable wait.
@@ -790,13 +799,17 @@ class TemporalEngine:
         state = snap.state
         output: str | None = None
         usage: dict[str, int] = {}
+        record: dict[str, Any] | None = None
         if state is TaskState.completed:
             assert self._client is not None
             done = await self._client.get_workflow_handle(task_id).result(follow_runs=False)
-            output, usage = done.get("output"), done.get("usage", {})
+            output, usage, record = done.get("output"), done.get("usage", {}), done.get("record")
         elif state in _STOPPED:  # what it spent before its pattern failed, when recorded
             usage = snap.memo.get(USAGE_MEMO) or {}
-        return TaskResult(task_id=task_id, state=state, output=output, usage=usage)
+            record = snap.memo.get(RECORD_MEMO)
+        return TaskResult(
+            task_id=task_id, state=state, output=output, usage=usage, record=record
+        )
 
     def approve(
         self, task_id: str, decisions: Mapping[str, bool], answer: str | None = None

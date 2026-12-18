@@ -12,7 +12,7 @@ from typing import Any
 from pydantic_ai import Agent, StructuredDict
 
 from agent_runtime import models, tools
-from agent_runtime.agents import context
+from agent_runtime.agents import context, telemetry
 from agent_runtime.contracts import AgentDef, ConfigError, RuntimeConfig, TaskEngine
 
 __all__ = ["build", "build_all"]
@@ -25,9 +25,16 @@ def build(agent_def: AgentDef, config: RuntimeConfig, engine: TaskEngine) -> Age
     An agent whose entry names ``output_schema`` returns a dict that matches the schema
     (ADR-0011 layer 4); Pydantic AI sends an invalid output back to the model to fix, and
     the run fails with the validation error once the model's output retries are spent.
+
+    With ``$AGENT_RT_OTEL`` set, the agent's runs, model requests and tool calls are exported
+    as OpenTelemetry spans (``agents.telemetry``).
     """
-    return Agent(
-        models.build(agent_def.model_profile, config),
+    model = models.build(agent_def.model_profile, config)
+    agent: Agent[None, Any] = Agent(
+        model,
+        # The profile's sampling settings, where the model sends them (WP25); patterns record
+        # them with the task (``patterns.run_record``).
+        model_settings=models.sampling_settings(agent_def.model_profile, config, model) or None,
         output_type=_output_type(agent_def, config),
         name=agent_def.id,  # must be unique and stable: durable engines key steps on it
         instructions=[agent_def.instructions, context.notes_instruction],
@@ -38,6 +45,8 @@ def build(agent_def: AgentDef, config: RuntimeConfig, engine: TaskEngine) -> Age
         # Masking first: the durability capabilities then see the history that is sent.
         capabilities=[context.process_history(), *engine.durability_capabilities()],
     )
+    agent.instrument = telemetry.instrumentation()  # None: not instrumented
+    return agent
 
 
 def _output_type(agent_def: AgentDef, config: RuntimeConfig) -> Any:

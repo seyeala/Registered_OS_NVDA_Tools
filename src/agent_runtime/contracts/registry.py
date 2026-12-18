@@ -26,6 +26,11 @@ class ProviderProfile(BaseModel):
     # for each chunk, not the whole response.
     timeout_s: float = Field(default=300, gt=0)
     max_retries: int = Field(default=2, ge=0)
+    # Sampling settings sent with every request, where the model class supports them (WP25):
+    # ``None`` leaves the provider's default. A fixed seed with temperature 0 makes a run as
+    # repeatable as the provider allows, which is not a guarantee of identical output.
+    temperature: float | None = Field(default=None, ge=0)
+    seed: int | None = None
 
 
 class AciSettings(BaseModel):

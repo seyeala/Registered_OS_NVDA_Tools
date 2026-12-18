@@ -74,6 +74,13 @@ Cross-cutting, for reproducibility:
 - The mode evaluation harness (WP12) gains a replay set: recorded tasks that every change to a
   pattern or layer is run against before a mode is enabled (ADR-0004 still applies).
 
+As built (WP25): `TaskResult.record` (`RunRecord`, `AgentRecord`) names the mode as
+`id@version`, the pattern, and per agent the configured model id, the model names the provider
+reported and the sampling settings sent; a setting the model class does not send is left out with
+a warning. OpenTelemetry export of the trace is opt-in (`$AGENT_RT_OTEL`). `eval_modes.py --log`
+and `--replay-from`/`--replay-out` build the replay set. Contract change:
+`ProviderProfile.temperature` and `seed`, `TaskResult.record`, `RunRecord` and `AgentRecord`.
+
 Alternatives not taken:
 
 - **More autonomy with a bigger budget.** It raises the ceiling on the failure seen, not the

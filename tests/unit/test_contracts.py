@@ -10,6 +10,7 @@ from pydantic import BaseModel, ValidationError
 from agent_runtime.contracts import (
     AciSettings,
     AgentDef,
+    AgentRecord,
     ArtifactRef,
     ContextSettings,
     GateCheck,
@@ -19,6 +20,7 @@ from agent_runtime.contracts import (
     PendingApproval,
     ProviderProfile,
     ResolvedRun,
+    RunRecord,
     RuntimeConfig,
     StepDef,
     TaskRequest,
@@ -66,6 +68,13 @@ VALID: list[BaseModel] = [
     ),
     PendingApproval(tool_call_id="c1", tool_name="save_note"),
     TaskResult(task_id="t1", state=TaskState.completed, output="done", usage={"requests": 2}),
+    AgentRecord(
+        agent="demo.assistant",
+        model="openai:chat-model",
+        reported=["chat-model-2026-01"],
+        settings={"temperature": 0.0, "seed": 7},
+    ),
+    RunRecord(mode="standard@1", pattern="single", agents=[]),
     ModelEntry(id_env="NVIDIA_CHAT_MODEL", capabilities=["chat"]),
     ContextSettings(mask_after=3, notes=True),
     AciSettings(root_env="WORKSPACE_ROOT", check=["make", "lint"], max_lines=50),
@@ -89,6 +98,8 @@ VALID: list[BaseModel] = [
         credential_ref="env://NVIDIA_API_KEY",
         access_class="prototype",
         models=[ModelEntry(id_env="NVIDIA_CHAT_MODEL", capabilities=["chat"])],
+        temperature=0.0,
+        seed=7,
     ),
     ToolEntry(id="demo.word_count", kind="python", target="m:f", effects="read", status="enabled"),
     ToolEntry(
@@ -139,6 +150,9 @@ INVALID: list[tuple[type[BaseModel], dict]] = [
     (GateSettings, {"commit": "not a callable"}),
     (GateSettings, {"escalation": "ask"}),  # a mode setting (WP23), not a gate setting
     (ModeDef, {"id": "m", "pattern": "execute_verify", "escalation": "yes"}),
+    (ProviderProfile, {"id": "p", "adapter": "x", "access_class": "local", "temperature": -1}),
+    (RunRecord, {"pattern": "single"}),  # names its mode
+    (AgentRecord, {"agent": "a", "reported": "one"}),  # names its model; reported is a list
     (StepDef, {"id": "a b", "agent": "x"}),  # ids are [A-Za-z0-9_.-]
     (StepDef, {"id": "a", "agent": "x", "schema": "s"}),  # the agent's output_schema is the schema
     (ProviderProfile, {"id": "p", "adapter": "x", "access_class": "free"}),
