@@ -25,6 +25,10 @@ its step, so a recovered task that replays the recorded result does not trace it
 read tool is not checkpointed and is traced each time it runs. MCP tools are traced the same
 way, around the MCP call.
 
+Kind ``aci`` is a file tool confined to one root: a numbered ``read``, a ``search`` and two
+small edits (a line range, a JSON value), each edit followed by an optional check; see
+``tools/aci.py`` (ADR-0011 layer 3). Its edits are checkpointed.
+
 Retries: ``ToolEntry.max_retries`` is how many times the model may retry a call that failed
 validation or raised ``ModelRetry`` (pydantic_ai's tool ``max_retries``; its default is 1).
 """
@@ -53,7 +57,7 @@ from pydantic_ai.toolsets import AbstractToolset, FunctionToolset
 
 from agent_runtime.config import resolve_secret
 from agent_runtime.contracts import AgentDef, ConfigError, RuntimeConfig, ToolEntry
-from agent_runtime.tools import nvidia_retrieval
+from agent_runtime.tools import aci, nvidia_retrieval
 
 __all__ = [
     "TRACE_ENV",
@@ -334,3 +338,10 @@ def _endpoint_toolset(
     # replays the recorded result instead of calling the endpoint again, and the workflow
     # stays deterministic (the DBOS durability docs ask for I/O to run in a step).
     return _function_toolset(entry, _tool(entry, checkpoint, make, durable=True))
+
+
+@register_kind("aci")
+def _aci(entry: ToolEntry, checkpoint: Checkpoint) -> AbstractToolset[Any]:
+    aci.make_tool(entry)  # refuse a bad entry when it is loaded, not when it is called
+    fn = _tool(entry, checkpoint, lambda: aci.make_tool(entry), durable=entry.effects != "read")
+    return _function_toolset(entry, fn)

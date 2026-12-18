@@ -28,11 +28,26 @@ class ProviderProfile(BaseModel):
     max_retries: int = Field(default=2, ge=0)
 
 
+class AciSettings(BaseModel):
+    """Settings of an ``aci`` tool: file tools confined to one root (ADR-0011 layer 3)."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    # Env var holding the root directory; every path the tool takes is relative to it.
+    root_env: str
+    # Command (argv) run in the root after each edit, ``{path}`` replaced by the edited file;
+    # its result is returned with the edit. Empty: no check.
+    check: list[str] = []
+    max_lines: int = Field(default=200, ge=1)  # lines one read returns
+    max_matches: int = Field(default=100, ge=1)  # matches one search returns
+
+
 class ToolEntry(BaseModel):
     id: str
     version: int = 1
     # nvidia-embedding / nvidia-rerank: an NVIDIA retrieval endpoint as a tool (ADR-0009).
-    kind: Literal["python", "mcp", "nvidia-embedding", "nvidia-rerank"]
+    # aci: a file tool under a root; ``target`` names the operation (ADR-0011, WP20).
+    kind: Literal["python", "mcp", "nvidia-embedding", "nvidia-rerank", "aci"]
     transport: str | None = None
     target: str | None = None
     endpoint_env: str | None = None
@@ -49,6 +64,7 @@ class ToolEntry(BaseModel):
     # How many times the model may retry a call to this tool that failed validation or raised
     # ``ModelRetry`` before the run ends (ADR-0011). ``None`` keeps the agent's default (1).
     max_retries: int | None = Field(default=None, ge=0)
+    aci: AciSettings | None = None  # settings of an ``aci`` tool
     status: Literal[
         "proposed", "installed", "tested", "approved", "enabled", "disabled", "deprecated"
     ] = "proposed"

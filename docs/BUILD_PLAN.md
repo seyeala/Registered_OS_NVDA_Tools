@@ -133,7 +133,7 @@ class ProviderProfile(BaseModel):
 
 class ToolEntry(BaseModel):         # the 8 core fields of the architecture plan, section 6
     id: str; version: int = 1
-    kind: Literal["python", "mcp"]; transport: str | None = None
+    kind: Literal["python", "mcp", "nvidia-embedding", "nvidia-rerank", "aci"]; transport: str | None = None
     target: str | None = None       # python: "pkg.module:function"; mcp: stdio command
     endpoint_env: str | None = None; credential_ref: str | None = None
     effects: Literal["read", "write", "execute"]
@@ -143,6 +143,7 @@ class ToolEntry(BaseModel):         # the 8 core fields of the architecture plan
     idempotency: Literal["natural", "keyed", "none"] = "none"
     approval: Literal["never", "policy", "always"] = "policy"
     max_retries: int | None = None  # model retries of a failed call; None: Pydantic AI's 1 (WP18)
+    aci: AciSettings | None = None  # kind aci: root_env, check, max_lines, max_matches (WP20)
     status: Literal["proposed", "installed", "tested", "approved", "enabled", "disabled", "deprecated"] = "proposed"
 
 class AgentDef(BaseModel):
@@ -263,7 +264,7 @@ Field fixes first, then the layers. Each WP that adds a config field adds it to 
 
 **WP19 — Context management (layer 6).** Depends on: WP18. A mode `context` setting `mask_after: k` replaces tool results older than the last k model turns with a one-line placeholder (tool, arguments, size) before each request; the model's own turns are kept. Optional `notes: true` gives the agent an `update_notes` tool whose current text is added to each request's instructions. The notes live in the run's history (the latest call's arguments), not in a file, so workflow code does no I/O and recovery replays them; a later step that needs them gets them through its hand-off (WP24). Both are built into every agent (`agents/context.py`) and read the task's settings from a context variable, as the shared usage does; `context.*` paths may be listed in `overridable`. Done when: a 40-turn `FunctionModel` run with 10 KB tool results keeps every request under a fixed size with masking on, and grows without it; recovery after SIGKILL replays the same masked history.
 
-**WP20 — Agent-computer interface tools (layer 3).** Depends on: WP4. Python tool helpers in `tools/`: `read(path, start, count)` with numbered lines, `search(path, pattern, regex, context)`, `edit_range(path, start, end, text)` and `edit_json(path, pointer, value)` (RFC 6901 pointer), each writing tool checkpointed and idempotent, each edit optionally followed by a configured check command whose result is returned with the edit. Paths are confined to a configured root. Done when: tests edit one field of a 60 KB JSON file without rewriting it, reject a path outside the root, and return a failing check's output with the edit.
+**WP20 — Agent-computer interface tools (layer 3).** Depends on: WP4. Tool kind `aci` in `tools/aci.py`; an entry's `target` names the operation: `read(path, start, count)` with numbered lines, `search(path, pattern, regex, context)`, `edit_range(path, start, end, text)` and `edit_json(path, pointer, value)` (RFC 6901 pointer; `-` appends to an array, a missing last key is added). The entry's `aci` settings (`AciSettings`: `root_env`, `check`, `max_lines`, `max_matches`) give the root, read from the named env var when the tool is called, and the check command (argv, `{path}` replaced). Each edit is checkpointed (effects `write`) and idempotent (a journal in `<root>/.aci-journal` keyed by run id and tool call id, with the file's digest before and after), changes only the bytes it names, and is followed by the check, whose exit code and output tail are returned with the edit. Paths that resolve outside the root (`..`, absolute, symlinks) or into the journal are refused. Done when: tests edit one field of a 60 KB JSON file without rewriting it, reject a path outside the root, and return a failing check's output with the edit.
 
 **WP21 — Structured outputs (layer 4).** Depends on: WP5. An agent entry may name `output_schema` (a JSON Schema file); the agent is built with a matching output type, and the result is validated before it is returned. Done when: a `FunctionModel` agent returning an invalid object is retried by Pydantic AI and then fails with the schema error; a valid object reaches `api.result` as JSON.
 

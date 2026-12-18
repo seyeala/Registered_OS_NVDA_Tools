@@ -8,6 +8,7 @@ import pytest
 from pydantic import BaseModel, ValidationError
 
 from agent_runtime.contracts import (
+    AciSettings,
     AgentDef,
     ArtifactRef,
     ContextSettings,
@@ -64,6 +65,7 @@ VALID: list[BaseModel] = [
     TaskResult(task_id="t1", state=TaskState.completed, output="done", usage={"requests": 2}),
     ModelEntry(id_env="NVIDIA_CHAT_MODEL", capabilities=["chat"]),
     ContextSettings(mask_after=3, notes=True),
+    AciSettings(root_env="WORKSPACE_ROOT", check=["make", "lint"], max_lines=50),
     ProviderProfile(
         id="nvidia-catalog",
         adapter="openai-compatible",
@@ -112,6 +114,8 @@ INVALID: list[tuple[type[BaseModel], dict]] = [
     (ModelEntry, {"capabilities": "chat"}),
     (ContextSettings, {"mask_after": 0}),
     (ContextSettings, {"mask_afer": 3}),  # a misspelt setting is refused, not ignored
+    (AciSettings, {"root_env": "R", "max_lines": 0}),
+    (AciSettings, {"root": "/srv"}),  # root_env is required; a literal root is not a setting
     (ProviderProfile, {"id": "p", "adapter": "x", "access_class": "free"}),
     (ToolEntry, {"id": "t", "kind": "rest", "effects": "read"}),
     (AgentDef, {"id": "a", "model_profile": "p/chat"}),

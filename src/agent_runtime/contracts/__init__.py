@@ -3,6 +3,7 @@
 from .engine import ApprovalError, TaskEngine
 from .pattern import AgentFactory, Pattern
 from .registry import (
+    AciSettings,
     AgentDef,
     ConfigError,
     ContextSettings,
@@ -33,6 +34,7 @@ from .workspace import (
 __all__ = [
     "FINAL_JOB_STATES",
     "WORKSPACE_INTERFACE_VERSION",
+    "AciSettings",
     "AgentDef",
     "AgentFactory",
     "ApprovalError",
