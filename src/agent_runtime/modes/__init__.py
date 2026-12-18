@@ -2,8 +2,8 @@
 
 A request names a mode as ``id`` (the highest version) or ``id@version`` (pinned). Overrides
 are dotted paths, and each must appear exactly in the mode's ``overridable`` list. Paths under
-``roles`` or ``budgets`` change a copy of the mode, so ``ResolvedRun.mode`` is the mode that
-actually runs; every other path becomes a pattern parameter in ``ResolvedRun.params``.
+``roles``, ``budgets`` or ``context`` change a copy of the mode, so ``ResolvedRun.mode`` is the
+mode that actually runs; every other path becomes a pattern parameter in ``ResolvedRun.params``.
 
 Every agent the effective mode's roles name must be known, and must have no tool the task's
 agent lacks: a mode may narrow the tool set but never widen it.
@@ -37,7 +37,7 @@ from agent_runtime.contracts import (
 __all__ = ["MODE_FIELDS", "label", "parse_mode", "resolve", "usage_limits"]
 
 # Top-level mode fields an override may change. Anything else is a pattern parameter.
-MODE_FIELDS = ("roles", "budgets")
+MODE_FIELDS = ("roles", "budgets", "context")
 
 
 def label(run: ResolvedRun) -> str:

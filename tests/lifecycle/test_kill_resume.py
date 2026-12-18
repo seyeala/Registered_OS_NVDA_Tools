@@ -46,6 +46,7 @@ class Env:
         self.counter = tmp / "counter.txt"
         self.exec_log = tmp / "executions.txt"
         self.asks = tmp / "asks.txt"
+        self.model_log = tmp / "model.txt"
         self.url = url
         self.vars = {
             **os.environ,
@@ -55,6 +56,7 @@ class Env:
             "COUNTER_EXEC_LOG": str(self.exec_log),
             "COUNTER_SLEEP": str(sleep),
             "ASK_LOG": str(self.asks),
+            "MODEL_LOG": str(self.model_log),
         }
         self.procs: list[subprocess.Popen[str]] = []
         self.startup: list[str] = []  # every worker's output up to "worker ready"
@@ -91,6 +93,13 @@ class Env:
     def ran(self, proc: subprocess.Popen[str]) -> list[str]:
         """The call numbers the worker ``proc`` executed, in order."""
         return [n for n, pid in self.executions() if pid == proc.pid]
+
+    def masked_counts(self, proc: subprocess.Popen[str]) -> list[int]:
+        """How many masked tool results each model request of the worker ``proc`` held."""
+        if not self.model_log.exists():
+            return []
+        rows = [line.split() for line in self.model_log.read_text().splitlines()]
+        return [int(masked) for pid, masked in rows if int(pid) == proc.pid]
 
     def asked(self) -> list[str]:
         """One line per call of the worker's approval handler."""
@@ -155,6 +164,33 @@ def test_kill_and_resume(env: Env, client: tuple[RuntimeConfig, TaskEngine]) -> 
     # first worker drew, so the key of a step that runs again stays the same.
     run_ids = {line.split()[1].rsplit(":", 2)[0] for line in env.lines()}
     assert len(run_ids) == 1, env.lines()
+
+
+def test_kill_and_resume_masked(env: Env, client: tuple[RuntimeConfig, TaskEngine]) -> None:
+    """WP19: a recovered task sends the same masked requests an uninterrupted one would.
+
+    With ``mask_after: 1`` an uninterrupted run's four requests hold 0, 0, 1 and 2 masked
+    results. The worker dies during the second tool call, after two requests; the new worker
+    replays those from the record and sends the last two, which must be masked the same way.
+    """
+    cfg, eng = client
+    first = env.start_worker()
+    request = TaskRequest(agent="test.counter", input="go", mode="masked")
+    task = api.create(request, config=cfg, engine=eng)
+    assert task.mode == "masked@1"
+
+    wait_until(lambda: len(env.lines()) == 2, 60, "the second tool call")
+    first.kill()
+    first.wait()
+    assert env.masked_counts(first) == [0, 0]
+
+    second = env.start_worker()
+    wait_until(
+        lambda: eng.status(task.task_id).state is TaskState.completed, 120, "task completion"
+    )
+    assert api.result(task.task_id, engine=eng).output == "counted 3"
+    assert env.ran(second) == ["2", "3"], env.executions()
+    assert env.masked_counts(second) == [1, 2]
 
 
 def test_kill_and_resume_pro_mode(env: Env, client: tuple[RuntimeConfig, TaskEngine]) -> None:

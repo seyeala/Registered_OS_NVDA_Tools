@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from typing import Any, Literal
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field
 
 
 class ModelEntry(BaseModel):
@@ -62,12 +62,25 @@ class AgentDef(BaseModel):
     tools: list[str] = []
 
 
+class ContextSettings(BaseModel):
+    """How a mode manages each agent run's context (ADR-0011 layer 6)."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    # Replace tool results older than the last ``mask_after`` model turns with a one-line
+    # placeholder (tool, arguments, size). ``None``: keep every result.
+    mask_after: int | None = Field(default=None, ge=1)
+    # Give agents an ``update_notes`` tool; the current notes are added to each request.
+    notes: bool = False
+
+
 class ModeDef(BaseModel):
     id: str
     version: int = 1
     pattern: str
     roles: dict[str, dict[str, Any]] = {}
     budgets: dict[str, float] = {}
+    context: ContextSettings = ContextSettings()
     overridable: list[str] = []
     status: str = "proposed"
 

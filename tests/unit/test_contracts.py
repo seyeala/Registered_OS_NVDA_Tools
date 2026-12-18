@@ -10,6 +10,7 @@ from pydantic import BaseModel, ValidationError
 from agent_runtime.contracts import (
     AgentDef,
     ArtifactRef,
+    ContextSettings,
     ModeDef,
     ModelEntry,
     PendingApproval,
@@ -62,6 +63,7 @@ VALID: list[BaseModel] = [
     PendingApproval(tool_call_id="c1", tool_name="save_note"),
     TaskResult(task_id="t1", state=TaskState.completed, output="done", usage={"requests": 2}),
     ModelEntry(id_env="NVIDIA_CHAT_MODEL", capabilities=["chat"]),
+    ContextSettings(mask_after=3, notes=True),
     ProviderProfile(
         id="nvidia-catalog",
         adapter="openai-compatible",
@@ -108,6 +110,8 @@ INVALID: list[tuple[type[BaseModel], dict]] = [
     (TaskResult, {"task_id": "t", "state": "completed", "usage": {"requests": "many"}}),
     (PendingApproval, {"tool_call_id": "c1", "args": {}}),
     (ModelEntry, {"capabilities": "chat"}),
+    (ContextSettings, {"mask_after": 0}),
+    (ContextSettings, {"mask_afer": 3}),  # a misspelt setting is refused, not ignored
     (ProviderProfile, {"id": "p", "adapter": "x", "access_class": "free"}),
     (ToolEntry, {"id": "t", "kind": "rest", "effects": "read"}),
     (AgentDef, {"id": "a", "model_profile": "p/chat"}),

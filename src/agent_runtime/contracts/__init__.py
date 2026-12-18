@@ -5,6 +5,7 @@ from .pattern import AgentFactory, Pattern
 from .registry import (
     AgentDef,
     ConfigError,
+    ContextSettings,
     ModeDef,
     ModelEntry,
     ProviderProfile,
@@ -37,6 +38,7 @@ __all__ = [
     "ApprovalError",
     "ArtifactRef",
     "ConfigError",
+    "ContextSettings",
     "IdempotencyConflictError",
     "ModeDef",
     "ModelEntry",

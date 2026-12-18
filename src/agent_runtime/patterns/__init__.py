@@ -2,7 +2,8 @@
 
 Every agent run inside a pattern goes through ``run_agent``, so all the agents of one task
 (planner, executor, reviewer, ...) count against one shared usage total and one set of usage
-limits. ``execute`` sets that up around a pattern and returns the task's usage totals.
+limits. ``execute`` sets that up around a pattern, applies the mode's ``context`` settings to every
+agent run (``agents.context``), and returns the task's usage totals.
 
 The limits cap the whole task, not each agent run. With no limits given, a task may make at
 most ``DEFAULT_REQUEST_LIMIT`` model requests across all its agents. The engine passes the limits
@@ -24,6 +25,7 @@ from typing import Any
 from pydantic_ai import RunUsage, UsageLimits
 
 from agent_runtime import agents
+from agent_runtime.agents import context
 from agent_runtime.contracts import (
     AgentFactory,
     ConfigError,
@@ -180,7 +182,7 @@ async def execute(
     task spent when the pattern raises, for example on hitting a limit.
     """
     pattern = get(run.mode.pattern)
-    with task_usage(usage_limits, usage) as usage:
+    with task_usage(usage_limits, usage) as usage, context.use(run.mode.context):
         output = await pattern(run, agent_for)
     return output, usage_totals(usage)
 

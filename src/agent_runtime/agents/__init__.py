@@ -11,18 +11,25 @@ from typing import Any
 from pydantic_ai import Agent
 
 from agent_runtime import models, tools
+from agent_runtime.agents import context
 from agent_runtime.contracts import AgentDef, RuntimeConfig, TaskEngine
 
 __all__ = ["build", "build_all"]
 
 
 def build(agent_def: AgentDef, config: RuntimeConfig, engine: TaskEngine) -> Agent[None, str]:
+    """The agent for ``agent_def``. Context management (``agents.context``) is built into
+    every agent and stays inactive unless the task's mode turns it on."""
     return Agent(
         models.build(agent_def.model_profile, config),
         name=agent_def.id,  # must be unique and stable: durable engines key steps on it
-        instructions=agent_def.instructions,
-        toolsets=tools.build_toolsets(agent_def, config, engine.checkpoint),
-        capabilities=engine.durability_capabilities(),
+        instructions=[agent_def.instructions, context.notes_instruction],
+        toolsets=[
+            *tools.build_toolsets(agent_def, config, engine.checkpoint),
+            context.notes_toolset(),
+        ],
+        # Masking first: the durability capabilities then see the history that is sent.
+        capabilities=[context.process_history(), *engine.durability_capabilities()],
     )
 
 
