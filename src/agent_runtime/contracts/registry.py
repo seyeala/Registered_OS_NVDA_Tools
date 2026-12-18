@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from typing import Any, Literal
 
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 
 class ModelEntry(BaseModel):
@@ -20,6 +20,12 @@ class ProviderProfile(BaseModel):
     credential_ref: str | None = None
     access_class: Literal["prototype", "metered", "local", "paid"]
     models: list[ModelEntry] = []
+    # Seconds one model request attempt may take before the client gives up on it, and how
+    # many times the client retries a failed request (ADR-0011). Without them the OpenAI client
+    # waits up to 600 seconds per attempt. On a streamed response the timeout bounds the wait
+    # for each chunk, not the whole response.
+    timeout_s: float = Field(default=300, gt=0)
+    max_retries: int = Field(default=2, ge=0)
 
 
 class ToolEntry(BaseModel):
@@ -40,6 +46,9 @@ class ToolEntry(BaseModel):
     retry: Literal["none", "bounded-read", "idempotent-write"] = "none"
     idempotency: Literal["natural", "keyed", "none"] = "none"
     approval: Literal["never", "policy", "always"] = "policy"
+    # How many times the model may retry a call to this tool that failed validation or raised
+    # ``ModelRetry`` before the run ends (ADR-0011). ``None`` keeps the agent's default (1).
+    max_retries: int | None = Field(default=None, ge=0)
     status: Literal[
         "proposed", "installed", "tested", "approved", "enabled", "disabled", "deprecated"
     ] = "proposed"

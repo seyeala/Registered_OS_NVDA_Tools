@@ -4,6 +4,12 @@ agents:
     model_profile: counting/chat
     tools: [test.append_count]
 
+  # Shares test.counter's tool: the worker must register its checkpoint step once (WP18).
+  - id: test.counter_twin
+    instructions: Count to three with the tool.
+    model_profile: counting/chat
+    tools: [test.append_count]
+
   # Its tool needs approval (approval: always), so its task waits for a decision.
   - id: test.gated
     instructions: Count once with the tool.

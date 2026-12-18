@@ -57,6 +57,7 @@ class Env:
             "ASK_LOG": str(self.asks),
         }
         self.procs: list[subprocess.Popen[str]] = []
+        self.startup: list[str] = []  # every worker's output up to "worker ready"
 
     def start_worker(self) -> subprocess.Popen[str]:
         proc = subprocess.Popen(
@@ -71,6 +72,7 @@ class Env:
         assert proc.stdout is not None
         deadline = time.monotonic() + 60
         for line in proc.stdout:
+            self.startup.append(line)
             if "worker ready" in line:
                 return proc
             assert time.monotonic() < deadline, "worker did not start"
@@ -125,6 +127,9 @@ def wait_until(check: Callable[[], bool], timeout: float, what: str) -> None:
 def test_kill_and_resume(env: Env, client: tuple[RuntimeConfig, TaskEngine]) -> None:
     cfg, eng = client
     first = env.start_worker()
+    # WP18: two agents share test.append_count and two entries share its function, yet each
+    # entry is one step, registered once.
+    assert not [line for line in env.startup if "Duplicate registration" in line], env.startup
     task = api.create(TaskRequest(agent="test.counter", input="go"), config=cfg, engine=eng)
 
     # Kill the worker while the second tool call is sleeping inside its step; the first call

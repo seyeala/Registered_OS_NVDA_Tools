@@ -68,6 +68,9 @@ Cross-cutting, for reproducibility:
   Pydantic AI limits, which stay as backstops.
 - Read-tool calls are recorded in the trace (not checkpointed, so recovery behaviour is
   unchanged).
+- A tool entry may set `max_retries`: how often the model may retry a call that failed
+  validation or asked for a retry. Pydantic AI's default of 1 ended a review attempt in the run
+  above.
 - The mode evaluation harness (WP12) gains a replay set: recorded tasks that every change to a
   pattern or layer is run against before a mode is enabled (ADR-0004 still applies).
 
@@ -88,6 +91,10 @@ Alternatives not taken:
 - New config fields (mode: `steps`, `gate`, `escalation`, `context`; profile: `timeout_s`,
   `max_retries`, `temperature`, `seed`; budgets: `new_tokens_limit`) need contract changes in
   `contracts/registry.py`, made by the WPs that introduce them, each under this ADR.
+- WP18 renames checkpointed tool steps from `tool:<module>.<function>` to
+  `tool:<module>.<kind>[<entry id>]` and bumps the DBOS application version to `2`. A DBOS task
+  started before the upgrade is not recovered by an upgraded worker: let in-flight tasks finish
+  (or cancel them) before upgrading workers.
 - `pro@1` and `plan_execute_review` stay as they are for compatibility; the gate is a new
   pattern, and `pro` can later point at it under a new mode version.
 - Escalation stays off unless a mode turns it on, so no unattended task waits for a person by

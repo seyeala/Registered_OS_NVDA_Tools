@@ -11,7 +11,8 @@ from typing import Any
 
 import yaml
 from pydantic import BaseModel, ValidationError
-from pydantic_ai import UsageLimits
+from pydantic_ai import RunUsage, UsageLimits
+from pydantic_ai.exceptions import UsageLimitExceeded
 
 from agent_runtime.contracts import (
     AgentDef,
@@ -25,6 +26,7 @@ from agent_runtime.contracts import (
 __all__ = [
     "BUDGET_KEYS",
     "ConfigError",
+    "TaskLimits",
     "RuntimeConfig",
     "budget_errors",
     "config_dir",
@@ -35,10 +37,51 @@ __all__ = [
     "secret_name",
 ]
 
-# A mode's ``budgets`` keys: the limit fields of pydantic_ai's ``UsageLimits`` (request_limit,
-# tool_calls_limit, input_tokens_limit, output_tokens_limit, total_tokens_limit, ...).
+def new_tokens(usage: RunUsage) -> int:
+    """Tokens the provider had to process afresh: input not read from its prompt cache, plus
+    output. A long agent run resends its whole history on every request, and most of it is a
+    cache read, so ``total_tokens`` grows with the square of the turns while this does not."""
+    return usage.input_tokens - usage.cache_read_tokens + usage.output_tokens
+
+
+@dataclasses.dataclass(repr=False, kw_only=True)
+class TaskLimits(UsageLimits):
+    """pydantic_ai's ``UsageLimits`` plus ``new_tokens_limit`` (ADR-0011), checked where
+    pydantic_ai checks its token limits: before each request, after each response, and on the
+    provisional usage of a stream or continuation (which calls ``_check_token_limits``).
+
+    Under Temporal, an activity rebuilds the limits as plain ``UsageLimits``, so the check
+    inside an activity is skipped; the workflow still checks every response."""
+
+    new_tokens_limit: int | None = None
+    """The maximum of ``new_tokens(usage)``: input tokens not read from cache, plus output."""
+
+    def has_token_limits(self) -> bool:
+        return self.new_tokens_limit is not None or super().has_token_limits()
+
+    def check_before_request(self, usage: RunUsage) -> None:
+        super().check_before_request(usage)
+        self._check_new_tokens(usage, "The next request would exceed")
+
+    def _check_token_limits(self, usage: RunUsage) -> None:
+        # pydantic_ai's private hook, called by check_tokens and by the provisional checks of
+        # streamed and continued responses; overriding it covers every path.
+        super()._check_token_limits(usage)
+        self._check_new_tokens(usage, "Exceeded")
+
+    def _check_new_tokens(self, usage: RunUsage, prefix: str) -> None:
+        limit = self.new_tokens_limit
+        if limit is not None and (spent := new_tokens(usage)) > limit:
+            raise UsageLimitExceeded(
+                f"{prefix} the new_tokens_limit of {limit} (new_tokens={spent})"
+            )
+
+
+# A mode's ``budgets`` keys: the limit fields of ``TaskLimits``, which are pydantic_ai's
+# ``UsageLimits`` fields (request_limit, tool_calls_limit, input_tokens_limit,
+# output_tokens_limit, total_tokens_limit, ...) plus ``new_tokens_limit``.
 BUDGET_KEYS: tuple[str, ...] = tuple(
-    f.name for f in dataclasses.fields(UsageLimits) if f.name.endswith("_limit")
+    f.name for f in dataclasses.fields(TaskLimits) if f.name.endswith("_limit")
 )
 # The one budget that may be fractional (US dollars); every other budget is a count.
 _FRACTIONAL_BUDGETS = ("cost_limit",)

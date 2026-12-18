@@ -9,8 +9,9 @@ Every agent the effective mode's roles name must be known, and must have no tool
 agent lacks: a mode may narrow the tool set but never widen it.
 
 Budgets: the effective mode's ``budgets`` must pass ``config.budget_errors`` (keys are
-pydantic_ai ``UsageLimits`` field names), so a ``budgets.<key>`` override is checked like the
-loaded configuration. ``usage_limits`` turns them into the task's ``UsageLimits``.
+pydantic_ai ``UsageLimits`` field names, plus ``new_tokens_limit``), so a ``budgets.<key>``
+override is checked like the loaded configuration. ``usage_limits`` turns them into the task's
+``TaskLimits``.
 
 ``max_minutes`` from the request bounds the whole task; it must be a whole number >= 1.
 """
@@ -22,9 +23,8 @@ from decimal import Decimal
 from typing import Any
 
 from pydantic import ValidationError
-from pydantic_ai import UsageLimits
 
-from agent_runtime.config import budget_errors, mode_role_errors
+from agent_runtime.config import TaskLimits, budget_errors, mode_role_errors
 from agent_runtime.contracts import (
     AgentDef,
     ConfigError,
@@ -99,7 +99,7 @@ def resolve(request: TaskRequest, config: RuntimeConfig) -> ResolvedRun:
     )
 
 
-def usage_limits(run: ResolvedRun) -> UsageLimits | None:
+def usage_limits(run: ResolvedRun) -> TaskLimits | None:
     """The task's usage limits, from its mode's ``budgets``; ``None`` when the mode sets none.
 
     The limits cap the whole task, across every agent the pattern runs. Limits the budgets leave
@@ -112,7 +112,7 @@ def usage_limits(run: ResolvedRun) -> UsageLimits | None:
     problems = budget_errors(run.mode)
     if problems:
         raise ConfigError("; ".join(problems))
-    return UsageLimits(
+    return TaskLimits(
         **{
             key: Decimal(str(value)) if key == "cost_limit" else int(value)
             for key, value in budgets.items()

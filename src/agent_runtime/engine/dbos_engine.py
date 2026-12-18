@@ -90,7 +90,7 @@ SECONDS_PER_MINUTE = 60  # max_minutes -> DBOS workflow timeout
 DEADLINE_SLACK_MS = 2000
 # Pinned so a client enqueues for the version the worker serves. Bump it when the workflow
 # code changes in a way that would break recovery of tasks already in flight.
-APP_VERSION = "1"
+APP_VERSION = "2"  # 2: tool steps named after their entry (WP18)
 
 # Set by DBOSEngine.start() before DBOS.launch(); read by the workflow.
 _agent_for: AgentFactory | None = None

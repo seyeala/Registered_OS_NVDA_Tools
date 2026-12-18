@@ -129,6 +129,7 @@ class ProviderProfile(BaseModel):
     base_url_env: str | None = None; credential_ref: str | None = None
     access_class: Literal["prototype", "metered", "local", "paid"]
     models: list[ModelEntry] = []
+    timeout_s: float = 300; max_retries: int = 2   # per model request (WP18, ADR-0011)
 
 class ToolEntry(BaseModel):         # the 8 core fields of the architecture plan, section 6
     id: str; version: int = 1
@@ -141,6 +142,7 @@ class ToolEntry(BaseModel):         # the 8 core fields of the architecture plan
     retry: Literal["none", "bounded-read", "idempotent-write"] = "none"
     idempotency: Literal["natural", "keyed", "none"] = "none"
     approval: Literal["never", "policy", "always"] = "policy"
+    max_retries: int | None = None  # model retries of a failed call; None: Pydantic AI's 1 (WP18)
     status: Literal["proposed", "installed", "tested", "approved", "enabled", "disabled", "deprecated"] = "proposed"
 
 class AgentDef(BaseModel):
@@ -256,7 +258,7 @@ Done when: the owner runs it against NVIDIA Build and DeepSeek and records pass/
 
 Field fixes first, then the layers. Each WP that adds a config field adds it to `contracts/registry.py` under ADR-0011.
 
-**WP18 — Runtime fixes from the first live multi-role run.** Depends on: WP13. (a) Model profiles take `timeout_s` and `max_retries`, passed to the provider's HTTP client, with stated defaults (120 s, 2) instead of the client library's 600 s. (b) `checkpoint` names a step after the tool entry (`tool:<entry id>`), and the engine wraps each entry once, so two agents sharing a tool register one step. (c) Read-tool calls are written to the trace (tool, arguments, result size, seconds) without being checkpointed. (d) Budgets accept `new_tokens_limit` (input − cache reads + output), checked after every model response next to the Pydantic AI limits. Done when: a `FunctionModel` test that sleeps past `timeout_s` fails within it and retries `max_retries` times; a config with two agents sharing a Python tool starts without duplicate-registration warnings and still passes WP8's kill-and-resume test; a run's trace lists its read-tool calls; a task whose cache-heavy usage passes `total_tokens_limit`'s old value but not `new_tokens_limit` stops on the latter.
+**WP18 — Runtime fixes from the first live multi-role run.** Depends on: WP13. (a) Model profiles take `timeout_s` and `max_retries`, passed to the provider's HTTP client, with stated defaults (300 s per attempt, 2 retries) instead of the client library's 600 s. (b) A checkpointed tool's step is named after its tool entry (`tool:<module>.<kind>[<entry id>]`), and each entry is wrapped once per engine, so two agents sharing a tool register one step; the DBOS application version goes to `2`. (c) Tool calls, read tools included, are written to a JSON Lines trace when `$AGENT_RT_TOOL_TRACE` names a file (tool, agent, run id, arguments, result size, seconds, error); read tools stay outside checkpoints, and a checkpointed call is traced inside its step, so replay does not trace it again. (d) Budgets accept `new_tokens_limit` (input − cache reads + output), checked before every request and after every model response next to the Pydantic AI limits. (e) A tool entry may set `max_retries` (Pydantic AI's tool retries; default 1). Done when: a `FunctionModel` test that sleeps past `timeout_s` fails within it and retries `max_retries` times; a config with two agents sharing a Python tool starts without duplicate-registration warnings and still passes WP8's kill-and-resume test; a run's trace lists its read-tool calls; a task whose cache-heavy usage passes `total_tokens_limit`'s old value but not `new_tokens_limit` stops on the latter.
 
 **WP19 — Context management (layer 6).** Depends on: WP18. A mode `context` setting `mask_after: k` replaces tool results older than the last k model turns with a one-line placeholder (tool, arguments, size) before each request; the model's own turns are kept. Optional `notes: path` gives the agent a notes tool whose current text is added to each request. Done when: a 40-turn `FunctionModel` run with 10 KB tool results keeps every request under a fixed size with masking on, and grows without it; recovery after SIGKILL replays the same masked history.
 

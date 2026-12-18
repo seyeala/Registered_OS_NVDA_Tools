@@ -13,11 +13,12 @@ from pydantic_ai.models.openai import OpenAIChatModel
 from pydantic_ai.models.test import TestModel
 from pydantic_ai.providers.deepseek import DeepSeekProvider
 from pydantic_ai.providers.openai import OpenAIProvider
+from pydantic_ai.settings import ModelSettings
 
 from agent_runtime.config import resolve_secret
 from agent_runtime.contracts import ConfigError, ModelEntry, ProviderProfile, RuntimeConfig
 
-__all__ = ["Builder", "adapters", "build", "model_name", "register"]
+__all__ = ["Builder", "adapters", "build", "model_name", "register", "request_settings"]
 
 # A builder receives the provider profile and the chosen model entry.
 Builder = Callable[[ProviderProfile, ModelEntry], Model]
@@ -95,6 +96,12 @@ NO_API_KEY = "api-key-not-set"
 _AMBIENT_OPENAI_SETTINGS = ("organization", "project", "admin_api_key", "webhook_secret")
 
 
+def request_settings(provider: ProviderProfile) -> ModelSettings:
+    """The profile's per-request limits: ``timeout`` applies to each attempt, and the client
+    retries a failed request at most ``max_retries`` times (ADR-0011)."""
+    return ModelSettings(timeout=provider.timeout_s, max_retries=provider.max_retries)
+
+
 def _own_settings_only(provider: OpenAIProvider | DeepSeekProvider) -> None:
     """Drop what the provider's OpenAI client took from the environment beyond its profile."""
     for name in _AMBIENT_OPENAI_SETTINGS:
@@ -113,14 +120,18 @@ def _openai_compatible(provider: ProviderProfile, entry: ModelEntry) -> Model:
         api_key=_secret(provider) or NO_API_KEY,
     )
     _own_settings_only(openai_provider)
-    return OpenAIChatModel(model_name(entry), provider=openai_provider)
+    return OpenAIChatModel(
+        model_name(entry), provider=openai_provider, settings=request_settings(provider)
+    )
 
 
 @register("deepseek")
 def _deepseek(provider: ProviderProfile, entry: ModelEntry) -> Model:
     deepseek_provider = DeepSeekProvider(api_key=_secret(provider))
     _own_settings_only(deepseek_provider)
-    return OpenAIChatModel(model_name(entry), provider=deepseek_provider)
+    return OpenAIChatModel(
+        model_name(entry), provider=deepseek_provider, settings=request_settings(provider)
+    )
 
 
 @register("test")
