@@ -100,3 +100,29 @@ tools:
     idempotency: keyed
     approval: never
     status: proposed
+
+  # The web and code an agent writes (ADR-0013). Both are off until an operator enables them.
+  # web.search needs a search server with SearXNG's JSON interface; web.open needs nothing.
+  - id: web.search
+    kind: web
+    target: search
+    endpoint_env: AGENT_RT_SEARCH_URL
+    effects: read
+    approval: never
+    status: tested
+
+  - id: web.open
+    kind: web
+    target: open
+    effects: read
+    approval: never
+    status: tested
+
+  # Runs in a new container without network or files; needs Docker and this image.
+  - id: code.run_python
+    kind: python-sandbox
+    target: python:3.12-slim
+    effects: execute
+    timeout_seconds: 60
+    approval: never
+    status: tested

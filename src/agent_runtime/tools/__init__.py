@@ -29,6 +29,10 @@ Kind ``aci`` is a file tool confined to one root: a numbered ``read``, a ``searc
 small edits (a line range, a JSON value), each edit followed by an optional check; see
 ``tools/aci.py`` (ADR-0011 layer 3). Its edits are checkpointed.
 
+Kind ``web`` searches the web or opens a page (``tools/web.py``), and kind ``python-sandbox`` runs
+code the agent wrote in a locked container (``tools/sandbox.py``); see ADR-0013. Both are
+checkpointed: a repeated call could give another result.
+
 Skills (ADR-0012) are not registry entries: an agent that lists some gets one ``read_skill``
 tool for them; see ``tools/skills.py``.
 
@@ -60,7 +64,7 @@ from pydantic_ai.toolsets import AbstractToolset, FunctionToolset
 
 from agent_runtime.config import resolve_secret
 from agent_runtime.contracts import AgentDef, ConfigError, RuntimeConfig, SkillDef, ToolEntry
-from agent_runtime.tools import aci, nvidia_retrieval, skills
+from agent_runtime.tools import aci, nvidia_retrieval, sandbox, skills, web
 
 __all__ = [
     "TRACE_ENV",
@@ -407,3 +411,15 @@ def _aci(entry: ToolEntry, checkpoint: Checkpoint) -> AbstractToolset[Any]:
     aci.make_tool(entry)  # refuse a bad entry when it is loaded, not when it is called
     fn = _tool(entry, checkpoint, lambda: aci.make_tool(entry), durable=entry.effects != "read")
     return _function_toolset(entry, fn)
+
+
+@register_kind("web")
+def _web(entry: ToolEntry, checkpoint: Checkpoint) -> AbstractToolset[Any]:
+    web.make_tool(entry)  # refuse a bad entry when it is loaded, not when it is called
+    return _endpoint_toolset(entry, checkpoint, lambda: web.make_tool(entry))
+
+
+@register_kind("python-sandbox")
+def _python_sandbox(entry: ToolEntry, checkpoint: Checkpoint) -> AbstractToolset[Any]:
+    sandbox.make_tool(entry)
+    return _endpoint_toolset(entry, checkpoint, lambda: sandbox.make_tool(entry))

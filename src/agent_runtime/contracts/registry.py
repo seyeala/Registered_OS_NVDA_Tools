@@ -62,7 +62,11 @@ class ToolEntry(BaseModel):
     version: int = 1
     # nvidia-embedding / nvidia-rerank: an NVIDIA retrieval endpoint as a tool (ADR-0009).
     # aci: a file tool under a root; ``target`` names the operation (ADR-0011, WP20).
-    kind: Literal["python", "mcp", "nvidia-embedding", "nvidia-rerank", "aci"]
+    # web: search the web or open a page; ``target`` is ``search`` or ``open`` (ADR-0013).
+    # python-sandbox: run code the agent wrote; ``target`` is the Docker image (ADR-0013).
+    kind: Literal[
+        "python", "mcp", "nvidia-embedding", "nvidia-rerank", "aci", "web", "python-sandbox"
+    ]
     transport: str | None = None
     target: str | None = None
     endpoint_env: str | None = None

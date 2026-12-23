@@ -1,0 +1,208 @@
+"""Web tools: tool kind ``web`` (ADR-0013). An entry's ``target`` names the operation.
+
+- ``search``: ``search(query, max_results=8)`` asks a search server with SearXNG's JSON interface
+  (``GET <url>?q=...&format=json``); ``endpoint_env`` names the env var holding that URL.
+- ``open``: ``open_page(url, page=1, find=None)`` returns a web page as Markdown, in parts of
+  ``PAGE_CHARS`` characters, or only the lines around a text. Pydantic AI's ``web_fetch`` tool
+  downloads and converts it, and refuses addresses that are not public.
+
+``$AGENT_RT_WEB_CACHE`` may name a directory: a search or page that succeeded is saved there and
+read from it from then on, so runs that are compared see the same web. Unset, nothing is saved.
+
+What these tools return was written by strangers. It is data for the agent, but a model may still
+follow instructions in it, so think twice before giving one agent these tools and tools that
+write or that read private data.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import hashlib
+import json
+import os
+import tempfile
+from collections.abc import Awaitable, Callable
+from pathlib import Path
+from typing import Annotated, Any
+
+import httpx2
+from pydantic import Field
+from pydantic_ai import ModelRetry, ToolFailed
+from pydantic_ai.common_tools.web_fetch import WebFetchLocalTool
+
+from agent_runtime.contracts import ConfigError, ToolEntry
+from agent_runtime.tools.nvidia_retrieval import tool_name
+
+__all__ = ["CACHE_ENV", "OPERATIONS", "PAGE_CHARS", "make_tool"]
+
+CACHE_ENV = "AGENT_RT_WEB_CACHE"
+PAGE_CHARS = 12_000  # characters of a web page one call returns
+SNIPPET_CHARS = 400
+FIND_MATCHES = 20  # places one ``find`` shows
+FIND_CONTEXT = 2  # lines shown before and after each
+FIND_LINE_CHARS = 600
+MAX_DOWNLOAD_BYTES = 10 * 1024 * 1024
+
+Text = Annotated[str, Field(min_length=1)]
+
+
+def make_tool(entry: ToolEntry) -> Callable[..., Any]:
+    """The tool function of a ``web`` entry. Raises ``ConfigError`` for a bad entry."""
+    if entry.target not in OPERATIONS:
+        raise ConfigError(
+            f"web tool {entry.id!r}: target must be one of {', '.join(OPERATIONS)}, "
+            f"not {entry.target!r}"
+        )
+    if entry.effects != "read":
+        raise ConfigError(f"web tool {entry.id!r}: its effects are 'read'")
+    if entry.target == "search" and not entry.endpoint_env:
+        raise ConfigError(
+            f"web tool {entry.id!r} needs endpoint_env (the env var holding the search URL)"
+        )
+    fn = OPERATIONS[entry.target](entry)
+    fn.__name__ = tool_name(entry.id)  # the tool name the model sees
+    return fn
+
+
+def _search(entry: ToolEntry) -> Callable[..., Any]:
+    async def search(
+        query: Text, max_results: Annotated[int, Field(ge=1, le=20)] = 8
+    ) -> list[dict[str, str]]:
+        """Search the web. Returns the title, url and a short snippet of each result. Snippets
+        can be old or cut off: open the page before relying on a fact.
+
+        Args:
+            query: What to search for, a few words as you would type them in a search engine.
+            max_results: How many results to return, at most 20.
+        """
+        url = os.environ.get(entry.endpoint_env or "")
+        if not url:
+            raise ToolFailed(f"{entry.id}: ${entry.endpoint_env} (the search URL) is not set")
+
+        async def ask() -> list[dict[str, str]]:
+            async with httpx2.AsyncClient(timeout=entry.timeout_seconds) as client:
+                response = await client.get(url, params={"q": query, "format": "json"})
+            if response.status_code != 200:
+                raise ToolFailed(
+                    f"{entry.id}: the search server answered HTTP {response.status_code}"
+                )
+            data = response.json()
+            found = [_result(item) for item in data["results"] if item.get("url")]
+            if not found and data.get("unresponsive_engines"):
+                raise ToolFailed(f"{entry.id}: no search engine answered; try again")
+            return found
+
+        try:
+            results = await _saved(["search", query], ask, entry.timeout_seconds)
+        except (TimeoutError, httpx2.TimeoutException) as exc:
+            raise ToolFailed(f"{entry.id}: no answer in {entry.timeout_seconds} seconds") from exc
+        except httpx2.HTTPError as exc:  # its text may hold the server's private address
+            raise ToolFailed(
+                f"{entry.id}: cannot reach the search server ({type(exc).__name__})"
+            ) from exc
+        except (ValueError, KeyError, TypeError, AttributeError) as exc:
+            raise ToolFailed(f"{entry.id}: the search server's answer is not SearXNG's") from exc
+        return results[:max_results]
+
+    return search
+
+
+def _result(item: dict[str, Any]) -> dict[str, str]:
+    snippet = " ".join((item.get("content") or "").split())[:SNIPPET_CHARS]
+    return {"title": item.get("title") or "", "url": item["url"], "snippet": snippet}
+
+
+def _open(entry: ToolEntry) -> Callable[..., Any]:
+    fetch = WebFetchLocalTool(
+        max_content_length=None,
+        allow_local_urls=False,
+        timeout=entry.timeout_seconds,
+        max_download_bytes=MAX_DOWNLOAD_BYTES,
+        allowed_domains=None,
+        blocked_domains=None,
+        headers=None,
+    )
+
+    async def open_page(
+        url: Text, page: Annotated[int, Field(ge=1)] = 1, find: str | None = None
+    ) -> dict[str, Any]:
+        """Open a web page (HTML, text or JSON; not PDF) and return its text. A long page comes in
+        parts: `pages` says how many, `page` picks one. With `find`, returns only the lines around
+        each place that contains the text, from the whole page: the quick way to one fact.
+
+        Args:
+            url: The full address, starting with https://.
+            page: Which part to return, from 1.
+            find: Return only places containing this text (upper and lower case are the same).
+        """
+
+        async def get() -> dict[str, str]:
+            got = await fetch(url)
+            if not isinstance(got, dict):
+                raise ToolFailed(f"{url} is not a page of text ({got.media_type})")
+            return {"title": got["title"], "text": got["content"]}
+
+        try:
+            got = await _saved(["open", url], get, entry.timeout_seconds)
+        except TimeoutError as exc:
+            raise ToolFailed(f"{url}: no answer in {entry.timeout_seconds} seconds") from exc
+        except ModelRetry as exc:  # a page that cannot be had is a result, not a bad call
+            raise ToolFailed(str(exc)) from exc
+        text = got["text"]
+        pages = max(1, -(-len(text) // PAGE_CHARS))
+        head = {"url": url, "title": got["title"], "pages": pages}
+        if find and find.strip():
+            return {**head, **_find(text, find.strip())}
+        if page > pages:
+            raise ToolFailed(f"{url} has only {pages} page(s)")
+        return {**head, "page": page, "text": text[(page - 1) * PAGE_CHARS : page * PAGE_CHARS]}
+
+    return open_page
+
+
+def _find(text: str, wanted: str) -> dict[str, Any]:
+    """The lines around each line containing ``wanted``, and how many such lines there are."""
+    lines = text.split("\n")
+    needle = wanted.casefold()
+    hits = [n for n, line in enumerate(lines) if needle in line.casefold()]
+    shown: list[str] = []
+    last = -1
+    for hit in hits[:FIND_MATCHES]:
+        for n in range(max(last + 1, hit - FIND_CONTEXT), min(len(lines), hit + FIND_CONTEXT + 1)):
+            if shown and n > last + 1:
+                shown.append("...")
+            at = max(0, lines[n].casefold().find(needle) - FIND_LINE_CHARS // 2)
+            shown.append(lines[n][at : at + FIND_LINE_CHARS])
+            last = n
+    return {"find": wanted, "matching_lines": len(hits), "text": "\n".join(shown)}
+
+
+OPERATIONS: dict[str, Callable[[ToolEntry], Callable[..., Any]]] = {
+    "search": _search,
+    "open": _open,
+}
+
+
+async def _saved[T](key: list[str], get: Callable[[], Awaitable[T]], seconds: float) -> T:
+    """``get()`` within ``seconds``, or its result as saved by an earlier call. A failure is never
+    saved. Two workers that miss at once both ask; the first to finish decides what is saved."""
+    folder = os.environ.get(CACHE_ENV)
+    if not folder:
+        async with asyncio.timeout(seconds):
+            return await get()
+    path = Path(folder) / f"{hashlib.sha256(json.dumps(key).encode()).hexdigest()}.json"
+    if not path.exists():
+        async with asyncio.timeout(seconds):
+            result = await get()
+        path.parent.mkdir(parents=True, exist_ok=True)
+        with tempfile.NamedTemporaryFile(
+            "w", dir=path.parent, suffix=".tmp", delete=False, encoding="utf-8"
+        ) as f:
+            json.dump({"key": key, "result": result}, f, ensure_ascii=False)
+        try:
+            os.link(f.name, path)  # unlike a rename, keeps a file that is already there
+        except FileExistsError:
+            pass
+        finally:
+            os.unlink(f.name)
+    return json.loads(path.read_text(encoding="utf-8"))["result"]
