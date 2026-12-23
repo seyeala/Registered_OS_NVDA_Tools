@@ -36,6 +36,7 @@ from agent_runtime.contracts import (
     TaskRequest,
     TaskState,
 )
+from tests.conftest import ENGINE_UNDER_TEST
 
 ROOT = Path(__file__).resolve().parents[2]
 CONFIG = Path(__file__).resolve().parent / "config"
@@ -285,9 +286,11 @@ def test_kill_and_resume_a_vote(env: Env, client: tuple[RuntimeConfig, TaskEngin
     )
     result = api.result(task.task_id, engine=eng)
     assert result.output == "counted 2"
-    # Calls that only read are not checkpointed, so the replay makes the first run's again: with
-    # the same ids, because the models' answers are replayed. No third run follows.
-    assert env.ran(second) == ["1", "2", "1", "2"], env.executions()
+    # On DBOS, calls that only read are not checkpointed, so the replay makes the first run's
+    # again, with the same ids, because the models' answers are replayed. Temporal records every
+    # call, so only the interrupted one is made again. No third run follows on either.
+    replayed = ["1", "2"] if ENGINE_UNDER_TEST == "dbos" else []
+    assert env.ran(second) == [*replayed, "1", "2"], env.executions()
     assert [line.split()[0] for line in env.lines()] == ["1", "2", "1", "2"], env.lines()
     assert result.usage["requests"] == 2 * 6  # two runs like the one above
     assert result.usage["tool_calls"] == 2 * 2

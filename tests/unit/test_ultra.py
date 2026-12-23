@@ -396,6 +396,15 @@ def test_failed_calls() -> None:
     assert list(gaps([], [tool()], [failed])) == ["C1"]
     assert list(gaps([], [tool()], [failed, call({"c": "B"}, turn=1)])) == ["C1"]
     assert list(gaps([], [tool()], [failed, call({"c": "a"}, turn=3)])) == []  # corrected
+    # A tool that keeps failing is out of order: neither its calls nor the plan's are asked for.
+    down = [call({"c": str(n)}, "error", outcome="failed", turn=n) for n in (1, 2, 3)]
+    assert list(gaps(plan(1), [tool()], down[:2])) == ["P1", "C1", "C2"]
+    assert list(gaps(plan(1), [tool()], down)) == []
+    same_turn = [call({"c": str(n)}, "error", outcome="failed", turn=1) for n in (1, 2, 3)]
+    assert len(gaps([], [tool()], same_turn)) == 3
+    failed_later = call({"c": "y"}, "error", outcome="failed", turn=4)
+    works_again = [*down[:2], call({"c": "x"}, turn=3), failed_later]
+    assert list(gaps([], [tool()], works_again)) == ["C4"]
     # A failed write is never asked for again: it may have taken effect.
     assert gaps(plan(1), [tool(effects="write", field=None)], [failed]) == {}
 
@@ -406,6 +415,14 @@ async def test_a_failed_write_is_reviewed_not_repeated(cfg: RuntimeConfig, scrip
     script.turns = [[("rate", {})], "gave up"]  # an invalid call, not corrected
     assert await run(cfg) == "gave up"
     assert len(script.asked["worker"]) == len(script.asked["reviewer"]) == 1
+
+
+async def test_a_tool_out_of_order_is_reviewed(cfg: RuntimeConfig, script: Script) -> None:
+    script.plan, script.verdicts = [("rate", "x")], ["APPROVE"]
+    script.turns = [[("rate", {})], [("rate", {})], [("rate", {})], "found it elsewhere"]
+    cfg.tools["rate"].max_retries = 5
+    assert await run(cfg) == "found it elsewhere"
+    assert (len(script.asked["worker"]), len(script.asked["reviewer"])) == (1, 1)
 
 
 # -- the tool list ------------------------------------------------------------------------------

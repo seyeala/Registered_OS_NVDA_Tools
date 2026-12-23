@@ -18,6 +18,8 @@ Flow: plan, work, cover, then fill while there are gaps, then review if needed.
 - a list left unfinished: a result whose tool entry declares ``more`` says there is more, and no
   call fetched it;
 - a failed call to a read tool with neither the same call nor a later one to that tool succeeding.
+  Once the tool has failed in ``GIVE_UP_TURNS`` turns without working since, it counts as out of
+  order: its calls are no longer asked for, and the reviewer decides.
 
 **Fill**: the executor gets the gaps and the results so far and finishes the work, at most
 ``max_fills`` times. It may instead say why a gap does not matter (``NOT NEEDED P2: reason``);
@@ -25,7 +27,8 @@ that never settles it alone, it only passes the question to the reviewer. An exe
 ``output_schema`` cannot write such a line, so its missing planned lookups go to the reviewer.
 
 **Review** runs when ``review`` is ``always``, or ``flagged`` (the default) and there was a gap,
-a denied call, a failed call to a tool with side effects, or evidence too long to show in full. A
+a denied call, a failed call to a tool with side effects, a tool out of order, or evidence too long
+to show in full. A
 rejection sends the work back while fills remain.
 
 The pattern never returns an answer with open gaps or a rejection: the task fails with
@@ -81,6 +84,7 @@ MAX_BALLOT_WORDS = 5  # of an answer without an "ANSWER:" line
 MAX_LOOKUPS = 40
 MAX_DESCRIPTION_CHARS = 400
 MAX_REASON_CHARS = 4000  # of a failed task's error
+GIVE_UP_TURNS = 3  # a tool that failed in this many turns, and not worked since, is out of order
 
 _WAIVER = re.compile(r"^\W*NOT NEEDED\W+([PC]\d+)\b\W*(.*)$", re.IGNORECASE | re.MULTILINE)
 _ANSWER = re.compile(r"^[\s*_`#>]*(?:final\s+)?answer[\s*_`]*:(.*)$", re.IGNORECASE)
@@ -145,7 +149,12 @@ def gaps(plan: Sequence[Lookup], tools: Sequence[dict[str, Any]], calls: Sequenc
     # Calls that succeeded or were denied (a person's decision is final), without repeats.
     made = [c for c in calls if c.tool in known and c.outcome in ("success", "denied")]
     # A failed write may have taken effect, so the plan never asks for it again.
-    tried = made + [c for c in calls if _uncertain(c, known)]
+    broken = _out_of_order(calls)
+    tried = made + [
+        c
+        for c in calls
+        if _uncertain(c, known) or (c.tool in broken and c.outcome not in ("success", "denied"))
+    ]
     lists = {(c.tool, _key(c.args, _page_argument(known[c.tool]))) for c in tried}
     seen: dict[str, int] = {}
     for n, lookup in enumerate(plan, 1):
@@ -162,7 +171,7 @@ def gaps(plan: Sequence[Lookup], tools: Sequence[dict[str, Any]], calls: Sequenc
                 c.tool == call.tool and (_key(c.args) == _key(call.args) or c.turn > call.turn)
                 for c in made
             )
-            if known[call.tool]["effects"] == "read" and not again:
+            if known[call.tool]["effects"] == "read" and not again and call.tool not in broken:
                 found[f"C{n}"] = f"failed and was not made again: {shown} -> {call.text[:300]}"
             continue
         key = (call.tool, _key(call.args))
@@ -181,6 +190,17 @@ def gaps(plan: Sequence[Lookup], tools: Sequence[dict[str, Any]], calls: Sequenc
                 f"{more['argument']}{wanted}"
             )
     return found
+
+
+def _out_of_order(calls: Sequence[Call]) -> set[str]:
+    """Tools that failed in ``GIVE_UP_TURNS`` turns after they last worked."""
+    turns: dict[str, set[int]] = {}
+    for call in calls:
+        if call.outcome in ("success", "denied"):
+            turns.pop(call.tool, None)
+        else:
+            turns.setdefault(call.tool, set()).add(call.turn)
+    return {tool for tool, failed in turns.items() if len(failed) >= GIVE_UP_TURNS}
 
 
 def _uncertain(call: Call, known: dict[str, dict[str, Any]]) -> bool:
@@ -449,7 +469,9 @@ async def _attempt(
             prompt = _again_prompt(run.input, plan, calls, draft, _fill_text(still))
             continue
         known = {tool["name"]: tool for tool in tools}
-        doubtful = any(c.outcome == "denied" or _uncertain(c, known) for c in calls)
+        doubtful = bool(_out_of_order(calls) & set(known)) or any(
+            c.outcome == "denied" or _uncertain(c, known) for c in calls
+        )
         if reviewer is None or not (
             review == "always" or flagged or doubtful or was_cut(calls)
         ):
