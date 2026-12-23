@@ -7,6 +7,14 @@ tools:
     approval: never
     status: enabled
 
+  # The same tool declared as reading only, so mode "ultra" may do a task twice to vote.
+  - id: test.read_count
+    kind: python
+    target: tests.lifecycle.counter_tool:append_count
+    effects: read
+    approval: never
+    status: enabled
+
   # The same tool, but every call waits for agent_task.approve.
   - id: test.gated_count
     kind: python

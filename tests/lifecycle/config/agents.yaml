@@ -47,6 +47,11 @@ agents:
     model_profile: ultra/forgetful
     tools: [test.append_count]
 
+  - id: test.forgetful_reader
+    instructions: Count with the tool.
+    model_profile: ultra/forgetful
+    tools: [test.read_count]
+
   - id: test.approver
     instructions: Reply APPROVE.
     model_profile: scripted/approver

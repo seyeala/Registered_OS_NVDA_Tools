@@ -29,8 +29,20 @@ a denied call, a failed call to a tool with side effects, or evidence too long t
 rejection sends the work back while fills remain.
 
 The pattern never returns an answer with open gaps or a rejection: the task fails with
-``NotVerified``, whose message lists the reasons. ``review`` and ``max_fills`` are mode fields,
-and run parameters where the mode lists them as overridable.
+``NotVerified``, whose message lists the reasons. ``review``, ``max_fills`` and the vote's
+settings are mode fields, and run parameters where the mode lists them as overridable.
+
+**Vote** (mode field ``vote``, off by default) does all of the above again from the start and
+returns the answer that two runs agree on; a third run settles a difference. With three different
+answers the task fails with ``NotVerified``. ``auto`` votes only when the first run made at least
+``vote_min_calls`` tool calls, so a simple task pays for one run. The plan's length is not used:
+one entry can stand for dozens of calls. Whatever ``vote`` says, there is one run only when
+
+- an agent of the task has a tool that does more than read, so nothing is done twice; or
+- the first answer is not short (``_ballot``), because long texts rarely match.
+
+A run that ends in ``NotVerified`` has no vote. Each run is held to the mode's budgets on its own,
+so a voted task may use up to three times those budgets.
 
 Agents run strictly one after another, as a durable engine needs; the calls of one executor turn
 may run in parallel. The tool list comes from a recorded step, so a recovered task sees the same.
@@ -40,28 +52,44 @@ from __future__ import annotations
 
 import json
 import re
+from collections import Counter
 from collections.abc import Sequence
+from decimal import Decimal
 from typing import Any, Literal
 
 from pydantic import BaseModel, Field, create_model
 
 from agent_runtime.contracts import AgentFactory, ConfigError, ResolvedRun
-from agent_runtime.patterns import gate_step, register, role_agent, run_agent, run_agent_output
+from agent_runtime.patterns import (
+    gate_step,
+    register,
+    role_agent,
+    run_agent,
+    run_agent_output,
+    separate_usage,
+)
 from agent_runtime.patterns.plan_execute_review import parse_verdict, review_prompt
 from agent_runtime.patterns.tool_calls import Call, evidence, tool_calls, was_cut
 
 __all__ = ["NotVerified", "check", "gaps", "plan_cover_verify"]
 
 REVIEWS = ("flagged", "always", "never")
+VOTES = ("never", "auto", "always")
+MAX_RUNS = 3  # of a voted task
+MAX_BALLOT_CHARS = 200
+MAX_BALLOT_WORDS = 5  # of an answer without an "ANSWER:" line
 MAX_LOOKUPS = 40
 MAX_DESCRIPTION_CHARS = 400
 MAX_REASON_CHARS = 4000  # of a failed task's error
 
 _WAIVER = re.compile(r"^\W*NOT NEEDED\W+([PC]\d+)\b\W*(.*)$", re.IGNORECASE | re.MULTILINE)
+_ANSWER = re.compile(r"^[\s*_`#>]*(?:final\s+)?answer[\s*_`]*:(.*)$", re.IGNORECASE)
+_NUMBER = re.compile(r"-?(?:0|[1-9]\d*|[1-9]\d{0,2}(?:,\d{3})+)(?:\.\d+)?")
 
 
 class NotVerified(Exception):
-    """The answer had open gaps, or the reviewer rejected it; the message says which."""
+    """The answer had open gaps, the reviewer rejected it, or a vote found no two answers that
+    agree; the message says which."""
 
 
 class Lookup(BaseModel):
@@ -82,10 +110,21 @@ def _settings(run: ResolvedRun) -> tuple[str, int]:
     return review, fills
 
 
+def _vote_settings(run: ResolvedRun) -> tuple[str, int]:
+    vote = run.params.get("vote", run.mode.vote)
+    if vote not in VOTES:
+        raise ConfigError(f"vote must be one of {list(VOTES)}, got {vote!r}")
+    least = run.params.get("vote_min_calls", run.mode.vote_min_calls)
+    if isinstance(least, bool) or not isinstance(least, int) or least < 0:
+        raise ConfigError(f"vote_min_calls must be a whole number >= 0, got {least!r}")
+    return vote, least
+
+
 def check(run: ResolvedRun) -> None:
     """Raise ConfigError unless the mode names its roles and its settings are valid."""
     role_agent(run, "planner")
     review, _ = _settings(run)
+    _vote_settings(run)
     if review != "never":
         role_agent(run, "reviewer")
     if run.mode.context.mask_after is not None:
@@ -273,6 +312,38 @@ def _waivers(output: str) -> tuple[str, dict[str, str]]:
     return _WAIVER.sub("", output).strip(), reasons
 
 
+# -- the vote ------------------------------------------------------------------------------------
+
+
+def _number(text: str) -> str:
+    """A number without thousands commas or trailing zeros; any other text as it is."""
+    if not _NUMBER.fullmatch(text):
+        return text
+    return format(Decimal(text.replace(",", "")).normalize(), "f")
+
+
+def _ballot(answer: str) -> str | None:
+    """What a vote compares: a JSON object or list, the value of a last line ``ANSWER: ...``, or
+    an answer of a few words. Case, Markdown marks and number format do not count. ``None`` for
+    any other answer."""
+    text = answer.strip()
+    try:
+        data = json.loads(text, parse_int=_number, parse_float=_number)
+    except ValueError:
+        data = None
+    if isinstance(data, dict | list):
+        key = json.dumps(data, sort_keys=True, ensure_ascii=False)
+        return key if len(key) <= MAX_BALLOT_CHARS else None
+    lines = text.splitlines()
+    marked = _ANSWER.match(lines[-1]) if lines else None
+    if marked is None and (len(lines) != 1 or len(text.split()) > MAX_BALLOT_WORDS):
+        return None
+    value = re.sub(r"[*`]", "", marked[1] if marked else text).strip().rstrip(".").casefold()
+    value = re.sub(r"^(?:us)?\$\s*", "", value)
+    key = " ".join(_number(word) for word in value.split())
+    return key if 0 < len(key) <= MAX_BALLOT_CHARS else None
+
+
 # -- the flow ------------------------------------------------------------------------------------
 
 
@@ -288,16 +359,68 @@ async def _plan(planner: Any, task: str, tools: Sequence[dict[str, Any]]) -> lis
 
 @register("plan_cover_verify", check=check)
 async def plan_cover_verify(run: ResolvedRun, agent_for: AgentFactory) -> str:
-    review, max_fills = _settings(run)
+    vote, least = _vote_settings(run)
     executor_ref = role_agent(run, "executor", default=run.agent.id)
+    tools = (await gate_step("tools", {"agent": executor_ref}, {}))["tools"]
+    if vote == "never" or not await _reads_only(run, tools):
+        return await _attempt(run, agent_for, tools, [])
+
+    answers: dict[str, str] = {}  # the first answer for each ballot
+    votes: Counter[str] = Counter()
+    seen: list[str] = []  # what each run gave, for the error
+    for left in range(MAX_RUNS - 1, -1, -1):
+        work: list[Any] = []
+        failure: NotVerified | None = None
+        answer, ballot = "", None
+        with separate_usage():
+            try:
+                answer = await _attempt(run, agent_for, tools, work)
+                ballot = _ballot(answer)
+            except NotVerified as exc:
+                failure = exc
+        if not seen and (
+            (vote == "auto" and len(tool_calls(work)) < least)
+            or (failure is None and ballot is None)
+        ):
+            if failure is not None:
+                raise failure
+            return answer
+        if ballot is not None:
+            votes[ballot] += 1
+            answers.setdefault(ballot, answer)
+            if votes[ballot] == 2:
+                return answers[ballot]
+            seen.append(ballot)
+        else:
+            seen.append(f"({failure})" if failure else "(no short answer)")
+        if max(votes.values(), default=0) + left < 2:
+            break  # no two can agree any more
+    listed = "\n".join(f"- run {n}: {text}" for n, text in enumerate(seen, 1))
+    raise NotVerified(f"not sure: no two of {len(seen)} runs agree:\n{listed[:MAX_REASON_CHARS]}")
+
+
+async def _reads_only(run: ResolvedRun, tools: Sequence[dict[str, Any]]) -> bool:
+    """Whether no agent of the task has a tool that does more than read, so that running the
+    task again changes nothing. ``tools`` are the executor's."""
+    found = list(tools)
+    for role in ("planner", "reviewer"):
+        if role == "planner" or _settings(run)[0] != "never":
+            found += (await gate_step("tools", {"agent": role_agent(run, role)}, {}))["tools"]
+    return all(tool["effects"] == "read" for tool in found)
+
+
+async def _attempt(
+    run: ResolvedRun, agent_for: AgentFactory, tools: Sequence[dict[str, Any]], work: list[Any]
+) -> str:
+    """Plan, work, cover, fill and review once. ``work`` gets the executor's messages, over
+    every fill."""
+    review, max_fills = _settings(run)
     planner = agent_for(role_agent(run, "planner"))
-    executor = agent_for(executor_ref)
+    executor = agent_for(role_agent(run, "executor", default=run.agent.id))
     reviewer = agent_for(role_agent(run, "reviewer")) if review != "never" else None
 
-    tools = (await gate_step("tools", {"agent": executor_ref}, {}))["tools"]
     plan = await _plan(planner, run.input, tools) if tools else []
 
-    work: list[Any] = []  # the executor's messages, over every attempt
     reasons: dict[str, str] = {}  # why a gap is said not to matter, by id
     flagged = False
     prompt = _work_prompt(run.input, plan)

@@ -13,9 +13,15 @@ roles:
     agent: demo.reviewer
 review: flagged  # or always, or never
 max_fills: 2  # times the executor may go back to finish or correct the work
+# Do the task again from the start and return the answer that two runs agree on; a third run
+# settles a difference, and three different answers fail the task. For short answers and tools
+# that only read; anything else gets one run. never, always, or auto: only when the first run made
+# at least vote_min_calls tool calls. Each run may use the budgets below in full.
+vote: never
+vote_min_calls: 10
 budgets:
   request_limit: 50
   tool_calls_limit: 100
   total_tokens_limit: 500000
-overridable: [review, max_fills, roles.reviewer.agent]
+overridable: [review, max_fills, vote, vote_min_calls, roles.reviewer.agent]
 status: proposed

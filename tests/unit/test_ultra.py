@@ -5,8 +5,10 @@ from __future__ import annotations
 from typing import Any
 
 import pytest
+from pydantic_ai.exceptions import UsageLimitExceeded
 from pydantic_ai.messages import ModelMessage, ModelResponse, TextPart, ToolCallPart
 from pydantic_ai.models.function import AgentInfo
+from pydantic_ai.usage import RunUsage, UsageLimits
 
 from agent_runtime import agents, modes, patterns
 from agent_runtime.contracts import (
@@ -20,7 +22,7 @@ from agent_runtime.contracts import (
     TaskRequest,
     ToolEntry,
 )
-from agent_runtime.patterns.plan_cover_verify import Lookup, NotVerified, gaps
+from agent_runtime.patterns.plan_cover_verify import Lookup, NotVerified, _ballot, gaps
 from agent_runtime.patterns.tool_calls import Call
 from tests import scripted_models
 from tests.conftest import FakeEngine
@@ -183,6 +185,8 @@ async def test_no_tools_means_no_planner(cfg: RuntimeConfig, script: Script) -> 
         ({"review": "sometimes"}, "review must be one of"),
         ({"max_fills": -1}, "max_fills must be a whole number"),
         ({"max_fills": True}, "max_fills must be a whole number"),
+        ({"vote": "sometimes"}, "vote must be one of"),
+        ({"vote_min_calls": -1}, "vote_min_calls must be a whole number"),
     ],
 )
 async def test_bad_settings_are_refused(cfg: RuntimeConfig, change: dict, message: str) -> None:
@@ -195,6 +199,148 @@ async def test_masked_results_are_refused(cfg: RuntimeConfig) -> None:
     cfg.modes["ultra@1"] = mode.model_copy(update={"context": ContextSettings(mask_after=1)})
     with pytest.raises(ConfigError, match="cannot run with context.mask_after"):
         await run(cfg)
+
+
+# -- the vote -----------------------------------------------------------------------------------
+
+
+def answers(*given: str) -> list[Turn]:
+    """The worker's turns for one clean run per answer: two calls each."""
+    return [turn for answer in given for turn in ([P1], [P2], answer)]
+
+
+@pytest.mark.parametrize(
+    "given,output,runs",
+    [
+        (["ANSWER: 1,249.50", "Sum.\n**ANSWER:** $1249.5"], "ANSWER: 1,249.50", 2),
+        (["7", "8", "8"], "8", 3),
+        (["7", "8", "7"], "7", 3),
+        # A long answer cannot be compared: it is returned after one run.
+        (["The total is made up of three orders."], "The total is made up of three orders.", 1),
+    ],
+)
+async def test_two_runs_that_agree_decide(
+    cfg: RuntimeConfig, script: Script, given: list[str], output: str, runs: int
+) -> None:
+    script.turns = answers(*given)
+    assert await run(cfg, vote="always") == output
+    assert script.turns == []
+    assert len(script.asked["planner"]) == len(script.asked["worker"]) == runs
+    # No run sees another's answer or results.
+    assert len(set(script.asked["planner"])) == len(set(script.asked["worker"])) == 1
+
+
+async def test_no_agreement_fails_the_task(cfg: RuntimeConfig, script: Script) -> None:
+    script.turns = answers("7", "8", "9")
+    with pytest.raises(NotVerified, match="not sure: no two of 3 runs agree:\n- run 1: 7\n"):
+        await run(cfg, vote="always")
+
+
+@pytest.mark.parametrize("least,runs", [(2, 2), (3, 1)])
+async def test_auto_votes_by_the_first_runs_calls(
+    cfg: RuntimeConfig, script: Script, least: int, runs: int
+) -> None:
+    script.turns = answers(*["7"] * runs)
+    assert await run(cfg, vote="auto", vote_min_calls=least) == "7"
+    assert len(script.asked["worker"]) == runs
+
+
+async def test_voting_is_off_by_default(cfg: RuntimeConfig, script: Script) -> None:
+    script.turns = answers("7")
+    assert await run(cfg, vote_min_calls=0) == "7"
+    assert len(script.asked["worker"]) == 1
+
+
+@pytest.mark.parametrize("effects", ["write", "execute"])
+@pytest.mark.parametrize("where", ["demo.assistant", "demo.reviewer"])
+async def test_a_task_that_can_change_things_runs_once(
+    cfg: RuntimeConfig, script: Script, effects: Any, where: str
+) -> None:
+    cfg.tools["act"] = cfg.tools["rate"].model_copy(update={"id": "act", "effects": effects})
+    cfg.agents["demo.assistant"].tools = [LIST, "act"]
+    if where == "demo.reviewer":  # only the reviewer has it; the executor role is narrowed
+        cfg.agents["demo.reviewer"].tools = ["act"]
+        reader = cfg.agents["demo.assistant"].model_copy(
+            update={"id": "demo.reader", "tools": [LIST]}
+        )
+        cfg.agents["demo.reader"] = reader
+        cfg.modes["ultra@1"].roles["executor"] = {"agent": "demo.reader"}
+    script.turns = answers("7")
+    assert await run(cfg, vote="always") == "7"
+    assert len(script.asked["worker"]) == 1
+
+
+async def test_a_run_not_verified_has_no_vote(cfg: RuntimeConfig, script: Script) -> None:
+    unfinished: list[Turn] = [[P1], "5"]  # page 2 is never read
+    script.turns = [*unfinished, *answers("7", "7")]
+    assert await run(cfg, vote="always", max_fills=0) == "7"
+
+    script.turns = [*unfinished, *unfinished, *answers("7")]
+    with pytest.raises(NotVerified, match="no two of 2 runs agree") as failed:
+        await run(cfg, vote="always", max_fills=0)
+    assert "list not finished" in str(failed.value)
+    assert len(script.turns) == 3  # one run left cannot make two that agree
+
+    # Below the limit of auto the first run's failure is the task's, as without a vote.
+    script.turns = list(unfinished)
+    with pytest.raises(NotVerified, match="^result not verified after 0 more attempts"):
+        await run(cfg, vote="auto", max_fills=0)
+
+
+async def test_each_run_has_the_modes_budgets(cfg: RuntimeConfig, script: Script) -> None:
+    request = TaskRequest(
+        agent="demo.assistant", input="T", mode="ultra", overrides={"vote": "always"}
+    )
+    resolved, usage = modes.resolve(request, cfg), RunUsage()
+    factory = patterns.agent_factory(cfg, FakeEngine())
+    script.turns = answers("7", "7")
+    output, totals = await patterns.execute(
+        resolved, factory, usage_limits=UsageLimits(request_limit=4), usage=usage
+    )
+    assert output == "7" and totals["requests"] == 8  # planner 1 and worker 3, twice
+    script.turns = answers("7", "7")
+    with pytest.raises(UsageLimitExceeded):
+        await patterns.execute(resolved, factory, usage_limits=UsageLimits(request_limit=3))
+
+
+@pytest.mark.parametrize(
+    "one,other,same",
+    [
+        ("ANSWER: 37.00", "so 37 kg\n\nFinal answer: 37", True),
+        ("ANSWER: 1,204", "ANSWER: 1204", True),
+        ("ANSWER: 3,14", "ANSWER: 314", False),  # no thousands comma
+        ("ANSWER: 007", "ANSWER: 7", False),  # an id
+        ("ANSWER: -5", "ANSWER: 5", False),
+        ("ANSWER: US$5.10", "$5.1", True),
+        ("ANSWER: 5 EUR", "ANSWER: 5 USD", False),
+        ("W-5652", "ANSWER: w-5652.", True),
+        ("37.0 kg", "37 kg", True),
+        ('{"b": 1.0, "a": "x"}', '{"a": "x", "b": 1}', True),
+        ('{"a": 1}', '{"a": 2}', False),
+        ("ANSWER: infinity", "ANSWER: nan", False),
+    ],
+)
+def test_ballots(one: str, other: str, same: bool) -> None:
+    assert _ballot(one) is not None and _ballot(other) is not None
+    assert (_ballot(one) == _ballot(other)) is same
+
+
+@pytest.mark.parametrize(
+    "answer",
+    [
+        "",
+        " \n",
+        "ANSWER:",
+        "**ANSWER:** ",
+        "ANSWER: 7\nbut I am not sure",
+        "two\nlines",
+        "one two three four five six",
+        "ANSWER: " + "x" * 201,
+        '["' + "x" * 200 + '"]',
+    ],
+)
+def test_answers_that_cannot_be_compared(answer: str) -> None:
+    assert _ballot(answer) is None
 
 
 # -- the coverage check alone -------------------------------------------------------------------

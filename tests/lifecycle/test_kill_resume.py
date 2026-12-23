@@ -263,6 +263,36 @@ def test_kill_and_resume_ultra_mode(env: Env, client: tuple[RuntimeConfig, TaskE
     assert [a.agent for a in result.record.agents] == agents
 
 
+def test_kill_and_resume_a_vote(env: Env, client: tuple[RuntimeConfig, TaskEngine]) -> None:
+    """ADR-0012: the worker dies in the second of the two runs that agree. The new worker
+    replays the first run and finishes the second."""
+    cfg, eng = client
+    first = env.start_worker()
+    request = TaskRequest(
+        agent="test.forgetful_reader", input="go", mode="ultra", overrides={"vote": "always"}
+    )
+    task = api.create(request, config=cfg, engine=eng)
+
+    wait_until(lambda: len(env.lines()) == 3, 90, "the second run's tool call")
+    first.kill()
+    first.wait()
+    assert eng.status(task.task_id).state is TaskState.running
+    assert env.ran(first) == ["1", "2", "1"]
+
+    second = env.start_worker()
+    wait_until(
+        lambda: eng.status(task.task_id).state is TaskState.completed, 120, "task completion"
+    )
+    result = api.result(task.task_id, engine=eng)
+    assert result.output == "counted 2"
+    # Calls that only read are not checkpointed, so the replay makes the first run's again: with
+    # the same ids, because the models' answers are replayed. No third run follows.
+    assert env.ran(second) == ["1", "2", "1", "2"], env.executions()
+    assert [line.split()[0] for line in env.lines()] == ["1", "2", "1", "2"], env.lines()
+    assert result.usage["requests"] == 2 * 6  # two runs like the one above
+    assert result.usage["tool_calls"] == 2 * 2
+
+
 def test_kill_and_resume_workflow(env: Env, client: tuple[RuntimeConfig, TaskEngine]) -> None:
     """WP24: a workflow killed in step 2 resumes at step 2 without running step 1 again.
 

@@ -212,6 +212,10 @@ class ModeDef(BaseModel):
     # may go back to finish or correct the work.
     review: Literal["flagged", "always", "never"] = "flagged"
     max_fills: int = Field(default=2, ge=0)
+    # The same pattern: do the task again from the start and return the answer two runs agree on
+    # (three runs at most). ``auto`` does so when the first run made ``vote_min_calls`` tool calls.
+    vote: Literal["never", "auto", "always"] = "never"
+    vote_min_calls: int = Field(default=10, ge=0)
     overridable: list[str] = []
     status: str = "proposed"
 

@@ -59,6 +59,30 @@ As built (WP28):
 - `more` with the value `true` ("has more") asks for any later page.
 - `context.mask_after` is refused, because the check reads the tool results.
 
+**Vote** (added 2026-12-23, off by default). All misses `ultra` returned as completed in the
+benchmark had raised no flag, so its own checks could not have told them apart. A second run can:
+
+| Setting | Meaning |
+|---|---|
+| `vote: never` (default) | One run. |
+| `vote: auto` | One run when the first run made fewer than `vote_min_calls` (10) tool calls, else a vote. |
+| `vote: always` | A vote. |
+
+- A vote does the task again from the start, planner included. Two runs that agree give the
+  answer; a third run settles a difference; three different answers fail the task as not sure.
+- Code compares the answers: a JSON object or list, the value of a last line `ANSWER: ...`, or an
+  answer of at most five words. Case, Markdown and number format do not count. Any other answer
+  is returned after one run.
+- When the planner, executor or reviewer has a tool that does more than read, there is one run
+  whatever `vote` says, so nothing is done twice.
+- A run that ends not verified has no vote.
+- The gate counts the first run's calls, not the plan's entries. One entry can stand for dozens of
+  calls: plans of 5 entries took 22 to 38 calls in the benchmark, two of the misses among them.
+- Each run may use the mode's budgets in full, so a voted task can cost up to three times as much.
+- `vote_min_calls: 10` is a first guess, not tuned. Counting votes among the saved answers of the
+  benchmark put the best of three `ultra` runs at 98%, against 95% for one; voting has not been
+  measured live.
+
 ### 2. Choosing endpoints
 
 Today an agent's `model_profile` picks its endpoint, so using another one for a role means a
@@ -113,7 +137,8 @@ stays: a mode may narrow the task agent's tools, never widen them.
 
 Built: `AgentDef.skills`, `SkillDef`, `RuntimeConfig.skills`; `ModeDef.endpoints`; a checked
 `model_profile` in `ModeDef.roles`; `StepDef.model_profile`; `GateSettings.checker_model_profile`;
-`agent_ref`; `ToolEntry.more` (`MoreRule`), `ModeDef.review` and `max_fills`. All are optional, so existing configurations load unchanged.
+`agent_ref`; `ToolEntry.more` (`MoreRule`), `ModeDef.review`, `max_fills`, `vote` and
+`vote_min_calls`. All are optional, so existing configurations load unchanged.
 
 ## Work packages
 
