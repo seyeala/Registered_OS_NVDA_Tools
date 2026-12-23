@@ -14,6 +14,21 @@ Both modes have the same budgets here. With `NVIDIA_API_KEY`, `NVIDIA_BASE_URL` 
     python scripts/eval_modes.py --config bench/config --tasks bench/tasks_long.yaml \
         --modes standard@1 pro@1 --repeat 5 --timeout 900 --log runs.jsonl
 
+## Results, 2026-12-22
+
+One model (NVIDIA's `nemotron-3.5-super-vl-120b-a12b`), 8 tasks, 5 runs each. Time and tokens are
+means per run. Two sets of runs shared the machine at times, so times are approximate.
+
+| Mode | `tasks.yaml` | Time | Tokens | `tasks_long.yaml` | Time | Tokens |
+|---|---|---|---|---|---|---|
+| `standard@1` | 38/40 | 26 s | 12,990 | 36/40 | 61 s | 51,808 |
+| `pro@1` before the reviewer fix | 37/40 | 100 s | 29,381 | 37/40 | 147 s | 54,405 |
+| `pro@1` | 39/40 | 63 s | 17,579 | 39/40 | 91 s | 43,131 |
+
+`pro` is slower than `standard` on both sets and used fewer tokens on the long one. Its lead, 78 of
+80 against 74 of 80, is too small to rule out chance (Fisher's exact test, p = 0.28). Every miss of
+every mode was a wrong answer returned as completed.
+
 ## Hard set
 
 `hard/` is a second, larger benchmark for `standard@1`, `pro@1` and `ultra@1`: 20 questions over a
