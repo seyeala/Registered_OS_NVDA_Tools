@@ -8,6 +8,20 @@ Public planning and capability catalog for a modular, endpoint-agnostic and tool
 
 [Full-size figure](docs/figures/nvda-ultra-paths.jpg) · [Editable TikZ source](docs/figures/nvda-ultra-paths.tex) · [Ultra design and voting rules](docs/adr/0012-ultra-mode.md)
 
+### Benchmark results
+
+Each question ran five times on NVIDIA Nemotron 3.5 Super VL 120B A12B. Tokens and elapsed time are averages per task, including all attempts for a vote. Times are approximate because runs shared a rate-limited endpoint.
+
+| Mode | Test set | Accuracy | Mean tokens | Mean time |
+| --- | --- | ---: | ---: | ---: |
+| Single (`standard`) | 20 hard questions | 68% (68/100) | 96,672 | 85 s |
+| Pro | 20 hard questions | 73% (73/100) | 82,904 | 198 s |
+| Ultra | 20 hard questions | 95% (95/100) | 50,814 | 165 s |
+| Ultra | 3-question subset | 66.7% (10/15) | 50,868 | 181 s |
+| Ultra with voting (`vote=auto`) | 3-question subset | 93.3% (14/15) | 102,331 | 428 s |
+
+**Voting was tested only on the three questions Ultra missed at least once.** The last two rows compare the original runs on those questions with a later voting test. In that test, the first attempt alone got 11/15 right, and voting raised the score to 14/15. See the [benchmark report and limitations](bench/results/README.md).
+
 ## Status
 
 All work packages of the [build plan](docs/BUILD_PLAN.md), WP0–WP17, are built: a Python package, `agent_runtime`, that runs agent tasks durably. A client submits a task and gets its id back at once; a separate worker runs it. If the worker is killed, a new worker resumes the task from its last completed step (`scripts/demo_kill_resume.sh`). Models, tools, agents, patterns and modes come from the files in `config/`. Everything listed here has offline tests that need no keys.
