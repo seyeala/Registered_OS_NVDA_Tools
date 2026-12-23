@@ -2,8 +2,8 @@
 
 - ``search``: ``search(query, max_results=8)`` asks a search server with SearXNG's JSON interface
   (``GET <url>?q=...&format=json``); ``endpoint_env`` names the env var holding that URL.
-- ``open``: ``open_page(url, page=1, find=None)`` returns a web page as Markdown, in parts of
-  ``PAGE_CHARS`` characters, or only the lines around a text. Pydantic AI's ``web_fetch`` tool
+- ``open``: ``open_page(url, part=1, find=None)`` returns a web page as Markdown, in parts of
+  ``PART_CHARS`` characters, or only the lines around a text. Pydantic AI's ``web_fetch`` tool
   downloads and converts it, and refuses addresses that are not public.
 
 ``$AGENT_RT_WEB_CACHE`` may name a directory: a search or page that succeeded is saved there and
@@ -36,12 +36,12 @@ from pydantic_ai.common_tools.web_fetch import WebFetchLocalTool
 from agent_runtime.contracts import ConfigError, ToolEntry
 from agent_runtime.tools.nvidia_retrieval import tool_name
 
-__all__ = ["AGENT_ENV", "CACHE_ENV", "OPERATIONS", "PAGE_CHARS", "make_tool"]
+__all__ = ["AGENT_ENV", "CACHE_ENV", "OPERATIONS", "PART_CHARS", "make_tool"]
 
 CACHE_ENV = "AGENT_RT_WEB_CACHE"
 AGENT_ENV = "AGENT_RT_USER_AGENT"
 USER_AGENT = "agent-runtime/0.1"  # some sites, Wikipedia for one, refuse a program with no name
-PAGE_CHARS = 12_000  # characters of a web page one call returns
+PART_CHARS = 12_000  # characters of a web page one call returns
 SNIPPET_CHARS = 400
 FIND_MATCHES = 20  # places one ``find`` shows
 FIND_CONTEXT = 2  # lines shown before and after each
@@ -138,15 +138,15 @@ def _open(entry: ToolEntry) -> Callable[..., Any]:
         )
 
     async def open_page(
-        url: Text, page: Annotated[int, Field(ge=1)] = 1, find: str | None = None
+        url: Text, part: Annotated[int, Field(ge=1)] = 1, find: str | None = None
     ) -> dict[str, Any]:
         """Open a web page (HTML, text or JSON; not PDF) and return its text. A long page comes in
-        parts: `pages` says how many, `page` picks one. With `find`, returns only the lines around
+        parts: `parts` says how many, `part` picks one. With `find`, returns only the lines around
         each place that contains the text, from the whole page: the quick way to one fact.
 
         Args:
             url: The full address, starting with https://.
-            page: Which part to return, from 1.
+            part: Which part to return, from 1.
             find: Return only places containing this text (upper and lower case are the same).
         """
 
@@ -163,13 +163,13 @@ def _open(entry: ToolEntry) -> Callable[..., Any]:
         except ModelRetry as exc:  # a page that cannot be had is a result, not a bad call
             raise ToolFailed(_reason(url, exc)) from exc
         text = got["text"]
-        pages = max(1, -(-len(text) // PAGE_CHARS))
-        head = {"url": url, "title": got["title"], "pages": pages}
+        parts = max(1, -(-len(text) // PART_CHARS))
+        head = {"url": url, "title": got["title"], "parts": parts}
         if find and find.strip():
             return {**head, **_find(text, find.strip())}
-        if page > pages:
-            raise ToolFailed(f"{url} has only {pages} page(s)")
-        return {**head, "page": page, "text": text[(page - 1) * PAGE_CHARS : page * PAGE_CHARS]}
+        if part > parts:
+            raise ToolFailed(f"{url} has only {parts} part(s)")
+        return {**head, "part": part, "text": text[(part - 1) * PART_CHARS : part * PART_CHARS]}
 
     return open_page
 

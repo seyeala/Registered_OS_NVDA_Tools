@@ -112,13 +112,13 @@ async def test_search_without_its_url_names_the_variable(monkeypatch: pytest.Mon
 
 
 async def test_a_long_page_comes_in_parts(page: Any) -> None:
-    text = "a" * web.PAGE_CHARS + "b" * 5
+    text = "a" * web.PART_CHARS + "b" * 5
     tool, _ = page(text)
-    one, two = await tool("https://x.example"), await tool("https://x.example", page=2)
-    assert (one["page"], one["pages"], two["page"]) == (1, 2, 2)
+    one, two = await tool("https://x.example"), await tool("https://x.example", part=2)
+    assert (one["part"], one["parts"], two["part"]) == (1, 2, 2)
     assert one["text"] + two["text"] == text
-    with pytest.raises(ToolFailed, match="only 2 page"):
-        await tool("https://x.example", page=3)
+    with pytest.raises(ToolFailed, match="only 2 part"):
+        await tool("https://x.example", part=3)
 
 
 async def test_find_shows_the_lines_around_each_place(page: Any) -> None:
@@ -133,7 +133,7 @@ async def test_find_shows_the_lines_around_each_place(page: Any) -> None:
     assert shown[7] == "..." and "NEEDLE" in shown[10]
     assert max(map(len, shown)) <= web.FIND_LINE_CHARS
     assert (await tool("https://x.example", find="absent"))["matching_lines"] == 0
-    assert (await tool("https://x.example", find=" "))["page"] == 1
+    assert (await tool("https://x.example", find=" "))["part"] == 1
 
 
 async def test_find_sees_what_a_reader_sees(page: Any) -> None:

@@ -56,6 +56,9 @@ As built (WP28):
   only by the reviewer. With `review: never` a gap must be filled.
 - A rejection sends the work back too, and counts as a fill.
 - A failed call to a tool with side effects is never asked for again; it goes to the reviewer.
+- A tool that failed in three turns without working since counts as out of order. Its calls are no
+  longer asked for and the reviewer decides. Added after the web pilot, where search was down and
+  `ultra` kept asking for it although the facts had been found elsewhere.
 - `more` with the value `true` ("has more") asks for any later page.
 - `context.mask_after` is refused, because the check reads the tool results.
 
