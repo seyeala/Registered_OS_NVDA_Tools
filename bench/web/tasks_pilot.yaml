@@ -17,9 +17,9 @@ cases:
     input: 'Start with RFC 1305, RFC 1541 and RFC 2138. Whenever the RFC Editor lists an RFC as obsoleted
       by other RFCs, add those too, and go on until no new RFC is added. What is the total number
       of pages of all these RFCs, the ones you started with included, each counted once? The page
-      count of an RFC is the one in the RFC Editor''s own record of it, not one you count or estimate.
-      Use the tools for every fact and do the arithmetic with code; do not guess. End with one line:
-      ANSWER: <value>'
+      count and the obsoleting RFCs are the ones in the RFC Editor''s record of each RFC, which is
+      at https://www.rfc-editor.org/rfc/rfcN.json with the RFC''s number for N. Use the tools for
+      every fact and do the arithmetic with code; do not guess. End with one line: ANSWER: <value>'
   evaluators:
   - Matches: ANSWER:[\s*`$+]*(?:USD?)?[\s*`$]*444(?![\d,]|\.\d)[^\n]*\s*\Z
 - name: releases-p
