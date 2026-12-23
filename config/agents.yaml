@@ -32,6 +32,13 @@ agents:
       your reply with the word REVISE, followed by a short list of the changes needed.
     model_profile: test/chat
 
+  # Planner of mode "ultra": it returns a typed list of tool calls, which code checks.
+  - id: demo.lookup_planner
+    instructions: >-
+      You plan the tool calls another agent will make for a task. Think about which facts the
+      task needs and which call gives each one. Do not do the task yourself.
+    model_profile: test/chat
+
   # Uses the NVIDIA retrieval tools. They are not loaded until their entries in
   # config/tools.yaml are enabled; to use them live, point model_profile at a real provider.
   - id: demo.researcher

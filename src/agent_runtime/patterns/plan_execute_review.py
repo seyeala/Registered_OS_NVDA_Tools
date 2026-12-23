@@ -19,7 +19,8 @@ returned whether or not it was approved.
 
 The reviewer also gets the tool calls the executor made for this and earlier drafts, with their
 results, so it can check the draft's facts without tools of its own. Long results are cut to
-``MAX_RESULT_CHARS`` and only the latest ``MAX_EVIDENCE_CHARS`` of calls are kept. So a reviewer
+``MAX_RESULT_CHARS`` and only the latest ``MAX_EVIDENCE_CHARS`` of calls are kept
+(``patterns.tool_calls``). So a reviewer
 on another provider than the executor sees the tool results too.
 
 Reviewer convention: the reply starts with ``APPROVE`` when the draft is acceptable, or with
@@ -35,19 +36,17 @@ order they started, so concurrent runs in one task would break recovery.
 from __future__ import annotations
 
 import json
+from collections.abc import Sequence
 from typing import Any
-
-from pydantic_ai.messages import ToolCallPart, ToolReturnPart
 
 from agent_runtime.contracts import AgentFactory, ConfigError, ResolvedRun
 from agent_runtime.patterns import register, role_agent, run_agent
+from agent_runtime.patterns.tool_calls import evidence as tool_evidence
+from agent_runtime.patterns.tool_calls import tool_calls
 
 APPROVE = "APPROVE"
 REVISE = "REVISE"
 DEFAULT_REVIEW_ROUNDS = 1
-# Characters of tool evidence a review prompt holds: per result, and over all calls.
-MAX_RESULT_CHARS = 2000
-MAX_EVIDENCE_CHARS = 40000
 
 # Leading characters ignored when reading the verdict (markdown emphasis, headings, quotes).
 _DECORATION = " \t\r\n*_#>`"
@@ -121,30 +120,9 @@ def _execute_prompt(task: str, plan: str) -> str:
     return f"Task:\n{task}\n\nPlan:\n{plan}\n\nCarry out the plan. Reply with the result only."
 
 
-def _evidence(messages: list[Any]) -> str:
-    """The tool calls in ``messages`` with their results, one per line, oldest first."""
-    lines: list[str] = []
-    waiting: dict[str, int] = {}  # calls without a result yet; ids may repeat between drafts
-    for part in (part for message in messages for part in message.parts):
-        if isinstance(part, ToolCallPart):
-            waiting[part.tool_call_id] = len(lines)
-            lines.append(f"- {part.tool_name}({part.args_as_json_str()}) -> ")
-        elif isinstance(part, ToolReturnPart) and part.tool_call_id in waiting:
-            result = part.model_response_str()
-            if len(result) > MAX_RESULT_CHARS:
-                cut = len(result) - MAX_RESULT_CHARS
-                result = f"{result[:MAX_RESULT_CHARS]}...[{cut} characters cut]"
-            lines[waiting.pop(part.tool_call_id)] += result
-    kept, size = len(lines), 0
-    while kept and size + len(lines[kept - 1]) <= MAX_EVIDENCE_CHARS:
-        kept -= 1
-        size += len(lines[kept])
-    if kept:
-        lines[:kept] = [f"[{kept} earlier calls cut]"]
-    return "\n".join(lines)
-
-
-def _review_prompt(task: str, draft: str, evidence: str = "") -> str:
+def review_prompt(task: str, draft: str, evidence: str = "", skipped: Sequence[str] = ()) -> str:
+    """What the reviewer reads. ``skipped`` lists planned or offered lookups that were not made,
+    for it to judge (pattern ``plan_cover_verify``)."""
     checked = (
         f"Tool calls made for the draft, with their results:\n{evidence}\n\n"
         "Check the draft against these results: its facts match them, its calculations are "
@@ -153,6 +131,12 @@ def _review_prompt(task: str, draft: str, evidence: str = "") -> str:
         if evidence
         else ""
     )
+    if skipped:
+        listed = "\n".join(f"- {item}" for item in skipped)
+        checked += (
+            f"These lookups were not made. Approve only if the draft is right without them:\n"
+            f"{listed}\n\n"
+        )
     return (
         f"Task:\n{task}\n\nDraft:\n{draft}\n\n{checked}"
         f"Reply {APPROVE} if the draft fully answers the task, "
@@ -197,4 +181,5 @@ async def plan_execute_review(run: ResolvedRun, agent_for: AgentFactory) -> str:
 
 
 async def _review(reviewer: Any, task: str, draft: str, work: list[Any]) -> tuple[bool, str]:
-    return parse_verdict(await run_agent(reviewer, _review_prompt(task, draft, _evidence(work))))
+    prompt = review_prompt(task, draft, tool_evidence(tool_calls(work)))
+    return parse_verdict(await run_agent(reviewer, prompt))

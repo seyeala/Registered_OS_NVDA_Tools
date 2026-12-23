@@ -407,6 +407,7 @@ async def execute(
 # Register the built-in patterns.
 from agent_runtime.patterns import (  # noqa: E402,F401
     execute_verify,
+    plan_cover_verify,
     plan_execute_review,
     single,
     workflow,

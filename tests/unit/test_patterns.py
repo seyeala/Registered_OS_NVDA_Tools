@@ -20,7 +20,7 @@ from pydantic_ai.models.function import AgentInfo, FunctionModel
 
 from agent_runtime import modes, patterns
 from agent_runtime.contracts import AgentFactory, ConfigError, RuntimeConfig, TaskRequest
-from agent_runtime.patterns import plan_execute_review
+from agent_runtime.patterns import plan_execute_review, tool_calls
 from agent_runtime.patterns.plan_execute_review import parse_verdict
 from tests import scripted_models
 from tests.conftest import FakeEngine
@@ -275,7 +275,7 @@ async def test_reviewer_sees_the_executors_tool_calls(cfg: RuntimeConfig) -> Non
     first, second = '- list_orders({"page":1}) -> orders of page 1', "-> orders of page 2"
     assert first in reviews[0] and second not in reviews[0]
     assert first in reviews[1] and second in reviews[1]
-    assert "Tool calls" not in plan_execute_review._review_prompt("task", "draft")
+    assert "Tool calls" not in plan_execute_review.review_prompt("task", "draft")
 
 
 def test_evidence_is_bounded(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -284,8 +284,9 @@ def test_evidence_is_bounded(monkeypatch: pytest.MonkeyPatch) -> None:
         messages.append(ModelResponse(parts=[ToolCallPart("read", {"n": n}, f"c{n}")]))
         messages.append(ModelRequest(parts=[ToolReturnPart("read", "x" * 30, f"c{n}")]))
     line = '- read({"n":%d}) -> xxxxxxxxxx...[20 characters cut]'
-    monkeypatch.setattr(plan_execute_review, "MAX_RESULT_CHARS", 10)
-    assert plan_execute_review._evidence(messages).split("\n") == [line % n for n in range(3)]
-    monkeypatch.setattr(plan_execute_review, "MAX_EVIDENCE_CHARS", 2 * len(line))
-    kept = plan_execute_review._evidence(messages).split("\n")
+    monkeypatch.setattr(tool_calls, "MAX_RESULT_CHARS", 10)
+    calls = tool_calls.tool_calls(messages)
+    assert tool_calls.evidence(calls).split("\n") == [line % n for n in range(3)]
+    monkeypatch.setattr(tool_calls, "MAX_EVIDENCE_CHARS", 2 * len(line))
+    kept = tool_calls.evidence(calls).split("\n")
     assert kept == ["[1 earlier calls cut]", line % 1, line % 2]

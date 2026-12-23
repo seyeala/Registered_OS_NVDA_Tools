@@ -76,10 +76,27 @@ def _output_type(agent_def: AgentDef, config: RuntimeConfig) -> Any:
 def build_all(config: RuntimeConfig, engine: TaskEngine) -> dict[str, Agent[Any, Any]]:
     """Construct every agent a task may run once, by ``agent_ref``: every configured agent, and
     those the modes run on another endpoint (``RuntimeConfig.agent_variants``)."""
+    global _loaded
     built = {agent_id: build(defn, config, engine) for agent_id, defn in config.agents.items()}
     for ref, defn in config.agent_variants().items():
         if ref in built:
             continue
         own = config.agents[defn.id].model_profile == defn.model_profile
         built[ref] = built[defn.id] if own else build(defn, config, engine, name=ref)
+    _loaded = (built, config)
     return built
+
+
+# What ``build_all`` last built, for ``tool_catalog``: a recorded step (an activity on Temporal)
+# gets plain data, so it finds the agent by name in its worker process.
+_loaded: tuple[dict[str, Agent[Any, Any]], RuntimeConfig] | None = None
+
+
+async def tool_catalog(ref: str) -> list[dict[str, Any]]:
+    """The registered tools of the agent ``ref`` (an ``agent_ref``), as plain data: ``name``,
+    ``description``, ``parameters`` (JSON Schema), ``effects`` and ``more`` (``ToolEntry.more``
+    for that tool, or ``None``). Asks MCP servers for theirs, so run it in a recorded step."""
+    if _loaded is None:
+        raise ConfigError("no agents are built")
+    built, config = _loaded
+    return await tools.catalog(built[ref], config)

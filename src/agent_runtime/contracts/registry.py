@@ -47,6 +47,16 @@ class AciSettings(BaseModel):
     max_matches: int = Field(default=100, ge=1)  # matches one search returns
 
 
+class MoreRule(BaseModel):
+    """A paged tool (ADR-0012): while ``field`` of a result (dotted for a nested one) is set, the
+    list goes on. Its value is the next ``argument``; ``true`` only says that there is one."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    field: str = Field(min_length=1)
+    argument: str = Field(min_length=1)
+
+
 class ToolEntry(BaseModel):
     id: str
     version: int = 1
@@ -70,6 +80,9 @@ class ToolEntry(BaseModel):
     # ``ModelRetry`` before the run ends (ADR-0011). ``None`` keeps the agent's default (1).
     max_retries: int | None = Field(default=None, ge=0)
     aci: AciSettings | None = None  # settings of an ``aci`` tool
+    # How a result says there is more to fetch, checked by pattern ``plan_cover_verify``. For an
+    # MCP server, one rule for every tool that takes the argument, or a mapping by tool name.
+    more: MoreRule | dict[str, MoreRule] | None = None
     status: Literal[
         "proposed", "installed", "tested", "approved", "enabled", "disabled", "deprecated"
     ] = "proposed"
@@ -195,6 +208,10 @@ class ModeDef(BaseModel):
     # out (ADR-0011 layer 7):
     # ``off`` fails the task; ``ask`` waits for a person to answer (``api.approve``).
     escalation: Literal["off", "ask"] = "off"
+    # Pattern ``plan_cover_verify`` (ADR-0012): when its reviewer runs, and how often the executor
+    # may go back to finish or correct the work.
+    review: Literal["flagged", "always", "never"] = "flagged"
+    max_fills: int = Field(default=2, ge=0)
     overridable: list[str] = []
     status: str = "proposed"
 

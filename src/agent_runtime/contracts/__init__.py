@@ -11,6 +11,7 @@ from .registry import (
     GateSettings,
     ModeDef,
     ModelEntry,
+    MoreRule,
     ProviderProfile,
     ResolvedRun,
     RuntimeConfig,
@@ -45,6 +46,7 @@ from .workspace import (
 )
 
 __all__ = [
+    "MoreRule",
     "SkillDef",
     "agent_ref",
     "FINAL_JOB_STATES",

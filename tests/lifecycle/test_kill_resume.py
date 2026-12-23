@@ -235,6 +235,34 @@ def test_kill_and_resume_pro_mode(
     assert [a.agent for a in result.record.agents] == ["test.planner", "test.counter", reviewer]
 
 
+def test_kill_and_resume_ultra_mode(env: Env, client: tuple[RuntimeConfig, TaskEngine]) -> None:
+    """ADR-0012: the worker dies while the executor fills a gap the coverage check found. The
+    new worker replays the tool list, the plan and the first run, and finishes the fill."""
+    cfg, eng = client
+    first = env.start_worker()
+    request = TaskRequest(agent="test.forgetful", input="go", mode="ultra")
+    task = api.create(request, config=cfg, engine=eng)
+
+    wait_until(lambda: len(env.lines()) == 2, 90, "the fill's tool call")
+    first.kill()
+    first.wait()
+    assert eng.status(task.task_id).state is TaskState.running
+    assert env.ran(first) == ["1", "2"]
+
+    second = env.start_worker()
+    wait_until(
+        lambda: eng.status(task.task_id).state is TaskState.completed, 120, "task completion"
+    )
+    result = api.result(task.task_id, engine=eng)
+    assert result.output == "counted 2"
+    assert env.ran(second) == ["2"], env.executions()
+    # Planner 1, two runs of the worker with 2 requests each, reviewer 1 (there was a gap).
+    assert result.usage["requests"] == 6
+    assert result.record is not None
+    agents = ["test.lookup_planner", "test.forgetful", "test.approver"]
+    assert [a.agent for a in result.record.agents] == agents
+
+
 def test_kill_and_resume_workflow(env: Env, client: tuple[RuntimeConfig, TaskEngine]) -> None:
     """WP24: a workflow killed in step 2 resumes at step 2 without running step 1 again.
 

@@ -1,6 +1,6 @@
 # ADR-0012: Mode `ultra`: a planned, coverage-checked flow, with an endpoint per role and skills
 
-**Status:** Proposed. Built: endpoints and skills (WP26, WP27). Not built: `ultra` itself (WP28, WP29)
+**Status:** Proposed. Built: WP26 to WP28. Open: the benchmark (WP29), so whether `ultra` is worth using is not known
 **Date:** 2026-12-22
 
 ## Context
@@ -45,6 +45,19 @@ result shows there is more:
 
 For MCP servers with several tools, `more` is keyed by tool name. A tool without `more` is checked
 only against the plan.
+
+As built (WP28):
+
+- The planner's list is typed and may only name tools the executor has. `config/agents.yaml` has a
+  planner for it, `demo.lookup_planner`. Without tools the planner is skipped.
+- A planned lookup counts as made when the tool was called with different arguments as often as
+  the plan names it. It does not check that the arguments fit the plan's purpose.
+- "Not needed" is a line in the executor's answer to a fill (`NOT NEEDED P2: reason`), accepted
+  only by the reviewer. With `review: never` a gap must be filled.
+- A rejection sends the work back too, and counts as a fill.
+- A failed call to a tool with side effects is never asked for again; it goes to the reviewer.
+- `more` with the value `true` ("has more") asks for any later page.
+- `context.mask_after` is refused, because the check reads the tool results.
 
 ### 2. Choosing endpoints
 
@@ -100,7 +113,7 @@ stays: a mode may narrow the task agent's tools, never widen them.
 
 Built: `AgentDef.skills`, `SkillDef`, `RuntimeConfig.skills`; `ModeDef.endpoints`; a checked
 `model_profile` in `ModeDef.roles`; `StepDef.model_profile`; `GateSettings.checker_model_profile`;
-`agent_ref`. With `ultra`: `ToolEntry.more`, `ModeDef.review` and `max_fills`. All are optional, so existing configurations load unchanged.
+`agent_ref`; `ToolEntry.more` (`MoreRule`), `ModeDef.review` and `max_fills`. All are optional, so existing configurations load unchanged.
 
 ## Work packages
 

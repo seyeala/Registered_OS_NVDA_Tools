@@ -1,4 +1,9 @@
 # Registered tools. Only entries with status: enabled are given to agents.
+#
+# A tool that returns a list in pages can say how a result shows that there is more, so that mode
+# "ultra" notices an unfinished list (ADR-0012), for example
+#   more: {field: next_page, argument: page}   # next_page not null: call again with page=<value>
+# With several tools in one MCP server, key it by tool name: more: {list_orders: {field: ...}}.
 tools:
   - id: demo.word_count
     kind: python

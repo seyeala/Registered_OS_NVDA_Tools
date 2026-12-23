@@ -1,6 +1,6 @@
 tools:
   - {id: shop.find_customers, kind: python, target: "shop_tools:find_customers", effects: read, approval: never, status: enabled}
-  - {id: shop.list_orders, kind: python, target: "shop_tools:list_orders", effects: read, approval: never, status: enabled}
+  - {id: shop.list_orders, kind: python, target: "shop_tools:list_orders", effects: read, more: {field: next_page, argument: page}, approval: never, status: enabled}
   - {id: shop.get_order, kind: python, target: "shop_tools:get_order", effects: read, approval: never, status: enabled}
   - {id: shop.get_product, kind: python, target: "shop_tools:get_product", effects: read, approval: never, status: enabled}
   - {id: shop.usd_rate, kind: python, target: "shop_tools:usd_rate", effects: read, approval: never, status: enabled}

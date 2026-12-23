@@ -53,7 +53,7 @@ from datetime import UTC, datetime
 from typing import Any
 
 from fastmcp.client.transports import SSETransport, StdioTransport, StreamableHttpTransport
-from pydantic_ai import RunContext
+from pydantic_ai import RunContext, RunUsage
 from pydantic_ai._run_context import get_current_run_context
 from pydantic_ai.mcp import MCPToolset
 from pydantic_ai.toolsets import AbstractToolset, FunctionToolset
@@ -68,6 +68,7 @@ __all__ = [
     "Loader",
     "agent_skills",
     "build_toolsets",
+    "catalog",
     "kinds",
     "register_kind",
     "requires_approval",
@@ -121,6 +122,47 @@ def build_toolsets(
             raise ConfigError(f"unknown tool kind {entry.kind!r}; valid kinds: {kinds()}")
         out.append(loader(entry, checkpoint))
     return out
+
+
+async def catalog(agent: Any, config: RuntimeConfig) -> list[dict[str, Any]]:
+    """The agent's tools that come from registry entries; see ``agents.tool_catalog``."""
+    ctx: RunContext[Any] = RunContext(deps=None, model=agent.model, usage=RunUsage())
+    out: list[dict[str, Any]] = []
+    for toolset in agent.toolsets:
+        ids: list[str | None] = []
+        toolset.apply(lambda leaf, ids=ids: ids.append(leaf.id))  # wrappers have no id
+        entry = next((config.tools[i] for i in ids if i in config.tools), None)
+        if entry is None:
+            continue
+        async with toolset:
+            found = await toolset.get_tools(ctx)
+        if isinstance(entry.more, dict) and (unknown := sorted(set(entry.more) - set(found))):
+            raise ConfigError(f"tool {entry.id!r}: more names unknown tools {unknown}")
+        for name, tool in found.items():
+            schema = tool.tool_def.parameters_json_schema
+            out.append(
+                {
+                    "name": name,
+                    "description": tool.tool_def.description,
+                    "parameters": schema,
+                    "effects": entry.effects,
+                    "more": _more(entry, name, schema),
+                }
+            )
+    return out
+
+
+def _more(entry: ToolEntry, name: str, schema: dict[str, Any]) -> dict[str, str] | None:
+    rule = entry.more.get(name) if isinstance(entry.more, dict) else entry.more
+    if rule is None:
+        return None
+    if rule.argument not in schema.get("properties", {}):
+        if entry.kind == "mcp" and not isinstance(entry.more, dict):
+            return None  # one rule for a whole server: it holds for the tools that page
+        raise ConfigError(
+            f"tool {entry.id!r}: more.argument {rule.argument!r} is no argument of {name!r}"
+        )
+    return rule.model_dump()
 
 
 def agent_skills(agent_def: AgentDef, config: RuntimeConfig) -> dict[str, SkillDef]:
