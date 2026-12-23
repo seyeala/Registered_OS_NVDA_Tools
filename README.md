@@ -2,6 +2,12 @@
 
 Public planning and capability catalog for a modular, endpoint-agnostic and tool-agnostic autonomous agent runtime.
 
+## Single, Pro and Ultra
+
+![Single runs one agent. Pro adds planning and review. Ultra checks tool coverage and can repeat the full workflow until two answers agree, with up to three runs.](docs/figures/nvda-ultra-paths.jpg)
+
+[Full-size figure](docs/figures/nvda-ultra-paths.jpg) · [Editable TikZ source](docs/figures/nvda-ultra-paths.tex) · [Ultra design and voting rules](docs/adr/0012-ultra-mode.md)
+
 ## Status
 
 All work packages of the [build plan](docs/BUILD_PLAN.md), WP0–WP17, are built: a Python package, `agent_runtime`, that runs agent tasks durably. A client submits a task and gets its id back at once; a separate worker runs it. If the worker is killed, a new worker resumes the task from its last completed step (`scripts/demo_kill_resume.sh`). Models, tools, agents, patterns and modes come from the files in `config/`. Everything listed here has offline tests that need no keys.
@@ -14,7 +20,7 @@ All work packages of the [build plan](docs/BUILD_PLAN.md), WP0–WP17, are built
 - **Mode evaluation.** Modes `standard@1` (one agent run, enabled), `pro@1` (plan, execute, review; proposed) and `ultra@1` (below). `scripts/eval_modes.py` runs a task set under each mode and writes a [table](docs/eval/results-offline.md) and one record per mode in `docs/eval/`; the committed ones are offline runs ([ADR-0004](docs/adr/0004-mode-enabling-needs-a-recorded-run.md)).
 - **Web and code tools.** `web.search`, `web.open` and `code.run_python`, which runs an agent's code in a container without network or host files. Off until an operator enables them ([ADR-0013](docs/adr/0013-web-and-code-tools.md)).
 - **Endpoints per role, and skills.** A mode can run each role on its own model endpoint, or let a task choose one from a list (`--set roles.reviewer.model_profile=PROVIDER/chat`). An agent can list skills, folders of instructions under `config/skills/` that it reads when needed. Both work in every mode ([ADR-0012](docs/adr/0012-ultra-mode.md)).
-- **Mode `ultra`.** `ultra@1` (proposed) plans the tool calls, lets code check that each was made and that paged lists were read to the end, sends the work back for what is missing, and calls a reviewer only when something was flagged. An answer that stays incomplete fails the task instead of being returned. In a benchmark of long lookup questions on one model it got 95 of 100 right, against 68 for `standard` and 73 for `pro`. With `--set vote=auto` it does longer tasks twice and returns the answer two runs agree on ([report](bench/results/README.md), [ADR-0012](docs/adr/0012-ultra-mode.md)).
+- **Mode `ultra`.** `ultra@1` (proposed) plans the tool calls, lets code check that each was made and that paged lists were read to the end, sends the work back for what is missing, and calls a reviewer only when something was flagged. An answer that stays incomplete fails the task instead of being returned. In a benchmark of long lookup questions on one model it got 95 of 100 right, against 68 for `standard` and 73 for `pro`. Voting requires read-only tools and comparable answers. With `--set vote=auto`, Ultra starts a second run if the first made at least `vote_min_calls` tool calls (default 10). If the first two answers differ, Ultra runs the full workflow a third time. If no two answers agree, the task fails ([report](bench/results/README.md), [ADR-0012](docs/adr/0012-ultra-mode.md)).
 - **MCP server.** `agent-rt-mcp` offers the CLI's task operations as MCP tools: `agent_task.create`, `status`, `cancel`, `result` and `approve`.
 
 What remains for the repository owner, because it needs keys or a machine this repository does not have:
