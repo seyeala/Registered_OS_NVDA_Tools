@@ -17,6 +17,11 @@ A value above ``roles.reviewer.max_rounds`` is a ConfigError, raised when the ta
 Without ``max_rounds`` only the task's usage limits bound the loop. The final draft is
 returned whether or not it was approved.
 
+The reviewer also gets the tool calls the executor made for this and earlier drafts, with their
+results, so it can check the draft's facts without tools of its own. Long results are cut to
+``MAX_RESULT_CHARS`` and only the latest ``MAX_EVIDENCE_CHARS`` of calls are kept. So a reviewer
+on another provider than the executor sees the tool results too.
+
 Reviewer convention: the reply starts with ``APPROVE`` when the draft is acceptable, or with
 ``REVISE`` followed by the feedback when it is not. A reply that starts with neither counts as
 a revision request, with the whole reply as feedback. A reviewer with an ``output_schema``
@@ -32,12 +37,17 @@ from __future__ import annotations
 import json
 from typing import Any
 
+from pydantic_ai.messages import ToolCallPart, ToolReturnPart
+
 from agent_runtime.contracts import AgentFactory, ConfigError, ResolvedRun
 from agent_runtime.patterns import register, run_agent
 
 APPROVE = "APPROVE"
 REVISE = "REVISE"
 DEFAULT_REVIEW_ROUNDS = 1
+# Characters of tool evidence a review prompt holds: per result, and over all calls.
+MAX_RESULT_CHARS = 2000
+MAX_EVIDENCE_CHARS = 40000
 
 # Leading characters ignored when reading the verdict (markdown emphasis, headings, quotes).
 _DECORATION = " \t\r\n*_#>`"
@@ -120,9 +130,40 @@ def _execute_prompt(task: str, plan: str) -> str:
     return f"Task:\n{task}\n\nPlan:\n{plan}\n\nCarry out the plan. Reply with the result only."
 
 
-def _review_prompt(task: str, draft: str) -> str:
+def _evidence(messages: list[Any]) -> str:
+    """The tool calls in ``messages`` with their results, one per line, oldest first."""
+    lines: list[str] = []
+    waiting: dict[str, int] = {}  # calls without a result yet; ids may repeat between drafts
+    for part in (part for message in messages for part in message.parts):
+        if isinstance(part, ToolCallPart):
+            waiting[part.tool_call_id] = len(lines)
+            lines.append(f"- {part.tool_name}({part.args_as_json_str()}) -> ")
+        elif isinstance(part, ToolReturnPart) and part.tool_call_id in waiting:
+            result = part.model_response_str()
+            if len(result) > MAX_RESULT_CHARS:
+                cut = len(result) - MAX_RESULT_CHARS
+                result = f"{result[:MAX_RESULT_CHARS]}...[{cut} characters cut]"
+            lines[waiting.pop(part.tool_call_id)] += result
+    kept, size = len(lines), 0
+    while kept and size + len(lines[kept - 1]) <= MAX_EVIDENCE_CHARS:
+        kept -= 1
+        size += len(lines[kept])
+    if kept:
+        lines[:kept] = [f"[{kept} earlier calls cut]"]
+    return "\n".join(lines)
+
+
+def _review_prompt(task: str, draft: str, evidence: str = "") -> str:
+    checked = (
+        f"Tool calls made for the draft, with their results:\n{evidence}\n\n"
+        "Check the draft against these results: its facts match them, its calculations are "
+        "right, and no lookup the task needs is missing or incomplete. The draft itself need "
+        "not show its work or its tool calls.\n\n"
+        if evidence
+        else ""
+    )
     return (
-        f"Task:\n{task}\n\nDraft:\n{draft}\n\n"
+        f"Task:\n{task}\n\nDraft:\n{draft}\n\n{checked}"
         f"Reply {APPROVE} if the draft fully answers the task, "
         f"otherwise {REVISE} followed by what to change."
     )
@@ -152,13 +193,17 @@ async def plan_execute_review(run: ResolvedRun, agent_for: AgentFactory) -> str:
     rounds = review_rounds(run)
 
     plan = await run_agent(planner, run.input)
-    draft = await run_agent(executor, _execute_prompt(run.input, plan))
-    approved, feedback = parse_verdict(await run_agent(reviewer, _review_prompt(run.input, draft)))
+    work: list[Any] = []  # the executor's messages, over every draft
+    draft = await run_agent(executor, _execute_prompt(run.input, plan), messages=work)
+    approved, feedback = await _review(reviewer, run.input, draft, work)
     revisions = 0
     while not approved and revisions < rounds:
-        draft = await run_agent(executor, _revise_prompt(run.input, plan, draft, feedback))
+        prompt = _revise_prompt(run.input, plan, draft, feedback)
+        draft = await run_agent(executor, prompt, messages=work)
         revisions += 1
-        approved, feedback = parse_verdict(
-            await run_agent(reviewer, _review_prompt(run.input, draft))
-        )
+        approved, feedback = await _review(reviewer, run.input, draft, work)
     return draft
+
+
+async def _review(reviewer: Any, task: str, draft: str, work: list[Any]) -> tuple[bool, str]:
+    return parse_verdict(await run_agent(reviewer, _review_prompt(task, draft, _evidence(work))))

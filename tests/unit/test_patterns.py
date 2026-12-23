@@ -6,11 +6,21 @@ from collections.abc import Iterator
 from typing import Any
 
 import pytest
-from pydantic_ai import UsageLimits
+from pydantic_ai import Agent, UsageLimits
 from pydantic_ai.exceptions import UsageLimitExceeded
+from pydantic_ai.messages import (
+    ModelMessage,
+    ModelRequest,
+    ModelResponse,
+    TextPart,
+    ToolCallPart,
+    ToolReturnPart,
+)
+from pydantic_ai.models.function import AgentInfo, FunctionModel
 
 from agent_runtime import modes, patterns
 from agent_runtime.contracts import AgentFactory, ConfigError, RuntimeConfig, TaskRequest
+from agent_runtime.patterns import plan_execute_review
 from agent_runtime.patterns.plan_execute_review import parse_verdict
 from tests import scripted_models
 from tests.conftest import FakeEngine
@@ -234,3 +244,48 @@ def test_usage_totals_reports_extra_counters() -> None:
         "output_tokens": 0,
         "cache_read_tokens": 3,
     }
+
+
+async def test_reviewer_sees_the_executors_tool_calls(cfg: RuntimeConfig) -> None:
+    """The review prompt holds every draft's tool calls and results; no tools, no section."""
+    reviews: list[str] = []
+
+    def work(messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
+        if len(messages) > 1:
+            return ModelResponse(parts=[TextPart("draft")])
+        page = 2 if "Reviewer feedback" in scripted_models.last_prompt(messages) else 1
+        return ModelResponse(parts=[ToolCallPart("list_orders", {"page": page}, "same-id")])
+
+    def review(messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
+        reviews.append(scripted_models.last_prompt(messages))
+        return ModelResponse(parts=[TextPart("REVISE: page 2" if len(reviews) == 1 else "APPROVE")])
+
+    executor = Agent(FunctionModel(work), name="demo.assistant")
+
+    @executor.tool_plain
+    def list_orders(page: int) -> str:
+        return f"orders of page {page}"
+
+    built = {
+        "demo.assistant": executor,
+        "demo.planner": Agent(FunctionModel(scripted_models.planner), name="demo.planner"),
+        "demo.reviewer": Agent(FunctionModel(review), name="demo.reviewer"),
+    }
+    assert (await run(cfg, built.__getitem__))[0] == "draft"
+    first, second = '- list_orders({"page":1}) -> orders of page 1', "-> orders of page 2"
+    assert first in reviews[0] and second not in reviews[0]
+    assert first in reviews[1] and second in reviews[1]
+    assert "Tool calls" not in plan_execute_review._review_prompt("task", "draft")
+
+
+def test_evidence_is_bounded(monkeypatch: pytest.MonkeyPatch) -> None:
+    messages: list[ModelMessage] = []
+    for n in range(3):
+        messages.append(ModelResponse(parts=[ToolCallPart("read", {"n": n}, f"c{n}")]))
+        messages.append(ModelRequest(parts=[ToolReturnPart("read", "x" * 30, f"c{n}")]))
+    line = '- read({"n":%d}) -> xxxxxxxxxx...[20 characters cut]'
+    monkeypatch.setattr(plan_execute_review, "MAX_RESULT_CHARS", 10)
+    assert plan_execute_review._evidence(messages).split("\n") == [line % n for n in range(3)]
+    monkeypatch.setattr(plan_execute_review, "MAX_EVIDENCE_CHARS", 2 * len(line))
+    kept = plan_execute_review._evidence(messages).split("\n")
+    assert kept == ["[1 earlier calls cut]", line % 1, line % 2]

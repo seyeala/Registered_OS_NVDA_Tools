@@ -209,18 +209,25 @@ def separate_usage(usage_limits: UsageLimits | None = None) -> Iterator[RunUsage
 
 
 async def run_agent(
-    agent: Any, prompt: str, *, usage_limits: UsageLimits | None = None
+    agent: Any,
+    prompt: str,
+    *,
+    usage_limits: UsageLimits | None = None,
+    messages: list[Any] | None = None,
 ) -> str:
     """Run ``agent`` once on ``prompt`` and return its output as text: a structured output
     (an agent with ``output_schema``) as JSON.
 
     Inside ``task_usage`` the run adds to the task's shared usage and is held to the task's
     limits (``usage_limits`` replaces them for this run). Outside it, the run has its own usage
-    and pydantic_ai's default limits.
+    and pydantic_ai's default limits. ``messages`` is extended with the run's messages, so a
+    pattern can see the tool calls behind the output.
     Patterns must run agents one after another, never concurrently: durable engines replay a
     workflow's steps in the order they started.
     """
-    output = await run_agent_output(agent, prompt, usage_limits=usage_limits)
+    output = await run_agent_output(
+        agent, prompt, usage_limits=usage_limits, messages=messages
+    )
     return output if isinstance(output, str) else json.dumps(output, ensure_ascii=False)
 
 
@@ -230,12 +237,13 @@ async def run_agent_output(
     *,
     usage_limits: UsageLimits | None = None,
     output_type: Any = None,
+    messages: list[Any] | None = None,
 ) -> Any:
     """``run_agent``, but return the output as it is; ``output_type`` replaces the agent's
     output type for this run (the gate's typed verdict)."""
     kwargs = {} if output_type is None else {"output_type": output_type}
     used = _note_agent(agent)
-    with capture_run_messages() as messages:
+    with capture_run_messages() as captured:
         try:
             result = await agent.run(
                 prompt,
@@ -251,7 +259,9 @@ async def run_agent_output(
         finally:
             # A failed run still names the models that answered it (WP25).
             if used is not None:
-                _note_reported(used, messages)
+                _note_reported(used, captured)
+    if messages is not None:
+        messages.extend(result.new_messages())
     return result.output
 
 
