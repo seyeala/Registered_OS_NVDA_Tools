@@ -1,0 +1,12 @@
+# list_assets declares its paging; list_work_orders and list_credits do not, on purpose: ultra
+# must not owe its result to that field alone (ADR-0012).
+tools:
+  - {id: service.find_sites, kind: python, target: "service_tools:find_sites", effects: read, approval: never, status: enabled}
+  - {id: service.list_assets, kind: python, target: "service_tools:list_assets", effects: read, more: {field: next_page, argument: page}, approval: never, status: enabled}
+  - {id: service.list_work_orders, kind: python, target: "service_tools:list_work_orders", effects: read, approval: never, status: enabled}
+  - {id: service.get_work_order, kind: python, target: "service_tools:get_work_order", effects: read, approval: never, status: enabled}
+  - {id: service.list_credits, kind: python, target: "service_tools:list_credits", effects: read, approval: never, status: enabled}
+  - {id: service.get_part, kind: python, target: "service_tools:get_part", effects: read, approval: never, status: enabled}
+  - {id: service.labour_rate, kind: python, target: "service_tools:labour_rate", effects: read, approval: never, status: enabled}
+  - {id: service.usd_rate, kind: python, target: "service_tools:usd_rate", effects: read, approval: never, status: enabled}
+  - {id: service.calculate, kind: python, target: "service_tools:calculate", effects: read, approval: never, status: enabled}
