@@ -156,6 +156,24 @@ async def catalog(agent: Any, config: RuntimeConfig) -> list[dict[str, Any]]:
     return out
 
 
+async def definitions(agent: Any) -> list[dict[str, Any]]:
+    """Every tool the agent's model is offered; see ``agents.offered_tools``."""
+    ctx: RunContext[Any] = RunContext(deps=None, model=agent.model, usage=RunUsage())
+    out: list[dict[str, Any]] = []
+    for toolset in agent.toolsets:
+        async with toolset:
+            found = await toolset.get_tools(ctx)
+        out += [
+            {
+                "name": name,
+                "description": tool.tool_def.description or "",
+                "parameters": tool.tool_def.parameters_json_schema,
+            }
+            for name, tool in found.items()
+        ]
+    return out
+
+
 def _more(entry: ToolEntry, name: str, schema: dict[str, Any]) -> dict[str, str] | None:
     rule = entry.more.get(name) if isinstance(entry.more, dict) else entry.more
     if rule is None:

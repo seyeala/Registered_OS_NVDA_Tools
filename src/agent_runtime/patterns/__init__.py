@@ -23,6 +23,9 @@ part's limits (``limits_for``, from ``execute(step_limits=)``), which is then ad
 sampling settings sent and the model names the provider reported. ``run_record`` turns it into
 the task's ``RunRecord`` (WP25).
 
+A run with ``pair`` set (ADR-0014) saves what its agents did when the pattern ends, also when it
+fails (``pairs``).
+
 A pattern may register a ``check`` that rejects a run it cannot execute (a missing role, a
 parameter out of range). Engines call ``check`` before they accept a task, so such a task is
 refused at submission instead of failing on the worker.
@@ -33,7 +36,7 @@ from __future__ import annotations
 import dataclasses
 import json
 from collections.abc import Awaitable, Callable, Iterator, Mapping
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 from contextvars import ContextVar
 from typing import Any
 
@@ -54,7 +57,7 @@ from agent_runtime.contracts import (
     TaskEngine,
     agent_ref,
 )
-from agent_runtime.patterns import gate
+from agent_runtime.patterns import gate, pairs
 
 __all__ = [
     "DEFAULT_REQUEST_LIMIT",
@@ -70,6 +73,8 @@ __all__ = [
     "get",
     "limits_for",
     "names",
+    "note_accepted",
+    "note_attempt",
     "register",
     "role_agent",
     "run_agent",
@@ -100,6 +105,8 @@ _task_id: ContextVar[str | None] = ContextVar("agent_runtime_task_id", default=N
 # What each agent of the task ran on, by agent name (``AgentRecord`` fields), in first-run order.
 AgentsUsed = dict[str, dict[str, Any]]
 _agents_used: ContextVar[AgentsUsed | None] = ContextVar("agent_runtime_agents_used", default=None)
+# What a task whose history is saved did so far (pairs).
+_history: ContextVar[pairs.History | None] = ContextVar("agent_runtime_history", default=None)
 # Publishes a request ({"question", "calls"}) and waits durably for a person's reply
 # ({"approvals": {call id: bool}, "answer": str | None}); see escalate.
 Escalate = Callable[[dict[str, Any]], Awaitable[dict[str, Any]]]
@@ -228,6 +235,7 @@ async def run_agent(
     *,
     usage_limits: UsageLimits | None = None,
     messages: list[Any] | None = None,
+    role: str = "executor",
 ) -> str:
     """Run ``agent`` once on ``prompt`` and return its output as text: a structured output
     (an agent with ``output_schema``) as JSON.
@@ -235,12 +243,13 @@ async def run_agent(
     Inside ``task_usage`` the run adds to the task's shared usage and is held to the task's
     limits (``usage_limits`` replaces them for this run). Outside it, the run has its own usage
     and pydantic_ai's default limits. ``messages`` is extended with the run's messages, so a
-    pattern can see the tool calls behind the output.
+    pattern can see the tool calls behind the output. ``role`` says what the agent is in the
+    pattern, for a saved history (``pairs``).
     Patterns must run agents one after another, never concurrently: durable engines replay a
     workflow's steps in the order they started.
     """
     output = await run_agent_output(
-        agent, prompt, usage_limits=usage_limits, messages=messages
+        agent, prompt, usage_limits=usage_limits, messages=messages, role=role
     )
     return output if isinstance(output, str) else json.dumps(output, ensure_ascii=False)
 
@@ -252,6 +261,7 @@ async def run_agent_output(
     usage_limits: UsageLimits | None = None,
     output_type: Any = None,
     messages: list[Any] | None = None,
+    role: str = "executor",
 ) -> Any:
     """``run_agent``, but return the output as it is; ``output_type`` replaces the agent's
     output type for this run (the gate's typed verdict)."""
@@ -274,6 +284,9 @@ async def run_agent_output(
             # A failed run still names the models that answered it (WP25).
             if used is not None:
                 _note_reported(used, captured)
+            history = _history.get()
+            if history is not None:
+                history.add(role, str(agent.name), captured)
     if messages is not None:
         messages.extend(result.new_messages())
     return result.output
@@ -343,6 +356,10 @@ def _with_last_error(exc: OutputRetriesExceeded) -> OutputRetriesExceeded | None
     )
 
 
+def _error_text(exc: BaseException) -> str:
+    return f"{type(exc).__name__}: {exc}"
+
+
 async def escalate(request: dict[str, Any]) -> dict[str, Any]:
     """Ask a person, through the engine, and wait for the reply. ``request`` holds the
     ``question`` and the ``calls`` (``PendingApproval`` dicts) the task's status lists while it
@@ -351,6 +368,43 @@ async def escalate(request: dict[str, Any]) -> dict[str, Any]:
     if wait is None:
         raise ConfigError("escalation 'ask' needs an engine that can wait for a person")
     return await wait(request)
+
+
+async def _save_pair(
+    run: ResolvedRun, agents_used: AgentsUsed, usage: RunUsage, outcome: dict[str, Any]
+) -> None:
+    """Save what the run's agents did, as its side of a recorded pair (ADR-0014). Whatever goes
+    wrong, the task keeps its own result."""
+    history = _history.get()
+    if run.pair is None or history is None:
+        return
+    with suppress(Exception):
+        data = {
+            "input": run.input,
+            "agent": run.agent.id,
+            "executor": role_agent(run, "executor", default=run.agent.id),
+            "mode": run.mode.model_dump(mode="json"),
+            "params": run.params,
+            **outcome,
+            "usage": usage_totals(usage),
+            "record": run_record(run, agents_used),
+        }
+        packed = pairs.pack(data, history)
+        await gate_step("pair", run.pair.model_dump(mode="json"), {"packed": packed})
+
+
+def note_attempt(number: int) -> None:
+    """The agent runs that follow belong to this attempt at the task, for a saved history."""
+    history = _history.get()
+    if history is not None:
+        history.attempt = number
+
+
+def note_accepted(attempt: int, *, voted: bool) -> None:
+    """Which attempt's answer the task returns, and whether a vote chose it."""
+    history = _history.get()
+    if history is not None:
+        history.accepted, history.voted = attempt, voted
 
 
 def usage_totals(usage: RunUsage) -> dict[str, int]:
@@ -374,6 +428,7 @@ async def execute(
     escalate: Escalate | None = None,
     step_limits: Mapping[str, UsageLimits] | None = None,
     agents_used: AgentsUsed | None = None,
+    error_text: Callable[[BaseException], str] = _error_text,
 ) -> tuple[str, dict[str, int]]:
     """Run the mode's pattern with one shared usage; return its output and usage totals.
 
@@ -385,17 +440,30 @@ async def execute(
     holds the limits of the workflow steps that set budgets, by step id (``modes.step_limits``);
     each such step is held to its own limits instead of the task's. ``agents_used`` is filled
     with what each agent ran on, read even when the pattern raises (``run_record``).
+    ``error_text`` words an error for a saved history, where the engine wraps errors.
     """
     pattern = get(run.mode.pattern)
+    if run.pair is not None and agents_used is None:
+        agents_used = {}
     step_token = _step.set(step)
     task_token = _task_id.set(task_id)
     escalate_token = _escalate.set(escalate)
     limits_token = _part_limits.set(step_limits)
     used_token = _agents_used.set(agents_used)
+    history_token = _history.set(pairs.History() if run.pair is not None else None)
     try:
         with task_usage(usage_limits, usage) as usage, context.use(run.mode.context):
-            output = await pattern(run, agent_for)
+            try:
+                output = await pattern(run, agent_for)
+            except Exception as exc:
+                error = error_text(exc)[:MAX_ERROR_DETAIL]
+                failed = {"state": "failed", "output": None, "error": error}
+                await _save_pair(run, agents_used or {}, usage, failed)
+                raise
+            done = {"state": "completed", "output": output, "error": None}
+            await _save_pair(run, agents_used or {}, usage, done)
     finally:
+        _history.reset(history_token)
         _agents_used.reset(used_token)
         _part_limits.reset(limits_token)
         _escalate.reset(escalate_token)

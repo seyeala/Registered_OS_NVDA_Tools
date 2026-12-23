@@ -20,7 +20,7 @@ from statistics import fmean
 
 import yaml
 
-from agent_runtime.patterns.plan_cover_verify import _ballot
+from agent_runtime.patterns.plan_cover_verify import ballot
 
 HERE = Path(__file__).parent
 BENCH = HERE.parent
@@ -163,9 +163,9 @@ def vote_of(runs: tuple[Run, ...]) -> bool | None:
     votes: dict[str, list[Run]] = defaultdict(list)
     for run in runs:
         # Only "ANSWER:" lines count: the first line stands for the text that was not saved.
-        ballot = _ballot(f"...\n{run['last_line']}") if run["state"] == "completed" else None
-        if ballot is not None:
-            votes[ballot].append(run)
+        key = ballot(f"...\n{run['last_line']}") if run["state"] == "completed" else None
+        if key is not None:
+            votes[key].append(run)
     return next((right(same[0]) for same in votes.values() if len(same) > 1), None)
 
 

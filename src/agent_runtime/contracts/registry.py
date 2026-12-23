@@ -220,6 +220,9 @@ class ModeDef(BaseModel):
     # (three runs at most). ``auto`` does so when the first run made ``vote_min_calls`` tool calls.
     vote: Literal["never", "auto", "always"] = "never"
     vote_min_calls: int = Field(default=10, ge=0)
+    # Also do each task as one run of the same agent, and save what both did as training data
+    # (ADR-0014). Only where nothing with an effect would be done twice.
+    pair: bool = False
     overridable: list[str] = []
     status: str = "proposed"
 
@@ -236,12 +239,20 @@ class ModeDef(BaseModel):
         return uses
 
 
+class PairSide(BaseModel):
+    """Which side of a recorded pair a run is (ADR-0014)."""
+
+    id: str  # the pair's: the task id of its ``mode`` side
+    side: Literal["mode", "single"]  # the mode as asked for, or the one run it is compared with
+
+
 class ResolvedRun(BaseModel):
     agent: AgentDef
     mode: ModeDef
     params: dict[str, Any]
     input: str
     max_minutes: int | None = None  # the whole task's time limit, from TaskRequest.max_minutes
+    pair: PairSide | None = None  # set when the run's history is saved
 
 
 class ConfigError(Exception):

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import sys
 import uuid
 from collections.abc import Iterable
 
@@ -17,6 +18,7 @@ from agent_runtime.contracts import (
 
 __all__ = ["approve", "cancel", "create", "result", "status", "task_id_for"]
 
+SINGLE_SUFFIX = "-single"  # task id of the single run a task is paired with (ADR-0014)
 _KEY_NAMESPACE = uuid.UUID("5d2f3c2e-6f0a-4b8e-9a51-2a6d1f0c7b41")
 
 
@@ -28,9 +30,29 @@ def task_id_for(request: TaskRequest) -> str:
 
 
 def create(request: TaskRequest, *, config: RuntimeConfig, engine: TaskEngine) -> TaskStatus:
+    """Submit the task. A mode with ``pair: true`` gets a second task beside it, one run of the
+    same agent, for training data (ADR-0014); nobody waits for it, and if it cannot be
+    submitted the task itself goes on. A key that names an existing task adds nothing."""
     run = modes.resolve(request, config)
-    task_id = engine.submit(run, task_id_for(request))
+    task_id = task_id_for(request)
+    sides = modes.pair(run, config, task_id)
+    if sides and request.idempotency_key and _exists(task_id, engine):
+        sides = None
+    task_id = engine.submit(sides[0] if sides else run, task_id)
+    if sides:
+        try:
+            engine.submit(sides[1], task_id + SINGLE_SUFFIX)
+        except Exception as exc:  # noqa: BLE001 - the caller's task is already submitted
+            print(f"agent_runtime: no single run for the pair: {exc!r}", file=sys.stderr)
     return engine.status(task_id)
+
+
+def _exists(task_id: str, engine: TaskEngine) -> bool:
+    try:
+        engine.status(task_id)
+    except KeyError:
+        return False
+    return True
 
 
 def status(task_id: str, *, engine: TaskEngine) -> TaskStatus:
@@ -39,6 +61,12 @@ def status(task_id: str, *, engine: TaskEngine) -> TaskStatus:
 
 def cancel(task_id: str, *, engine: TaskEngine) -> TaskStatus:
     engine.cancel(task_id)
+    try:  # the single run submitted beside it, if there is one
+        engine.cancel(task_id + SINGLE_SUFFIX)
+    except KeyError:
+        pass
+    except Exception as exc:  # noqa: BLE001 - the caller's task is already cancelled
+        print(f"agent_runtime: the pair's single run may go on: {exc!r}", file=sys.stderr)
     return engine.status(task_id)
 
 

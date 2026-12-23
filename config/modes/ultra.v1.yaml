@@ -19,9 +19,13 @@ max_fills: 2  # times the executor may go back to finish or correct the work
 # at least vote_min_calls tool calls. Each run may use the budgets below in full.
 vote: never
 vote_min_calls: 10
+# Also do each task as one plain run of the same agent, beside this one, and save what both did as
+# training data in $AGENT_RT_PAIRS_DIR (ADR-0014). The answer does not wait for it, but the task
+# costs that run's tokens too. Turn it off here, or for one task with --set pair=false.
+pair: true
 budgets:
   request_limit: 50
   tool_calls_limit: 100
   total_tokens_limit: 500000
-overridable: [review, max_fills, vote, vote_min_calls, roles.reviewer.agent]
+overridable: [review, max_fills, vote, vote_min_calls, pair, roles.reviewer.agent]
 status: proposed

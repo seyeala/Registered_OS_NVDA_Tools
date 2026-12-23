@@ -18,6 +18,7 @@ from agent_runtime.contracts import (
     ModeDef,
     ModelEntry,
     MoreRule,
+    PairSide,
     PendingApproval,
     ProviderProfile,
     ResolvedRun,
@@ -91,6 +92,7 @@ VALID: list[BaseModel] = [
     ),
     ModeDef(id="verify", pattern="execute_verify", gate=GateSettings(), escalation="ask"),
     MoreRule(field="page.next", argument="cursor"),
+    PairSide(id="t1", side="single"),
     SkillDef(id="report-style", description="How to write a report.", path="skills/report-style"),
     StepDef(id="draft.1", agent="demo.writer", goal="Draft it.", budgets={"request_limit": 4},
             gate=GateSettings(checker="demo.checker")),
@@ -157,6 +159,7 @@ INVALID: list[tuple[type[BaseModel], dict]] = [
     (ProviderProfile, {"id": "p", "adapter": "x", "access_class": "local", "temperature": -1}),
     (RunRecord, {"pattern": "single"}),  # names its mode
     (AgentRecord, {"agent": "a", "reported": "one"}),  # names its model; reported is a list
+    (PairSide, {"id": "t1", "side": "both"}),
     (MoreRule, {"field": "next_page"}),  # both names are needed
     (SkillDef, {"id": "s", "path": "skills/s"}),  # a skill needs a description
     (StepDef, {"id": "a b", "agent": "x"}),  # ids are [A-Za-z0-9_.-]

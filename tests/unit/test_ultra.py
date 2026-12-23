@@ -22,7 +22,7 @@ from agent_runtime.contracts import (
     TaskRequest,
     ToolEntry,
 )
-from agent_runtime.patterns.plan_cover_verify import Lookup, NotVerified, _ballot, gaps
+from agent_runtime.patterns.plan_cover_verify import Lookup, NotVerified, ballot, gaps
 from agent_runtime.patterns.tool_calls import Call
 from tests import scripted_models
 from tests.conftest import FakeEngine
@@ -321,8 +321,8 @@ async def test_each_run_has_the_modes_budgets(cfg: RuntimeConfig, script: Script
     ],
 )
 def test_ballots(one: str, other: str, same: bool) -> None:
-    assert _ballot(one) is not None and _ballot(other) is not None
-    assert (_ballot(one) == _ballot(other)) is same
+    assert ballot(one) is not None and ballot(other) is not None
+    assert (ballot(one) == ballot(other)) is same
 
 
 @pytest.mark.parametrize(
@@ -340,7 +340,7 @@ def test_ballots(one: str, other: str, same: bool) -> None:
     ],
 )
 def test_answers_that_cannot_be_compared(answer: str) -> None:
-    assert _ballot(answer) is None
+    assert ballot(answer) is None
 
 
 # -- the coverage check alone -------------------------------------------------------------------

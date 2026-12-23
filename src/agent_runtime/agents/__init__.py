@@ -13,7 +13,13 @@ from pydantic_ai import Agent, StructuredDict
 
 from agent_runtime import models, tools
 from agent_runtime.agents import context, telemetry
-from agent_runtime.contracts import AgentDef, ConfigError, RuntimeConfig, TaskEngine
+from agent_runtime.contracts import (
+    AgentDef,
+    ConfigError,
+    ContextSettings,
+    RuntimeConfig,
+    TaskEngine,
+)
 
 __all__ = ["build", "build_all"]
 
@@ -100,3 +106,12 @@ async def tool_catalog(ref: str) -> list[dict[str, Any]]:
         raise ConfigError("no agents are built")
     built, config = _loaded
     return await tools.catalog(built[ref], config)
+
+
+async def offered_tools(ref: str, settings: ContextSettings) -> list[dict[str, Any]]:
+    """Name, description and parameters of every tool the agent's model is offered under a mode's
+    ``context`` settings: those of ``tool_catalog``, ``read_skill`` and ``update_notes``."""
+    if _loaded is None:
+        raise ConfigError("no agents are built")
+    with context.use(settings):
+        return await tools.definitions(_loaded[0][ref])

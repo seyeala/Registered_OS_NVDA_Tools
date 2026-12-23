@@ -19,6 +19,9 @@ pydantic_ai ``UsageLimits`` field names, plus ``new_tokens_limit``), so a ``budg
 override is checked like the loaded configuration. ``usage_limits`` turns them into the task's
 ``TaskLimits``.
 
+Pairs (ADR-0014): ``pair`` turns a run of a mode with ``pair: true`` into the two runs whose
+histories are saved: itself, and one run of the same executor under the same budgets.
+
 ``max_minutes`` from the request bounds the whole task; it must be a whole number >= 1.
 """
 
@@ -35,13 +38,15 @@ from agent_runtime.contracts import (
     AgentDef,
     ConfigError,
     ModeDef,
+    PairSide,
     ResolvedRun,
     RuntimeConfig,
     TaskRequest,
+    ToolEntry,
     agent_ref,
 )
 
-__all__ = ["MODE_FIELDS", "label", "parse_mode", "resolve", "step_limits", "usage_limits"]
+__all__ = ["MODE_FIELDS", "label", "pair", "parse_mode", "resolve", "step_limits", "usage_limits"]
 
 # Top-level mode fields an override may change. Anything else is a pattern parameter.
 MODE_FIELDS = ("roles", "budgets", "context")
@@ -105,6 +110,45 @@ def resolve(request: TaskRequest, config: RuntimeConfig) -> ResolvedRun:
     return ResolvedRun(
         agent=agent, mode=effective, params=params, input=request.input, max_minutes=max_minutes
     )
+
+
+def pair(
+    run: ResolvedRun, config: RuntimeConfig, task_id: str
+) -> tuple[ResolvedRun, ResolvedRun] | None:
+    """The run and the single run it is compared with, both marked to save their history; ``None``
+    when the mode does not record pairs or the executor has a tool that must not run twice."""
+    wanted = run.params.get("pair", run.mode.pair)
+    if not isinstance(wanted, bool):
+        raise ConfigError(f"pair must be true or false, got {wanted!r}")
+    executor = run.mode.roles.get("executor", {})
+    tools = config.agents[executor.get("agent", run.agent.id)].tools
+    if not wanted or run.mode.pattern == "single" or not all(
+        _repeatable(config.tools[tool]) for tool in tools
+    ):
+        return None
+    single = ModeDef(
+        id=f"{run.mode.id}-single",
+        version=run.mode.version,
+        pattern="single",
+        roles={"executor": executor} if executor else {},
+        budgets=run.mode.budgets,
+        context=run.mode.context,
+        status=run.mode.status,
+    )
+    return (
+        run.model_copy(update={"pair": PairSide(id=task_id, side="mode")}),
+        run.model_copy(
+            update={"mode": single, "params": {}, "pair": PairSide(id=task_id, side="single")}
+        ),
+    )
+
+
+def _repeatable(tool: ToolEntry) -> bool:
+    """Whether a second run may use the tool too: it only reads, or runs code where the code can
+    change nothing, and asks nobody. A tool that is not enabled is not loaded at all."""
+    if tool.status != "enabled":
+        return True
+    return tool.approval != "always" and (tool.effects == "read" or tool.kind == "python-sandbox")
 
 
 def usage_limits(run: ResolvedRun) -> TaskLimits | None:

@@ -842,6 +842,10 @@ def main(argv: Sequence[str] | None = None) -> int:
             return 2
     try:
         cfg = config.load(config_dir)
+        # No second run beside each task (ADR-0014): it would slow the task that is measured, and
+        # a task set used to compare modes must stay out of training data.
+        for mode in cfg.modes.values():
+            mode.pair = False
         tasks = load_tasks(args.tasks)
         mode_defs = select_modes(cfg, args.modes)
         evals, engine_name = evaluate(
