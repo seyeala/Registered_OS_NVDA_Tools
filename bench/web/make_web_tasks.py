@@ -12,7 +12,6 @@ from __future__ import annotations
 import csv
 import hashlib
 import json
-import re
 import sys
 import time
 import urllib.parse
@@ -49,8 +48,7 @@ def get(url: str) -> str:
 
 # -- Nobel laureates' ages -----------------------------------------------------------------------
 
-FIELDS = {"phy": "Physics", "che": "Chemistry", "med": "Physiology or Medicine",
-          "eco": "Economic Sciences"}
+FIELDS = {"phy": "Physics", "che": "Chemistry", "med": "Physiology or Medicine"}
 
 
 def wikidata_births() -> dict[str, set[str]]:
@@ -65,25 +63,25 @@ def wikidata_births() -> dict[str, set[str]]:
     return births
 
 
-def nobel(field: str, first: int, last: int) -> tuple[str, str]:
+def nobel(fields: tuple[str, ...], first: int, last: int) -> tuple[str, str]:
     """Second source: Wikidata must give the same birth dates."""
     days, elsewhere = [], wikidata_births()
-    for year in range(first, last + 1):
-        url = (
-            "https://api.nobelprize.org/2.1/laureates?limit=25"
-            f"&nobelPrizeYear={year}&nobelPrizeCategory={field}"
-        )
-        for person in json.loads(get(url))["laureates"]:
-            born = person["birth"]["date"]  # a KeyError here means an organisation
-            assert elsewhere[person["id"]] == {born}, (person["knownName"], born)
-            days.append((date(year, 12, 10) - date.fromisoformat(born)).days)
+    for field in fields:
+        for year in range(first, last + 1):
+            url = (
+                "https://api.nobelprize.org/2.1/laureates?limit=25"
+                f"&nobelPrizeYear={year}&nobelPrizeCategory={field}"
+            )
+            for person in json.loads(get(url))["laureates"]:
+                born = person["birth"]["date"]  # a KeyError here means an organisation
+                assert elsewhere[person["id"]] == {born}, (person["knownName"], year, born)
+                days.append((date(year, 12, 10) - date.fromisoformat(born)).days)
     mean = Fraction(sum(days), len(days))
+    print("   people:", len(days))
     assert abs(mean % 1 - Fraction(1, 2)) > Fraction(1, 50), "too close to a rounding edge"
-    prize = f"Nobel Prize in {FIELDS[field]}"
-    if field == "eco":
-        prize = "Nobel Memorial Prize in Economic Sciences"
+    prizes = " or the ".join(f"Nobel Prize in {FIELDS[field]}" for field in fields)
     return (
-        f"Take everyone who was awarded the {prize} for the years {first} to {last}, both "
+        f"Take everyone who was awarded the {prizes} for the years {first} to {last}, both "
         "included. For each person count the days from their date of birth to 10 December of the "
         "year they were awarded it. What is the average number of days, rounded to a whole "
         "number?",
@@ -95,65 +93,43 @@ def nobel(field: str, first: int, last: int) -> tuple[str, str]:
 
 
 def rfcs(*start: int) -> tuple[str, str]:
-    """Second source: the RFC Editor's index file must agree with its pages per RFC."""
+    """Second source: the RFC Editor's index file must agree with its record of each RFC."""
     spaces = {"r": "https://www.rfc-editor.org/rfc-index"}
     index = {}
     for item in ET.fromstring(get("https://www.rfc-editor.org/rfc-index.xml")).findall(
         "r:rfc-entry", spaces
     ):
-        ids = [int(e.text[3:]) for e in item.findall("r:obsoleted-by/r:doc-id", spaces)]
-        pages = item.findtext("r:page-count", None, spaces)
-        index[int(item.findtext("r:doc-id", "", spaces)[3:])] = (int(pages or 0), ids)
-    todo, seen = list(start), set()
-    total = 0
-    while todo:
-        n = todo.pop()
-        if n in seen:
-            continue
-        seen.add(n)
-        page = json.loads(get(f"https://www.rfc-editor.org/rfc/rfc{n}.json"))
-        after = [int(x.strip()[3:]) for x in page["obsoleted_by"]]
-        assert (int(page["page_count"]), sorted(after)) == (index[n][0], sorted(index[n][1])), n
-        total += int(page["page_count"])
-        todo += after
-    listed = ", ".join(f"RFC {n}" for n in start[:-1]) + f" and RFC {start[-1]}"
-    print("   RFCs:", sorted(seen))
-    return (
-        f"Start with {listed}. Whenever the RFC Editor lists an RFC as obsoleted by other RFCs, "
-        "add those too, and go on until no new RFC is added. What is the total number of pages of "
-        "all these RFCs, the ones you started with included, each counted once? The page count "
-        "and the obsoleting RFCs are the ones in the RFC Editor's record of each RFC, which is at "
-        "https://www.rfc-editor.org/rfc/rfcN.json with the RFC's number for N.",
-        str(total),
-    )
-
-
-# -- gaps between releases -----------------------------------------------------------------------
-
-
-def releases(first: str, last: str, *packages: str) -> tuple[str, str]:
-    total = 0
-    for package in packages:
-        found = json.loads(get(f"https://pypi.org/pypi/{package}/json"))["releases"]
-        days = sorted(
-            {
-                date.fromisoformat(min(f["upload_time_iso_8601"] for f in files)[:10])
-                for version, files in found.items()
-                if files and re.fullmatch(r"\d+(\.\d+)*", version)
-            }
+        after = sorted(
+            int(e.text[3:])
+            for kind in ("obsoleted-by", "updated-by")
+            for e in item.findall(f"r:{kind}/r:doc-id", spaces)
         )
-        days = [d for d in days if first <= d.isoformat() <= last]
-        gaps = [(b - a).days for a, b in zip(days, days[1:], strict=False)]
-        print("  ", package, len(days), "release days, longest gap", max(gaps))
-        total += max(gaps)
-    listed = ", ".join(packages[:-1]) + f" and {packages[-1]}"
+        pages = item.find("r:page-count", spaces)
+        number = int(item.find("r:doc-id", spaces).text[3:])
+        index[number] = (int(pages.text) if pages is not None else None, after)
+    seen: set[int] = set()
+    todo, total, rounds = set(start), 0, 0
+    while todo:
+        rounds += 1
+        seen |= todo
+        found: set[int] = set()
+        for n in todo:
+            page = json.loads(get(f"https://www.rfc-editor.org/rfc/rfc{n}.json"))
+            after = [int(x.strip()[3:]) for x in page["obsoleted_by"] + page["updated_by"]]
+            assert (int(page["page_count"]), sorted(after)) == index[n], n
+            total += int(page["page_count"])
+            found |= set(after)
+        todo = found - seen
+    listed = f"RFC {start[0]}"
+    if len(start) > 1:
+        listed = ", ".join(f"RFC {n}" for n in start[:-1]) + f" and RFC {start[-1]}"
+    print("   RFCs:", len(seen), "in", rounds, "rounds")
     return (
-        f"Look at the Python packages {listed} on PyPI. For each, take the final releases (version "
-        "numbers made only of digits and dots, so no alpha, beta, rc, dev or post releases; "
-        "withdrawn (yanked) ones count) whose first file was uploaded from "
-        f"{first} to {last}, dates in UTC. Find the longest gap between two releases that "
-        "follow each other in time, in days from one date to the other (the time of day does not "
-        "matter). What is the sum of these longest gaps?",
+        f"Start with {listed}. Whenever the RFC Editor lists an RFC as obsoleted by or updated by "
+        "other RFCs, add those too, and go on until no new RFC is added. What is the total number "
+        "of pages of all these RFCs, the ones you started with included, each counted once? The "
+        "page count and the later RFCs are the ones in the RFC Editor's record of each RFC, which "
+        "is at https://www.rfc-editor.org/rfc/rfcN.json with the RFC's number for N.",
         str(total),
     )
 
@@ -190,17 +166,21 @@ def score(places: list[int], points: tuple[int, ...]) -> int:
     return sum(points[p - 1] for p in places if p <= len(points))
 
 
-def formula1(years: list[int], one: tuple[str, str], other: tuple[str, str]) -> tuple[str, str]:
-    totals = [sum(score(season(y).get(d[0], []), NOW) for y in years) for d in (one, other)]
-    print("  ", one[1], totals[0], other[1], totals[1])
+def formula1(first: int, last: int, *drivers: tuple[str, str]) -> tuple[str, str]:
+    totals = {
+        name: sum(score(season(y).get(key, []), NOW) for y in range(first, last + 1))
+        for key, name in drivers
+    }
+    print("  ", totals)
+    assert all(totals.values())
+    names = [name for _, name in drivers]
     return (
-        f"Score the Formula One seasons {years[0]} to {years[-1]} again with 25, 18, 15, 12, 10, "
+        f"Score the Formula One seasons {first} to {last} again with 25, 18, 15, 12, 10, "
         "8, 6, 4, 2 and 1 points for the first ten places of every Grand Prix, by its official "
         "classification: every race counts, with nothing extra for fastest laps, pole positions "
-        "or anything else. Over these seasons "
-        f"together, how many points more does {one[1]} get than {other[1]}? Give a negative "
-        f"number if {other[1]} gets more.",
-        str(totals[0] - totals[1]),
+        "or anything else. How many points do "
+        f"{', '.join(names[:-1])} and {names[-1]} get over these seasons, all of them added up?",
+        str(sum(totals.values())),
     )
 
 
@@ -247,41 +227,56 @@ def football(first: int, last: int) -> tuple[str, str]:
     )
 
 
-HILL, SCHUMACHER = ("damon_hill", "Damon Hill"), ("michael_schumacher", "Michael Schumacher")
-HAKKINEN, COULTHARD = ("hakkinen", "Mika Häkkinen"), ("coulthard", "David Coulthard")
-BERGER, ALESI = ("berger", "Gerhard Berger"), ("alesi", "Jean Alesi")
-BARRICHELLO, RALF = ("barrichello", "Rubens Barrichello"), ("ralf_schumacher", "Ralf Schumacher")
-IRVINE, FRENTZEN = ("irvine", "Eddie Irvine"), ("frentzen", "Heinz-Harald Frentzen")
+D = {
+    key.rpartition("_")[2]: (key, name)
+    for key, name in (
+        ("damon_hill", "Damon Hill"), ("michael_schumacher", "Michael Schumacher"),
+        ("hakkinen", "Mika Häkkinen"), ("coulthard", "David Coulthard"),
+        ("berger", "Gerhard Berger"), ("alesi", "Jean Alesi"),
+        ("barrichello", "Rubens Barrichello"), ("irvine", "Eddie Irvine"),
+        ("frentzen", "Heinz-Harald Frentzen"), ("fisichella", "Giancarlo Fisichella"),
+        ("patrese", "Riccardo Patrese"), ("brundle", "Martin Brundle"),
+        ("herbert", "Johnny Herbert"), ("villeneuve", "Jacques Villeneuve"),
+        ("button", "Jenson Button"), ("trulli", "Jarno Trulli"),
+        ("blundell", "Mark Blundell"), ("panis", "Olivier Panis"),
+    )
+}
 
 Case = tuple[Callable[..., tuple[str, str]], tuple]
 FINAL: dict[str, Case] = {
-    "nobel-1": (nobel, ("phy", 1996, 2002)),
-    "nobel-2": (nobel, ("che", 2010, 2016)),
-    "nobel-3": (nobel, ("med", 1988, 1995)),
-    "nobel-4": (nobel, ("eco", 1998, 2006)),
-    "rfcs-1": (rfcs, (2616, 2617, 2246)),
-    "rfcs-2": (rfcs, (821, 822, 1521)),
-    "rfcs-3": (rfcs, (1883, 1889, 1771, 2459)),
-    "rfcs-4": (rfcs, (2327, 2543, 1738, 1510)),
-    "releases-1": (releases, ("2018-01-01", "2023-12-31", "attrs", "click", "flask")),
-    "releases-2": (releases, ("2019-01-01", "2024-12-31", "httpx", "pluggy", "packaging")),
-    "releases-3": (releases, ("2017-01-01", "2022-12-31", "jinja2", "markupsafe", "itsdangerous")),
-    "releases-4": (releases, ("2018-01-01", "2024-06-30", "tomli", "iniconfig", "idna", "six")),
-    "formula1-1": (formula1, ([1994, 1995, 1996], HILL, SCHUMACHER)),
-    "formula1-2": (formula1, ([1998, 1999, 2000], HAKKINEN, COULTHARD)),
-    "formula1-3": (formula1, ([1992, 1993, 1994, 1995], BERGER, ALESI)),
-    "formula1-4": (formula1, ([2000, 2001, 2002], BARRICHELLO, RALF)),
-    "football-1": (football, (1997, 1999)),
-    "football-2": (football, (2000, 2002)),
-    "football-3": (football, (2004, 2006)),
-    "football-4": (football, (2010, 2012)),
+    "nobel-1": (nobel, (("phy", "med"), 1995, 2001)),
+    "nobel-2": (nobel, (("che", "med"), 2010, 2016)),
+    "nobel-3": (nobel, (("phy", "che"), 1982, 1991)),
+    "nobel-4": (nobel, (("phy", "med"), 2003, 2009)),
+    "nobel-5": (nobel, (("phy", "che"), 2017, 2022)),
+    "rfcs-1": (rfcs, (2616, 2459)),
+    "rfcs-2": (rfcs, (1521,)),
+    "rfcs-3": (rfcs, (2543,)),
+    "rfcs-4": (rfcs, (1886, 2068)),
+    "rfcs-5": (rfcs, (2535,)),
+    "formula1-1": (formula1, (1992, 1994, *(D[d] for d in (
+        "patrese", "berger", "alesi", "brundle", "schumacher")))),
+    "formula1-2": (formula1, (1993, 1995, *(D[d] for d in (
+        "hill", "schumacher", "alesi", "blundell", "herbert")))),
+    "formula1-3": (formula1, (1998, 2000, *(D[d] for d in (
+        "hakkinen", "coulthard", "irvine", "fisichella", "villeneuve")))),
+    "formula1-4": (formula1, (2000, 2002, *(D[d] for d in (
+        "barrichello", "button", "trulli", "frentzen", "coulthard")))),
+    "formula1-5": (formula1, (1994, 1996, *(D[d] for d in (
+        "berger", "hakkinen", "barrichello", "panis", "coulthard")))),
+    "football-1": (football, (1997, 2000)),
+    "football-2": (football, (2001, 2004)),
+    "football-3": (football, (2010, 2013)),
+    "football-4": (football, (2014, 2017)),
+    "football-5": (football, (2018, 2021)),
 }
 PILOT: dict[str, Case] = {
-    "nobel-p": (nobel, ("che", 1995, 1999)),
-    "rfcs-p": (rfcs, (1305, 1541, 2138)),
-    "releases-p": (releases, ("2018-01-01", "2022-12-31", "werkzeug", "pyyaml", "zipp")),
-    "formula1-p": (formula1, ([1996, 1997, 1998], IRVINE, FRENTZEN)),
-    "football-p": (football, (2007, 2008)),
+    "nobel-p": (nobel, (("che", "med"), 1961, 1970)),
+    "rfcs-p": (rfcs, (1130, 1310)),
+    "rfcsb-p": (rfcs, (1590,)),
+    "formula1-p": (formula1, (1996, 1998, *(D[d] for d in (
+        "irvine", "frentzen", "alesi", "villeneuve", "herbert")))),
+    "football-p": (football, (2005, 2008)),
 }
 
 
