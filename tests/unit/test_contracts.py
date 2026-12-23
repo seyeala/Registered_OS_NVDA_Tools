@@ -17,11 +17,13 @@ from agent_runtime.contracts import (
     GateSettings,
     ModeDef,
     ModelEntry,
+    MoreRule,
     PendingApproval,
     ProviderProfile,
     ResolvedRun,
     RunRecord,
     RuntimeConfig,
+    SkillDef,
     StepDef,
     TaskRequest,
     TaskResult,
@@ -88,6 +90,8 @@ VALID: list[BaseModel] = [
         cwd_env="WORKSPACE_ROOT",
     ),
     ModeDef(id="verify", pattern="execute_verify", gate=GateSettings(), escalation="ask"),
+    MoreRule(field="page.next", argument="cursor"),
+    SkillDef(id="report-style", description="How to write a report.", path="skills/report-style"),
     StepDef(id="draft.1", agent="demo.writer", goal="Draft it.", budgets={"request_limit": 4},
             gate=GateSettings(checker="demo.checker")),
     ModeDef(id="flow", pattern="workflow", steps=[StepDef(id="a", agent="demo.writer")]),
@@ -153,6 +157,8 @@ INVALID: list[tuple[type[BaseModel], dict]] = [
     (ProviderProfile, {"id": "p", "adapter": "x", "access_class": "local", "temperature": -1}),
     (RunRecord, {"pattern": "single"}),  # names its mode
     (AgentRecord, {"agent": "a", "reported": "one"}),  # names its model; reported is a list
+    (MoreRule, {"field": "next_page"}),  # both names are needed
+    (SkillDef, {"id": "s", "path": "skills/s"}),  # a skill needs a description
     (StepDef, {"id": "a b", "agent": "x"}),  # ids are [A-Za-z0-9_.-]
     (StepDef, {"id": "a", "agent": "x", "schema": "s"}),  # the agent's output_schema is the schema
     (ProviderProfile, {"id": "p", "adapter": "x", "access_class": "free"}),

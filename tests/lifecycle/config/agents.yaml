@@ -36,3 +36,22 @@ agents:
     model_profile: counting/chat
     tools: [test.append_count]
     output_schema: handoff.schema.json
+
+  # Mode "ultra": the forgetful worker makes one of the two planned calls, then is sent back.
+  - id: test.lookup_planner
+    instructions: Plan the lookups.
+    model_profile: ultra/lookups
+
+  - id: test.forgetful
+    instructions: Count with the tool.
+    model_profile: ultra/forgetful
+    tools: [test.append_count]
+
+  - id: test.forgetful_reader
+    instructions: Count with the tool.
+    model_profile: ultra/forgetful
+    tools: [test.read_count]
+
+  - id: test.approver
+    instructions: Reply APPROVE.
+    model_profile: scripted/approver

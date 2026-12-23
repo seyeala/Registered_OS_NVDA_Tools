@@ -28,7 +28,7 @@ from __future__ import annotations
 
 from pydantic_ai.exceptions import RunCancelled, UsageLimitExceeded
 
-from agent_runtime.contracts import AgentFactory, ConfigError, ResolvedRun, StepDef
+from agent_runtime.contracts import AgentFactory, ConfigError, ResolvedRun, StepDef, agent_ref
 from agent_runtime.patterns import limits_for, register, run_agent, separate_usage
 from agent_runtime.patterns.execute_verify import check_callables, verify
 
@@ -71,7 +71,7 @@ async def workflow(run: ResolvedRun, agent_for: AgentFactory) -> str:
         where = f"step {index + 1} of {len(steps)} {step.id!r} (agent {step.agent!r})"
         try:
             with separate_usage(limits_for(step.id)):
-                agent = agent_for(step.agent)
+                agent = agent_for(agent_ref(step.agent, step.model_profile))
                 prompt = _prompt(run.input, index, steps, handoff)
                 output = await run_agent(agent, prompt)
                 if step.gate is not None:

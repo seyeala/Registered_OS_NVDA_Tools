@@ -12,6 +12,8 @@ arguments and result are JSON values.
   ``{"passed": bool, "report": str}``.
 - ``run_step("commit", {"call": ...}, payload)``: calls the commit callable once with the
   payload; returns ``{}``.
+- ``run_step("tools", {"agent": ref}, payload)``: no part of the gate; lists an agent's tools for
+  pattern ``plan_cover_verify`` (``agents.tool_catalog``). Returns ``{"tools": [...]}``.
 
 The payload is ``{task_id, input, output}`` (``patterns.gate_step`` adds ``task_id``). A command
 that cannot start or runs past its timeout fails its check; a callable that raises fails the
@@ -32,6 +34,7 @@ from collections import deque
 from collections.abc import Mapping
 from typing import Any
 
+from agent_runtime import agents
 from agent_runtime.contracts import ConfigError, GateCheck
 
 __all__ = ["MAX_REPORT_CHARS", "resolve", "run_step"]
@@ -55,6 +58,8 @@ async def run_step(kind: str, spec: dict[str, Any], payload: dict[str, Any]) -> 
     if kind == "commit":
         await _call(spec["call"], payload)
         return {}
+    if kind == "tools":  # not a gate's: pattern plan_cover_verify lists the executor's tools
+        return {"tools": await agents.tool_catalog(spec["agent"])}
     raise ValueError(f"unknown gate step {kind!r}")
 
 

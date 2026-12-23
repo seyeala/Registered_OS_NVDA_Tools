@@ -16,5 +16,11 @@ budgets:
   request_limit: 50
   tool_calls_limit: 100
   total_tokens_limit: 500000
+# To run a role on another endpoint, add model_profile (PROVIDER/CAPABILITY, from
+# providers.yaml) next to its agent. To let a task choose one, list the choices in
+#   endpoints: [nvidia-catalog/chat, deepseek/chat]
+# and add roles.reviewer.model_profile (or planner, executor) to overridable. A worker needs the
+# env vars of every endpoint named here when it starts. That provider sees the role's prompts,
+# tool results included (ADR-0012).
 overridable: [review_rounds, roles.reviewer.agent]
 status: proposed

@@ -1,0 +1,21 @@
+# Plan the lookups, do the work, let code check that every lookup was made and every list was
+# read to its end, and review only what is flagged (ADR-0012). An answer that stays incomplete or
+# is rejected fails the task, with the reasons. Works best when paged tools declare "more" in
+# tools.yaml. Proposed until a recorded evaluation run enables it (WP12, WP29).
+id: ultra
+version: 1
+pattern: plan_cover_verify
+# A role may set model_profile to run on another endpoint; see pro.v1.yaml.
+roles:
+  planner:
+    agent: demo.lookup_planner
+  reviewer:
+    agent: demo.reviewer
+review: flagged  # or always, or never
+max_fills: 2  # times the executor may go back to finish or correct the work
+budgets:
+  request_limit: 100
+  tool_calls_limit: 200
+  total_tokens_limit: 1500000
+overridable: [review, max_fills, roles.reviewer.agent]
+status: proposed

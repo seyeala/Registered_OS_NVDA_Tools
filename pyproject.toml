@@ -7,6 +7,7 @@ requires-python = ">=3.12,<3.13"
 dependencies = [
     "httpx2",
     "pydantic-ai[dbos,jsonschema,temporal]",
+    "pydantic-ai-slim[web-fetch]",
     "pyyaml",
     "typer",
 ]

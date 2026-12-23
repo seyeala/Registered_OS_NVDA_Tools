@@ -62,3 +62,20 @@ def test_a_database_no_worker_has_set_up_is_a_json_error(
     monkeypatch.delenv("ENGINE", raising=False)
     monkeypatch.setenv("DBOS_SYSTEM_DATABASE_URL", f"sqlite:///{tmp_path / 'fresh.sqlite'}")
     assert error_of("status", "nope").startswith("OperationalError: ")
+
+
+def test_set_passes_mode_settings(monkeypatch: pytest.MonkeyPatch) -> None:
+    """``--set name=value``: JSON values keep their type, others are text."""
+    seen: list[dict] = []
+
+    def create(request, **kwargs):
+        seen.append(request.overrides)
+        raise KeyError("stop")
+
+    monkeypatch.setattr(cli.engine, "create", lambda cfg, url: FakeEngine())
+    monkeypatch.setattr(cli.api, "create", create)
+    task = ["create", "--agent", "demo.assistant", "--input", "x", "--mode", "pro"]
+    profile = "roles.reviewer.model_profile"
+    assert error_of(*task, "--set", "review_rounds=2", "--set", f"{profile}=test/chat") == "stop"
+    assert seen == [{"review_rounds": 2, profile: "test/chat"}]
+    assert runner.invoke(cli.app, [*task, "--set", "review_rounds"]).exit_code == 2

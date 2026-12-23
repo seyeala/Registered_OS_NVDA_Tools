@@ -91,6 +91,15 @@ def test_same_input_under_standard_and_pro(worker: TaskEngine, sample_config: Ru
     assert set(pro.usage) >= {"requests", "tool_calls", "input_tokens", "output_tokens"}
 
 
+def test_ultra_with_python_and_mcp_tools(worker: TaskEngine, sample_config: RuntimeConfig):
+    """The test model plans one lookup and the worker calls every tool, so nothing is flagged."""
+    status, result = run_task(worker, sample_config, "ultra")
+    assert status.mode == "ultra@1"
+    assert "word_count" in (result.output or "")
+    assert result.record is not None
+    assert [a.agent for a in result.record.agents] == ["demo.lookup_planner", "demo.assistant"]
+
+
 def test_pro_runs_every_role_and_counts_their_usage(
     scripted_worker: TaskEngine, scripted: RuntimeConfig
 ) -> None:

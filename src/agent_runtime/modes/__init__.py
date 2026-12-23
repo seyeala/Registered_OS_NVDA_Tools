@@ -8,6 +8,9 @@ mode that actually runs; every other path becomes a pattern parameter in ``Resol
 Every agent the effective mode's roles name must be known, and must have no tool the task's
 agent lacks: a mode may narrow the tool set but never widen it.
 
+Endpoints (ADR-0012): a role's ``model_profile`` must be one the mode sets or lists in
+``endpoints``, because the worker builds every agent before it takes a task.
+
 Steps (pattern ``workflow``): each step's agent obeys the same rule as a role's; each step's
 ``budgets`` are checked like the mode's, and ``step_limits`` turns them into per-step limits.
 
@@ -35,6 +38,7 @@ from agent_runtime.contracts import (
     ResolvedRun,
     RuntimeConfig,
     TaskRequest,
+    agent_ref,
 )
 
 __all__ = ["MODE_FIELDS", "label", "parse_mode", "resolve", "step_limits", "usage_limits"]
@@ -93,6 +97,7 @@ def resolve(request: TaskRequest, config: RuntimeConfig) -> ResolvedRun:
     problems = budget_errors(effective)
     if problems:
         raise ConfigError(f"invalid budgets for mode {name!r}: {'; '.join(problems)}")
+    _check_endpoints(effective, agent, config)
     _check_tools_not_widened(effective, agent, config)
     max_minutes = request.max_minutes
     if max_minutes is not None and (isinstance(max_minutes, bool) or max_minutes < 1):
@@ -134,6 +139,21 @@ def _limits(budgets: dict[str, float]) -> TaskLimits:
             for key, value in budgets.items()
         }
     )
+
+
+def _check_endpoints(mode: ModeDef, agent: AgentDef, config: RuntimeConfig) -> None:
+    """Reject a role on a model profile no worker built its agent for."""
+    variants = config.agent_variants()
+    for agent_id, profile in mode.agent_uses(agent.id):
+        if profile is not None and (
+            not isinstance(profile, str)
+            or not profile
+            or agent_ref(agent_id, profile) not in variants
+        ):
+            raise ConfigError(
+                f"mode '{mode.id}@{mode.version}' may not run agent {agent_id!r} on model "
+                f"profile {profile!r}; endpoints it lists: {mode.endpoints}"
+            )
 
 
 def _check_tools_not_widened(mode: ModeDef, agent: AgentDef, config: RuntimeConfig) -> None:

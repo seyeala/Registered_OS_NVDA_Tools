@@ -21,6 +21,7 @@ BUILD_PLAN WP0 asks for the latest stable versions to be pinned in `uv.lock` and
 | mcp | 2.3.0 | MCP protocol library (pulled in by pydantic-ai) |
 | openai | 3.72.0 | OpenAI-compatible model client (pulled in by pydantic-ai) |
 | httpx2 | 2.18.1 | HTTP client of the NVIDIA retrieval tools (WP16, ADR-0009); pydantic-ai's own HTTP library, declared because `tools/` imports it |
+| markdownify (with beautifulsoup4 4.15.0, soupsieve 4.1.6) | 1.2.4 | HTML to Markdown for tool kind `web` (ADR-0013), via the `web-fetch` extra of pydantic-ai-slim |
 | pydantic | 2.14.4 | Contracts |
 | pyyaml | 6.0.5 | Config files |
 | typer | 0.29.4 | CLI |

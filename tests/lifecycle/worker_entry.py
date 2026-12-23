@@ -18,7 +18,7 @@ from pydantic_ai.messages import ModelMessage, ModelResponse, TextPart, ToolCall
 from pydantic_ai.models.function import AgentInfo, FunctionModel
 
 from agent_runtime import models, worker
-from tests import scripted_models  # noqa: F401  (registers the "scripted" adapter)
+from tests import scripted_models  # (also registers the "scripted" adapter)
 
 CALLS = 3
 
@@ -45,6 +45,25 @@ def counting(messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
 @models.register("counting")
 def _counting(provider, entry):
     return FunctionModel(counting)
+
+
+def lookups(messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
+    """Mode ultra's planner: two calls of append_count."""
+    plan = [{"tool": "append_count", "purpose": f"count {n}"} for n in (1, 2)]
+    return ModelResponse(parts=[ToolCallPart(info.output_tools[0].name, {"lookups": plan})])
+
+
+def forgetful(messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
+    """Make one planned call per run, so the second is made when the first run is sent back."""
+    n = 2 if "work is missing" in scripted_models.last_prompt(messages) else 1
+    if len(messages) == 1:
+        return ModelResponse(parts=[ToolCallPart("append_count", {"n": n})])
+    return ModelResponse(parts=[TextPart(f"counted {n}")])
+
+
+@models.register("ultra")
+def _ultra(provider, entry):
+    return FunctionModel({"lookups": lookups, "forgetful": forgetful}[entry.id])
 
 
 def gated(messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:

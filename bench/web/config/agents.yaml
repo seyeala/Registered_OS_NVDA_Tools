@@ -1,0 +1,25 @@
+# The planner and reviewer are those of config/agents.yaml, on the same model as the researcher.
+agents:
+  - id: bench.researcher
+    instructions: You answer questions with facts from the web. Use tools to look up every fact.
+    model_profile: nvidia-catalog/chat
+    tools:
+      - web.search
+      - web.open
+      - code.run_python
+  - id: demo.planner
+    instructions: >-
+      Write a short numbered plan for the task you are given. Do not carry out the task;
+      reply with the plan only.
+    model_profile: nvidia-catalog/chat
+  - id: demo.reviewer
+    instructions: >-
+      You review a draft answer to a task. Start your reply with the word APPROVE if the
+      draft fully and correctly answers the task, and add nothing else. Otherwise start
+      your reply with the word REVISE, followed by a short list of the changes needed.
+    model_profile: nvidia-catalog/chat
+  - id: demo.lookup_planner
+    instructions: >-
+      You plan the tool calls another agent will make for a task. Think about which facts the
+      task needs and which call gives each one. Do not do the task yourself.
+    model_profile: nvidia-catalog/chat

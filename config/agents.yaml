@@ -1,6 +1,11 @@
 # An agent may set output_schema: a JSON Schema file (path relative to this directory, type
 # "object"). Its output is then a JSON object checked against the schema; an invalid one is sent
 # back to the model, and the task fails with the schema error if it never matches (ADR-0011).
+#
+# An agent may list skills: ids of folders under skills/ here, each with a SKILL.md. The agent
+# sees their descriptions and reads one with its read_skill tool when it needs it, for example
+#   skills: [report-style]
+# A skill is text only: it runs nothing and adds no other tool (ADR-0012).
 agents:
   - id: demo.assistant
     instructions: You are a concise assistant. Use tools when they help.
@@ -25,6 +30,13 @@ agents:
       You review a draft answer to a task. Start your reply with the word APPROVE if the
       draft fully and correctly answers the task, and add nothing else. Otherwise start
       your reply with the word REVISE, followed by a short list of the changes needed.
+    model_profile: test/chat
+
+  # Planner of mode "ultra": it returns a typed list of tool calls, which code checks.
+  - id: demo.lookup_planner
+    instructions: >-
+      You plan the tool calls another agent will make for a task. Think about which facts the
+      task needs and which call gives each one. Do not do the task yourself.
     model_profile: test/chat
 
   # Uses the NVIDIA retrieval tools. They are not loaded until their entries in

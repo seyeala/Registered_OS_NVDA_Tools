@@ -1,6 +1,9 @@
 # Model providers. Model IDs and base URLs come from env vars; never hard-code them.
 # A profile may set timeout_s (seconds per request attempt, default 300) and max_retries
 # (client retries of a failed request, default 2).
+# An agent's model_profile is PROVIDER/CAPABILITY: the provider's first model with that
+# capability. Capabilities are free names, so a provider can offer several models, for example
+# one with [chat] and a smaller one with [chat-small].
 providers:
   - id: test
     adapter: test

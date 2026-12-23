@@ -11,11 +11,14 @@ from .registry import (
     GateSettings,
     ModeDef,
     ModelEntry,
+    MoreRule,
     ProviderProfile,
     ResolvedRun,
     RuntimeConfig,
+    SkillDef,
     StepDef,
     ToolEntry,
+    agent_ref,
 )
 from .task import (
     AgentRecord,
@@ -43,6 +46,9 @@ from .workspace import (
 )
 
 __all__ = [
+    "MoreRule",
+    "SkillDef",
+    "agent_ref",
     "FINAL_JOB_STATES",
     "WORKSPACE_INTERFACE_VERSION",
     "AciSettings",

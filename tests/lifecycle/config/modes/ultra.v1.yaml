@@ -1,0 +1,10 @@
+id: ultra
+version: 1
+pattern: plan_cover_verify
+roles:
+  planner:
+    agent: test.lookup_planner
+  reviewer:
+    agent: test.approver
+overridable: [vote]
+status: proposed

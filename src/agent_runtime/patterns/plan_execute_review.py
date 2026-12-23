@@ -17,6 +17,12 @@ A value above ``roles.reviewer.max_rounds`` is a ConfigError, raised when the ta
 Without ``max_rounds`` only the task's usage limits bound the loop. The final draft is
 returned whether or not it was approved.
 
+The reviewer also gets the tool calls the executor made for this and earlier drafts, with their
+results, so it can check the draft's facts without tools of its own. Long results are cut to
+``MAX_RESULT_CHARS`` and only the latest ``MAX_EVIDENCE_CHARS`` of calls are kept
+(``patterns.tool_calls``). So a reviewer
+on another provider than the executor sees the tool results too.
+
 Reviewer convention: the reply starts with ``APPROVE`` when the draft is acceptable, or with
 ``REVISE`` followed by the feedback when it is not. A reply that starts with neither counts as
 a revision request, with the whole reply as feedback. A reviewer with an ``output_schema``
@@ -30,10 +36,13 @@ order they started, so concurrent runs in one task would break recovery.
 from __future__ import annotations
 
 import json
+from collections.abc import Sequence
 from typing import Any
 
 from agent_runtime.contracts import AgentFactory, ConfigError, ResolvedRun
-from agent_runtime.patterns import register, run_agent
+from agent_runtime.patterns import register, role_agent, run_agent
+from agent_runtime.patterns.tool_calls import evidence as tool_evidence
+from agent_runtime.patterns.tool_calls import tool_calls
 
 APPROVE = "APPROVE"
 REVISE = "REVISE"
@@ -84,15 +93,6 @@ def _role(run: ResolvedRun, name: str) -> dict[str, Any]:
     return run.mode.roles.get(name, {})
 
 
-def _role_agent(run: ResolvedRun, name: str, default: str | None = None) -> str:
-    agent_id = _role(run, name).get("agent", default)
-    if not agent_id:
-        raise ConfigError(
-            f"pattern 'plan_execute_review' needs roles.{name}.agent in mode {run.mode.id!r}"
-        )
-    return agent_id
-
-
 def _whole_number(name: str, value: Any) -> int:
     if isinstance(value, bool) or not isinstance(value, int) or value < 0:
         raise ConfigError(f"{name} must be a whole number >= 0, got {value!r}")
@@ -120,9 +120,25 @@ def _execute_prompt(task: str, plan: str) -> str:
     return f"Task:\n{task}\n\nPlan:\n{plan}\n\nCarry out the plan. Reply with the result only."
 
 
-def _review_prompt(task: str, draft: str) -> str:
+def review_prompt(task: str, draft: str, evidence: str = "", skipped: Sequence[str] = ()) -> str:
+    """What the reviewer reads. ``skipped`` lists planned or offered lookups that were not made,
+    for it to judge (pattern ``plan_cover_verify``)."""
+    checked = (
+        f"Tool calls made for the draft, with their results:\n{evidence}\n\n"
+        "Check the draft against these results: its facts match them, its calculations are "
+        "right, and no lookup the task needs is missing or incomplete. The draft itself need "
+        "not show its work or its tool calls.\n\n"
+        if evidence
+        else ""
+    )
+    if skipped:
+        listed = "\n".join(f"- {item}" for item in skipped)
+        checked += (
+            f"These lookups were not made. Approve only if the draft is right without them:\n"
+            f"{listed}\n\n"
+        )
     return (
-        f"Task:\n{task}\n\nDraft:\n{draft}\n\n"
+        f"Task:\n{task}\n\nDraft:\n{draft}\n\n{checked}"
         f"Reply {APPROVE} if the draft fully answers the task, "
         f"otherwise {REVISE} followed by what to change."
     )
@@ -139,26 +155,31 @@ def _revise_prompt(task: str, plan: str, draft: str, feedback: str) -> str:
 def check(run: ResolvedRun) -> None:
     """Raise ConfigError unless the mode names a planner and a reviewer and ``review_rounds``
     is valid."""
-    _role_agent(run, "planner")
-    _role_agent(run, "reviewer")
+    role_agent(run, "planner")
+    role_agent(run, "reviewer")
     review_rounds(run)
 
 
 @register("plan_execute_review", check=check)
 async def plan_execute_review(run: ResolvedRun, agent_for: AgentFactory) -> str:
-    planner = agent_for(_role_agent(run, "planner"))
-    executor = agent_for(_role_agent(run, "executor", default=run.agent.id))
-    reviewer = agent_for(_role_agent(run, "reviewer"))
+    planner = agent_for(role_agent(run, "planner"))
+    executor = agent_for(role_agent(run, "executor", default=run.agent.id))
+    reviewer = agent_for(role_agent(run, "reviewer"))
     rounds = review_rounds(run)
 
     plan = await run_agent(planner, run.input)
-    draft = await run_agent(executor, _execute_prompt(run.input, plan))
-    approved, feedback = parse_verdict(await run_agent(reviewer, _review_prompt(run.input, draft)))
+    work: list[Any] = []  # the executor's messages, over every draft
+    draft = await run_agent(executor, _execute_prompt(run.input, plan), messages=work)
+    approved, feedback = await _review(reviewer, run.input, draft, work)
     revisions = 0
     while not approved and revisions < rounds:
-        draft = await run_agent(executor, _revise_prompt(run.input, plan, draft, feedback))
+        prompt = _revise_prompt(run.input, plan, draft, feedback)
+        draft = await run_agent(executor, prompt, messages=work)
         revisions += 1
-        approved, feedback = parse_verdict(
-            await run_agent(reviewer, _review_prompt(run.input, draft))
-        )
+        approved, feedback = await _review(reviewer, run.input, draft, work)
     return draft
+
+
+async def _review(reviewer: Any, task: str, draft: str, work: list[Any]) -> tuple[bool, str]:
+    prompt = review_prompt(task, draft, tool_evidence(tool_calls(work)))
+    return parse_verdict(await run_agent(reviewer, prompt))
