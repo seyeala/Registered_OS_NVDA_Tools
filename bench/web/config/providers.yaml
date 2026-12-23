@@ -1,0 +1,16 @@
+providers:
+  - id: nvidia-catalog
+    adapter: openai-compatible
+    base_url_env: NVIDIA_BASE_URL
+    credential_ref: env://NVIDIA_API_KEY
+    access_class: prototype
+    max_retries: 6  # the free endpoint limits requests per minute
+    models:
+      - id_env: NVIDIA_CHAT_MODEL
+        capabilities: [chat]
+  - id: test  # for a dry run of the benchmark itself
+    adapter: test
+    access_class: local
+    models:
+      - id: test
+        capabilities: [chat]

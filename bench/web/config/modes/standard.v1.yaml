@@ -1,0 +1,9 @@
+id: standard
+version: 1
+pattern: single
+# As pro@1's, so that neither mode loses the long tasks for want of budget.
+budgets:
+  request_limit: 100
+  tool_calls_limit: 200
+  total_tokens_limit: 1500000
+status: enabled

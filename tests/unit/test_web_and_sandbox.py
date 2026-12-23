@@ -149,6 +149,21 @@ async def test_a_page_that_cannot_be_read(page: Any, content: Any, says: str) ->
         await tool("https://x.example")
 
 
+async def test_it_gives_sites_a_name(page: Any, monkeypatch: pytest.MonkeyPatch) -> None:
+    names: list[str] = []
+
+    async def fetch(self: Any, url: str) -> Any:
+        names.append(self.headers["User-Agent"])
+        return {"url": url, "title": "", "content": ""}
+
+    monkeypatch.setattr(web.WebFetchLocalTool, "__call__", fetch)
+    monkeypatch.delenv(web.AGENT_ENV, raising=False)
+    await web.make_tool(entry("open"))("https://x.example")
+    monkeypatch.setenv(web.AGENT_ENV, "ours/1 (mail@x.example)")
+    await web.make_tool(entry("open"))("https://x.example")
+    assert names == [web.USER_AGENT, "ours/1 (mail@x.example)"]
+
+
 async def test_private_addresses_are_refused() -> None:
     with pytest.raises(ToolFailed, match="blocked"):
         await web.make_tool(entry("open"))("http://127.0.0.1:1/")

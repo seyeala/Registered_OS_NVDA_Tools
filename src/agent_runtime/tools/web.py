@@ -9,6 +9,8 @@
 ``$AGENT_RT_WEB_CACHE`` may name a directory: a search or page that succeeded is saved there and
 read from it from then on, so runs that are compared see the same web. Unset, nothing is saved.
 
+``$AGENT_RT_USER_AGENT`` replaces the name ``web.open`` gives itself to sites.
+
 What these tools return was written by strangers. It is data for the agent, but a model may still
 follow instructions in it, so think twice before giving one agent these tools and tools that
 write or that read private data.
@@ -33,9 +35,11 @@ from pydantic_ai.common_tools.web_fetch import WebFetchLocalTool
 from agent_runtime.contracts import ConfigError, ToolEntry
 from agent_runtime.tools.nvidia_retrieval import tool_name
 
-__all__ = ["CACHE_ENV", "OPERATIONS", "PAGE_CHARS", "make_tool"]
+__all__ = ["AGENT_ENV", "CACHE_ENV", "OPERATIONS", "PAGE_CHARS", "make_tool"]
 
 CACHE_ENV = "AGENT_RT_WEB_CACHE"
+AGENT_ENV = "AGENT_RT_USER_AGENT"
+USER_AGENT = "agent-runtime/0.1"  # some sites, Wikipedia for one, refuse a program with no name
 PAGE_CHARS = 12_000  # characters of a web page one call returns
 SNIPPET_CHARS = 400
 FIND_MATCHES = 20  # places one ``find`` shows
@@ -113,15 +117,16 @@ def _result(item: dict[str, Any]) -> dict[str, str]:
 
 
 def _open(entry: ToolEntry) -> Callable[..., Any]:
-    fetch = WebFetchLocalTool(
-        max_content_length=None,
-        allow_local_urls=False,
-        timeout=entry.timeout_seconds,
-        max_download_bytes=MAX_DOWNLOAD_BYTES,
-        allowed_domains=None,
-        blocked_domains=None,
-        headers=None,
-    )
+    def fetcher() -> WebFetchLocalTool:
+        return WebFetchLocalTool(
+            max_content_length=None,
+            allow_local_urls=False,
+            timeout=entry.timeout_seconds,
+            max_download_bytes=MAX_DOWNLOAD_BYTES,
+            allowed_domains=None,
+            blocked_domains=None,
+            headers={"User-Agent": os.environ.get(AGENT_ENV) or USER_AGENT},
+        )
 
     async def open_page(
         url: Text, page: Annotated[int, Field(ge=1)] = 1, find: str | None = None
@@ -137,7 +142,7 @@ def _open(entry: ToolEntry) -> Callable[..., Any]:
         """
 
         async def get() -> dict[str, str]:
-            got = await fetch(url)
+            got = await fetcher()(url)
             if not isinstance(got, dict):
                 raise ToolFailed(f"{url} is not a page of text ({got.media_type})")
             return {"title": got["title"], "text": got["content"]}
@@ -147,7 +152,7 @@ def _open(entry: ToolEntry) -> Callable[..., Any]:
         except TimeoutError as exc:
             raise ToolFailed(f"{url}: no answer in {entry.timeout_seconds} seconds") from exc
         except ModelRetry as exc:  # a page that cannot be had is a result, not a bad call
-            raise ToolFailed(str(exc)) from exc
+            raise ToolFailed(str(exc).split("\n")[0]) from exc
         text = got["text"]
         pages = max(1, -(-len(text) // PAGE_CHARS))
         head = {"url": url, "title": got["title"], "pages": pages}
