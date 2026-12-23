@@ -2,7 +2,8 @@
 #
 #   docker compose --profile db up -d         Postgres only: tests and a worker run on the host
 #   docker compose --profile worker up -d     Postgres and a worker container on one host
-#   docker compose --profile worker down -v   Stop everything and delete the data volume
+#   docker compose --profile worker down -v   Stop everything and delete both volumes: the
+#                                             database and the recorded pairs (ADR-0014)
 #
 # Every service is in a profile, so ps, logs and down also need --profile worker (or
 # COMPOSE_PROFILES=db,worker): a plain `docker compose down -v` does nothing. POSTGRES_PASSWORD
@@ -49,9 +50,13 @@ services:
     environment:
       DBOS_SYSTEM_DATABASE_URL: postgresql://agent_rt:${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD}@postgres:5432/agent_runtime
       AGENT_RT_CONFIG: /app/config
+      AGENT_RT_PAIRS_DIR: /home/agent/training_pairs
     volumes:
       - ./config:/app/config:ro
+      # The runs mode ultra records as training data (ADR-0014).
+      - pairs:/home/agent/training_pairs
     restart: unless-stopped
 
 volumes:
   pgdata:
+  pairs:

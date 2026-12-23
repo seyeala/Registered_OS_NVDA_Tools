@@ -14,6 +14,8 @@ arguments and result are JSON values.
   payload; returns ``{}``.
 - ``run_step("tools", {"agent": ref}, payload)``: no part of the gate; lists an agent's tools for
   pattern ``plan_cover_verify`` (``agents.tool_catalog``). Returns ``{"tools": [...]}``.
+- ``run_step("pair", {"id", "side"}, {"packed": ...})``: no part of the gate either; saves the
+  history of one side of a recorded pair (``patterns.pairs``).
 
 The payload is ``{task_id, input, output}`` (``patterns.gate_step`` adds ``task_id``). A command
 that cannot start or runs past its timeout fails its check; a callable that raises fails the
@@ -36,6 +38,7 @@ from typing import Any
 
 from agent_runtime import agents
 from agent_runtime.contracts import ConfigError, GateCheck
+from agent_runtime.patterns import pairs
 
 __all__ = ["MAX_REPORT_CHARS", "resolve", "run_step"]
 
@@ -60,6 +63,8 @@ async def run_step(kind: str, spec: dict[str, Any], payload: dict[str, Any]) -> 
         return {}
     if kind == "tools":  # not a gate's: pattern plan_cover_verify lists the executor's tools
         return {"tools": await agents.tool_catalog(spec["agent"])}
+    if kind == "pair":
+        return await pairs.save(spec, payload["packed"])
     raise ValueError(f"unknown gate step {kind!r}")
 
 

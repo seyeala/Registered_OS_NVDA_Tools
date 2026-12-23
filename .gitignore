@@ -10,3 +10,9 @@ build/
 *.sqlite-*
 .env
 demo_notes.txt
+training_pairs/
+training_sets/
+*.mode.json
+*.single.json
+sft.jsonl
+preference.jsonl

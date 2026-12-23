@@ -42,7 +42,7 @@ answers the task fails with ``NotVerified``. ``auto`` votes only when the first 
 one entry can stand for dozens of calls. Whatever ``vote`` says, there is one run only when
 
 - an agent of the task has a tool that does more than read, so nothing is done twice; or
-- the first answer is not short (``_ballot``), because long texts rarely match.
+- the first answer is not short (``ballot``), because long texts rarely match.
 
 A run that ends in ``NotVerified`` has no vote. Each run is held to the mode's budgets on its own,
 so a voted task may use up to three times those budgets.
@@ -65,6 +65,8 @@ from pydantic import BaseModel, Field, create_model
 from agent_runtime.contracts import AgentFactory, ConfigError, ResolvedRun
 from agent_runtime.patterns import (
     gate_step,
+    note_accepted,
+    note_attempt,
     register,
     role_agent,
     run_agent,
@@ -74,7 +76,7 @@ from agent_runtime.patterns import (
 from agent_runtime.patterns.plan_execute_review import parse_verdict, review_prompt
 from agent_runtime.patterns.tool_calls import Call, evidence, tool_calls, was_cut
 
-__all__ = ["NotVerified", "check", "gaps", "plan_cover_verify"]
+__all__ = ["NotVerified", "ballot", "check", "gaps", "plan_cover_verify"]
 
 REVIEWS = ("flagged", "always", "never")
 VOTES = ("never", "auto", "always")
@@ -342,7 +344,7 @@ def _number(text: str) -> str:
     return format(Decimal(text.replace(",", "")).normalize(), "f")
 
 
-def _ballot(answer: str) -> str | None:
+def ballot(answer: str) -> str | None:
     """What a vote compares: a JSON object or list, the value of a last line ``ANSWER: ...``, or
     an answer of a few words. Case, Markdown marks and number format do not count. ``None`` for
     any other answer."""
@@ -373,7 +375,9 @@ async def _plan(planner: Any, task: str, tools: Sequence[dict[str, Any]]) -> lis
     plan = create_model(
         "Plan", lookups=(list[lookup], Field(max_length=MAX_LOOKUPS))  # type: ignore[valid-type]
     )
-    output = await run_agent_output(planner, _plan_prompt(task, tools), output_type=plan)
+    output = await run_agent_output(
+        planner, _plan_prompt(task, tools), output_type=plan, role="planner"
+    )
     return output.lookups
 
 
@@ -385,32 +389,36 @@ async def plan_cover_verify(run: ResolvedRun, agent_for: AgentFactory) -> str:
     if vote == "never" or not await _reads_only(run, tools):
         return await _attempt(run, agent_for, tools, [])
 
-    answers: dict[str, str] = {}  # the first answer for each ballot
+    answers: dict[str, tuple[int, str]] = {}  # the first attempt and answer for each ballot
     votes: Counter[str] = Counter()
     seen: list[str] = []  # what each run gave, for the error
     for left in range(MAX_RUNS - 1, -1, -1):
+        attempt = MAX_RUNS - left
+        note_attempt(attempt)
         work: list[Any] = []
         failure: NotVerified | None = None
-        answer, ballot = "", None
+        answer, key = "", None
         with separate_usage():
             try:
                 answer = await _attempt(run, agent_for, tools, work)
-                ballot = _ballot(answer)
+                key = ballot(answer)
             except NotVerified as exc:
                 failure = exc
         if not seen and (
             (vote == "auto" and len(tool_calls(work)) < least)
-            or (failure is None and ballot is None)
+            or (failure is None and key is None)
         ):
             if failure is not None:
                 raise failure
             return answer
-        if ballot is not None:
-            votes[ballot] += 1
-            answers.setdefault(ballot, answer)
-            if votes[ballot] == 2:
-                return answers[ballot]
-            seen.append(ballot)
+        if key is not None:
+            votes[key] += 1
+            answers.setdefault(key, (attempt, answer))
+            if votes[key] == 2:
+                first, answer = answers[key]
+                note_accepted(first, voted=True)
+                return answer
+            seen.append(key)
         else:
             seen.append(f"({failure})" if failure else "(no short answer)")
         if max(votes.values(), default=0) + left < 2:
@@ -478,7 +486,8 @@ async def _attempt(
             return draft
         approved, feedback = parse_verdict(
             await run_agent(
-                reviewer, review_prompt(run.input, draft, evidence(calls), list(waived.values()))
+                reviewer, review_prompt(run.input, draft, evidence(calls), list(waived.values())),
+                role="reviewer",
             )
         )
         if approved:

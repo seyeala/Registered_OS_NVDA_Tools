@@ -90,6 +90,7 @@ from temporalio.common import RetryPolicy, WorkflowIDConflictPolicy, WorkflowIDR
 from temporalio.exceptions import (
     ActivityError,
     ApplicationError,
+    CancelledError,
     ChildWorkflowError,
     FailureError,
     TemporalError,
@@ -173,6 +174,7 @@ ACTIVITY_CONFIG = ActivityConfig(
 # changing the name breaks recovery. A check gets its own timeout plus this margin.
 GATE_STEP = "gate_step"
 GATE_MARGIN_SECONDS = 60
+PAIR_SECONDS = 60
 
 
 @activity.defn(name=GATE_STEP)
@@ -199,17 +201,25 @@ async def _heartbeat() -> None:
 
 async def _gate_step(kind: str, spec: dict[str, Any], payload: dict[str, Any]) -> dict[str, Any]:
     """Workflow code: run a gate step as an activity, recorded in the history."""
-    if kind == "check":
+    attempts = ACTIVITY_ATTEMPTS
+    if kind == "pair":  # the task's answer waits for it, and it may fail (ADR-0014)
+        seconds, attempts = PAIR_SECONDS, 1
+    elif kind == "check":
         seconds = spec["check"]["timeout_seconds"] + GATE_MARGIN_SECONDS
     else:
         seconds = ACTIVITY_MINUTES * SECONDS_PER_MINUTE
-    return await workflow.execute_activity(
-        gate_step_activity,
-        args=[kind, spec, payload],
-        start_to_close_timeout=timedelta(seconds=seconds),
-        heartbeat_timeout=timedelta(seconds=HEARTBEAT_SECONDS),
-        retry_policy=RetryPolicy(maximum_attempts=ACTIVITY_ATTEMPTS),
-    )
+    try:
+        return await workflow.execute_activity(
+            gate_step_activity,
+            args=[kind, spec, payload],
+            start_to_close_timeout=timedelta(seconds=seconds),
+            heartbeat_timeout=timedelta(seconds=HEARTBEAT_SECONDS),
+            retry_policy=RetryPolicy(maximum_attempts=attempts),
+        )
+    except ActivityError as exc:
+        if isinstance(exc.cause, CancelledError):  # the task's, so no error a pattern may handle
+            raise asyncio.CancelledError from exc
+        raise
 
 
 # Set by TemporalEngine.start() before the worker runs; read by the workflow.
@@ -268,6 +278,7 @@ class RunTask:
                 step_limits=modes.step_limits(resolved),
                 escalate=self._escalate,
                 agents_used=agents_used,
+                error_text=lambda exc: _error_text(_root_error(exc)),
             )
         except Exception as exc:
             _publish(

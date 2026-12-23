@@ -47,9 +47,9 @@ cases:
     input: 'Start with RFC 2616, RFC 2617 and RFC 2246. Whenever the RFC Editor lists an RFC as obsoleted
       by other RFCs, add those too, and go on until no new RFC is added. What is the total number
       of pages of all these RFCs, the ones you started with included, each counted once? The page
-      count of an RFC is the one in the RFC Editor''s own record of it, not one you count or estimate.
-      Use the tools for every fact and do the arithmetic with code; do not guess. End with one line:
-      ANSWER: <value>'
+      count and the obsoleting RFCs are the ones in the RFC Editor''s record of each RFC, which is
+      at https://www.rfc-editor.org/rfc/rfcN.json with the RFC''s number for N. Use the tools for
+      every fact and do the arithmetic with code; do not guess. End with one line: ANSWER: <value>'
   evaluators:
   - Matches: ANSWER:[\s*`$+]*(?:USD?)?[\s*`$]*1411(?![\d,]|\.\d)[^\n]*\s*\Z
 - name: rfcs-2
@@ -58,9 +58,9 @@ cases:
     input: 'Start with RFC 821, RFC 822 and RFC 1521. Whenever the RFC Editor lists an RFC as obsoleted
       by other RFCs, add those too, and go on until no new RFC is added. What is the total number
       of pages of all these RFCs, the ones you started with included, each counted once? The page
-      count of an RFC is the one in the RFC Editor''s own record of it, not one you count or estimate.
-      Use the tools for every fact and do the arithmetic with code; do not guess. End with one line:
-      ANSWER: <value>'
+      count and the obsoleting RFCs are the ones in the RFC Editor''s record of each RFC, which is
+      at https://www.rfc-editor.org/rfc/rfcN.json with the RFC''s number for N. Use the tools for
+      every fact and do the arithmetic with code; do not guess. End with one line: ANSWER: <value>'
   evaluators:
   - Matches: ANSWER:[\s*`$+]*(?:USD?)?[\s*`$]*686(?![\d,]|\.\d)[^\n]*\s*\Z
 - name: rfcs-3
@@ -69,9 +69,10 @@ cases:
     input: 'Start with RFC 1883, RFC 1889, RFC 1771 and RFC 2459. Whenever the RFC Editor lists an
       RFC as obsoleted by other RFCs, add those too, and go on until no new RFC is added. What is
       the total number of pages of all these RFCs, the ones you started with included, each counted
-      once? The page count of an RFC is the one in the RFC Editor''s own record of it, not one you
-      count or estimate. Use the tools for every fact and do the arithmetic with code; do not guess.
-      End with one line: ANSWER: <value>'
+      once? The page count and the obsoleting RFCs are the ones in the RFC Editor''s record of each
+      RFC, which is at https://www.rfc-editor.org/rfc/rfcN.json with the RFC''s number for N. Use
+      the tools for every fact and do the arithmetic with code; do not guess. End with one line: ANSWER:
+      <value>'
   evaluators:
   - Matches: ANSWER:[\s*`$+]*(?:USD?)?[\s*`$]*867(?![\d,]|\.\d)[^\n]*\s*\Z
 - name: rfcs-4
@@ -80,9 +81,10 @@ cases:
     input: 'Start with RFC 2327, RFC 2543, RFC 1738 and RFC 1510. Whenever the RFC Editor lists an
       RFC as obsoleted by other RFCs, add those too, and go on until no new RFC is added. What is
       the total number of pages of all these RFCs, the ones you started with included, each counted
-      once? The page count of an RFC is the one in the RFC Editor''s own record of it, not one you
-      count or estimate. Use the tools for every fact and do the arithmetic with code; do not guess.
-      End with one line: ANSWER: <value>'
+      once? The page count and the obsoleting RFCs are the ones in the RFC Editor''s record of each
+      RFC, which is at https://www.rfc-editor.org/rfc/rfcN.json with the RFC''s number for N. Use
+      the tools for every fact and do the arithmetic with code; do not guess. End with one line: ANSWER:
+      <value>'
   evaluators:
   - Matches: ANSWER:[\s*`$+]*(?:USD?)?[\s*`$]*1007(?![\d,]|\.\d)[^\n]*\s*\Z
 - name: releases-1

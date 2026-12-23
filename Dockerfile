@@ -29,5 +29,7 @@ ENV PATH="/app/.venv/bin:${PATH}" \
 USER agent
 # Writable working directory, e.g. for the default SQLite file when no URL is set.
 WORKDIR /home/agent
+# Owned by the user, so the volume compose.yaml mounts here is too.
+RUN mkdir -m 700 training_pairs
 ENTRYPOINT ["agent-rt"]
 CMD ["worker"]

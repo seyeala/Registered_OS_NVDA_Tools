@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
+import os
 import sys
 from pathlib import Path
 from typing import Any
@@ -194,6 +196,50 @@ async def test_private_addresses_are_refused() -> None:
 
 
 # -- the saved web -------------------------------------------------------------------------------
+
+
+async def test_workers_that_share_a_cache_share_a_limit_per_site(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    monkeypatch.setattr(web, "SITE_POLL_SECONDS", 0.001)
+    loading: list[str] = []
+    most = {"a.example": 0, "b.example": 0}
+
+    async def load(url: str) -> None:
+        site = url.split("/")[2].removeprefix("www.")
+        async with web._turn(url):
+            loading.append(site)
+            most[site] = max(most[site], loading.count(site))
+            await asyncio.sleep(0.01)
+            loading.remove(site)
+
+    urls = [f"https://{h}/{n}" for n in range(4) for h in ("a.example", "www.a.example")]
+    monkeypatch.setenv(web.CACHE_ENV, str(tmp_path))
+    await asyncio.gather(*(load(url) for url in [*urls, "https://b.example/"]))
+    assert most == {"a.example": web.SITE_CALLS, "b.example": 1}
+    assert list(tmp_path.iterdir()) == []
+    with pytest.raises(RuntimeError):  # a page that fails gives its turn back
+        async with web._turn(urls[0]):
+            raise RuntimeError
+    assert list(tmp_path.iterdir()) == []
+
+
+async def test_the_turn_of_a_killed_worker_ends(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    monkeypatch.setattr(web, "SITE_POLL_SECONDS", 0.001)
+    monkeypatch.setattr(web, "SITE_CALLS", 1)
+    monkeypatch.setenv(web.CACHE_ENV, str(tmp_path))
+    left = web._turn("https://a.example/")
+    await left.__aenter__()
+    (turn,) = tmp_path.iterdir()
+    with pytest.raises(TimeoutError):
+        async with asyncio.timeout(0.05), web._turn("https://a.example/"):
+            pass
+    old = turn.stat().st_mtime - web.SITE_STALE_SECONDS - 1
+    os.utime(turn, (old, old))
+    async with asyncio.timeout(5), web._turn("https://a.example/"):
+        pass
 
 
 async def test_the_cache_gives_every_run_the_same_web(

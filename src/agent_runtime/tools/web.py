@@ -7,9 +7,12 @@
   downloads and converts it, and refuses addresses that are not public.
 
 ``$AGENT_RT_WEB_CACHE`` may name a directory: a search or page that succeeded is saved there and
-read from it from then on, so runs that are compared see the same web. Unset, nothing is saved.
+read from it from then on, so runs that are compared see the same web. Workers that share it also
+share a limit of ``SITE_CALLS`` pages loading from one site at a time. Unset, nothing is saved.
 
-``$AGENT_RT_USER_AGENT`` replaces the name ``web.open`` gives itself to sites.
+``$AGENT_RT_USER_AGENT`` replaces the name ``web.open`` gives itself to sites. Set it to a name with
+a way to reach the operator, as in ``my-agent/1.0 (https://example.org/my-agent)``: some sites want
+one, and Wikipedia refuses a program without it.
 
 What these tools return was written by strangers. It is data for the agent, but a model may still
 follow instructions in it, so think twice before giving one agent these tools and tools that
@@ -24,9 +27,12 @@ import json
 import os
 import re
 import tempfile
-from collections.abc import Awaitable, Callable
+import time
+from collections.abc import AsyncIterator, Awaitable, Callable
+from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Annotated, Any
+from urllib.parse import urlsplit
 
 import httpx2
 from pydantic import Field
@@ -40,7 +46,7 @@ __all__ = ["AGENT_ENV", "CACHE_ENV", "OPERATIONS", "PART_CHARS", "make_tool"]
 
 CACHE_ENV = "AGENT_RT_WEB_CACHE"
 AGENT_ENV = "AGENT_RT_USER_AGENT"
-USER_AGENT = "agent-runtime/0.1"  # some sites, Wikipedia for one, refuse a program with no name
+USER_AGENT = "agent-runtime/0.1"
 PART_CHARS = 12_000  # characters of a web page one call returns
 SNIPPET_CHARS = 400
 FIND_MATCHES = 20  # places one ``find`` shows
@@ -48,6 +54,9 @@ FIND_CONTEXT = 2  # lines shown before and after each
 FIND_LINE_CHARS = 600
 FIND_PARTS = 3  # parts of one very long line
 TITLE_CHARS = 200
+SITE_CALLS = 2  # pages loading from one site at a time, over all workers sharing a cache
+SITE_POLL_SECONDS = 0.2
+SITE_STALE_SECONDS = 300  # a turn this old belongs to a worker that was killed
 MAX_DOWNLOAD_BYTES = 10 * 1024 * 1024
 
 Text = Annotated[str, Field(min_length=1)]
@@ -151,7 +160,8 @@ def _open(entry: ToolEntry) -> Callable[..., Any]:
         """
 
         async def get() -> dict[str, str]:
-            got = await fetcher()(url)
+            async with _turn(url):
+                got = await fetcher()(url)
             if not isinstance(got, dict):
                 raise ToolFailed(f"{url} is not a page of text ({got.media_type})")
             return {"title": _title(got["title"]), "text": got["content"]}
@@ -172,6 +182,53 @@ def _open(entry: ToolEntry) -> Callable[..., Any]:
         return {**head, "part": part, "text": text[(part - 1) * PART_CHARS : part * PART_CHARS]}
 
     return open_page
+
+
+@asynccontextmanager
+async def _turn(url: str) -> AsyncIterator[None]:
+    """Wait until fewer than ``SITE_CALLS`` pages of the site are loading. The turns are files in
+    the shared cache; without one there is no limit."""
+    folder = os.environ.get(CACHE_ENV)
+    if not folder:
+        yield
+        return
+    try:
+        Path(folder).mkdir(parents=True, exist_ok=True)
+    except OSError as exc:  # its text would show the directory
+        raise ToolFailed(f"cannot save to ${CACHE_ENV} ({type(exc).__name__})") from exc
+    try:
+        host = urlsplit(url).hostname or ""
+    except ValueError:  # a bad address: the fetch says so
+        host = ""
+    site = hashlib.sha256(".".join(host.split(".")[-2:]).encode()).hexdigest()[:16]
+    turns = [Path(folder) / f"{site}.{n}.turn" for n in range(SITE_CALLS)]
+    while (taken := next((turn for turn in turns if _take(turn)), None)) is None:
+        await asyncio.sleep(SITE_POLL_SECONDS)
+    try:
+        yield
+    finally:
+        try:
+            taken.unlink(missing_ok=True)
+        except OSError:
+            pass  # it becomes stale
+
+
+def _take(turn: Path) -> bool:
+    try:
+        os.close(os.open(turn, os.O_CREAT | os.O_EXCL))
+        return True
+    except FileExistsError:
+        pass
+    except PermissionError:  # Windows, while another worker deletes it
+        return False
+    except OSError as exc:  # its text would show the directory
+        raise ToolFailed(f"cannot save to ${CACHE_ENV} ({type(exc).__name__})") from exc
+    try:
+        if time.time() - turn.stat().st_mtime > SITE_STALE_SECONDS:
+            turn.unlink(missing_ok=True)
+    except OSError:
+        pass
+    return False
 
 
 def _reason(url: str, exc: ModelRetry) -> str:

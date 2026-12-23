@@ -122,7 +122,8 @@ def rfcs(*start: int) -> tuple[str, str]:
         f"Start with {listed}. Whenever the RFC Editor lists an RFC as obsoleted by other RFCs, "
         "add those too, and go on until no new RFC is added. What is the total number of pages of "
         "all these RFCs, the ones you started with included, each counted once? The page count "
-        "of an RFC is the one in the RFC Editor's own record of it, not one you count or estimate.",
+        "and the obsoleting RFCs are the ones in the RFC Editor's record of each RFC, which is at "
+        "https://www.rfc-editor.org/rfc/rfcN.json with the RFC's number for N.",
         str(total),
     )
 

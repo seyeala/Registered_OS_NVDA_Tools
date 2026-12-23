@@ -167,7 +167,7 @@ async def plan_execute_review(run: ResolvedRun, agent_for: AgentFactory) -> str:
     reviewer = agent_for(role_agent(run, "reviewer"))
     rounds = review_rounds(run)
 
-    plan = await run_agent(planner, run.input)
+    plan = await run_agent(planner, run.input, role="planner")
     work: list[Any] = []  # the executor's messages, over every draft
     draft = await run_agent(executor, _execute_prompt(run.input, plan), messages=work)
     approved, feedback = await _review(reviewer, run.input, draft, work)
@@ -182,4 +182,4 @@ async def plan_execute_review(run: ResolvedRun, agent_for: AgentFactory) -> str:
 
 async def _review(reviewer: Any, task: str, draft: str, work: list[Any]) -> tuple[bool, str]:
     prompt = review_prompt(task, draft, tool_evidence(tool_calls(work)))
-    return parse_verdict(await run_agent(reviewer, prompt))
+    return parse_verdict(await run_agent(reviewer, prompt, role="reviewer"))

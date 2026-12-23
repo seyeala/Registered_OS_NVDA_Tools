@@ -81,11 +81,23 @@ The CLI on the host works too, with `DBOS_SYSTEM_DATABASE_URL` set as in the pre
 
 **One worker per system database for now.** Every worker uses the DBOS default executor ID (`local`), and on start-up a worker recovers all unfinished tasks of its executor ID, including tasks another live worker is still running. So do not run a host worker and the Compose worker on the same database, and do not `--scale worker=N`. Several workers need distinct, stable executor IDs, which the engine does not set yet.
 
+### Recorded pairs
+
+Mode `ultra` saves training data in the volume `agent-runtime_pairs` ([ADR-0014](adr/0014-recorded-pairs.md)). To export it, copy it out first:
+
+```bash
+docker compose --profile worker cp worker:/home/agent/training_pairs ./training_pairs
+```
+
+```bash
+uv run python scripts/export_pairs.py --out training_sets
+```
+
 ### Stop and clean up
 
 ```bash
-docker compose --profile worker down        # keep the data volume
-docker compose --profile worker down -v     # also delete the data volume
+docker compose --profile worker down        # keep the volumes
+docker compose --profile worker down -v     # also delete the database and the recorded pairs
 ```
 
 Two traps:

@@ -71,6 +71,13 @@ class FakeEngine:
         return fn
 
 
+@pytest.fixture(autouse=True)
+def pairs_dir(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    """Where mode ultra saves its pairs (ADR-0014): never in the working directory."""
+    monkeypatch.setenv("AGENT_RT_PAIRS_DIR", str(tmp_path / "pairs"))
+    return tmp_path / "pairs"
+
+
 @pytest.fixture
 def sample_config() -> RuntimeConfig:
     return config.load(SAMPLE_CONFIG)
