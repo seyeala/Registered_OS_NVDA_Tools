@@ -48,3 +48,34 @@ at most twice `standard`'s tokens.
 
     PYTHONPATH=bench/hard python scripts/eval_modes.py --config bench/hard/config \
         --tasks bench/hard/tasks_hard.yaml --modes ultra@1 --repeat 5 --timeout 1800 --log ultra.jsonl
+
+### Results, 2026-12-22 to 23
+
+Same model as above, 20 tasks, 5 runs each. The pilot came first: `standard` got 30/40 with 94,473
+tokens a run, inside the 60 to 85% range, so the difficulty was kept.
+
+| Mode | Correct | 95% interval | Wrong, returned as done | Failed openly | Tokens | Model requests | Time |
+|---|---|---|---|---|---|---|---|
+| `standard@1` | 68/100 | 58 to 76% | 32 | 0 | 96,672 | 23.1 | 85 s |
+| `pro@1` | 73/100 | 64 to 81% | 27 | 0 | 82,904 | 20.3 | 198 s |
+| `ultra@1` | 95/100 | 89 to 98% | 4 | 1 | 50,814 | 11.5 | 165 s |
+
+Tokens, requests and time are means per run. The three modes ran at the same time on one machine
+and endpoint, so times are approximate.
+
+- **`ultra` meets the rule in ADR-0012:** 27 points above `standard`, 22 above `pro`, about half of
+  `standard`'s tokens.
+- The five runs of a question are not independent, so the modes were also compared by question
+  (paired sign-flip test over the 20 questions): `ultra` against `standard` p = 0.0005, against
+  `pro` p = 0.003, `pro` against `standard` p = 0.61. `ultra` was never below `standard` on a
+  question, and below `pro` on two, by one run each.
+- `pro`'s 5 points over `standard` are within chance.
+- Two misses, one of `standard` and one of `pro`, gave the right value without the required
+  `ANSWER:` line. Counting them as right changes no conclusion.
+- `ultra`'s misses are on three questions: `weight-2` and `net-cost-3` (two wrong answers each) and
+  `weight-5` (failed as not verified).
+
+Limits: one model; made-up data; one kind of work, long lookups followed by arithmetic, which is
+what `ultra` was designed for; read-only tools. One of the three paged lists declares `more`, which
+only `ultra` uses, and its share of the gain was not measured. No comparison yet with several
+`standard` runs and a majority vote at a similar cost.

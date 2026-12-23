@@ -1,6 +1,6 @@
 # ADR-0012: Mode `ultra`: a planned, coverage-checked flow, with an endpoint per role and skills
 
-**Status:** Proposed. Built: WP26 to WP28. Open: the benchmark (WP29), so whether `ultra` is worth using is not known
+**Status:** Proposed. Built: WP26 to WP29. The benchmark met the rule for keeping `ultra`; enabling it is a separate decision (ADR-0004)
 **Date:** 2026-12-22
 
 ## Context
@@ -122,7 +122,7 @@ Built: `AgentDef.skills`, `SkillDef`, `RuntimeConfig.skills`; `ModeDef.endpoints
 | 26 | Endpoint per role, all modes with roles | `pro` runs offline with its reviewer on a second provider, set in the mode and per task; an unlisted profile is refused; a killed worker recovers the task |
 | 27 | Skills, all modes | An agent reads a skill in `single` and `pro`; a path outside the skill's folder is refused |
 | 28 | `more`, the coverage check, pattern and mode `ultra` | Scripted models: a skipped page is caught and filled; a gap never filled fails the task; a clean run calls no reviewer; kill and resume passes |
-| 29 | Benchmark | Section below, recorded in `docs/eval` |
+| 29 | Benchmark | Section below, recorded in `bench/README.md` |
 
 26 and 27 are independent of each other and useful without `ultra`. 28 needs 26.
 
@@ -136,6 +136,20 @@ Built: `AgentDef.skills`, `SkillDef`, `RuntimeConfig.skills`; `ModeDef.endpoints
 - **Keep `ultra` if** it is at least 15 points above `standard`, not below `pro`, and uses at most
   twice `standard`'s tokens. Report wrong answers returned as completed separately.
 - If it misses, leave it `proposed` and keep WP26 and WP27.
+
+**Result (2026-12-23): `ultra` is kept.** On 20 new questions, 100 runs per mode, one model:
+
+| | `standard@1` | `pro@1` | `ultra@1` |
+|---|---|---|---|
+| Correct | 68 | 73 | 95 |
+| Wrong, returned as completed | 32 | 27 | 4 |
+| Failed openly | 0 | 0 | 1 |
+| Tokens per run | 96,672 | 82,904 | 50,814 |
+
+It is 27 points above `standard` (15 needed), above `pro`, and uses about half of `standard`'s
+tokens (twice was allowed). `standard`'s 68% is in the intended range. The result covers long
+read-only lookups with arithmetic, not general tasks; details and limits are in
+[bench/README.md](../../bench/README.md).
 
 ## Consequences
 
