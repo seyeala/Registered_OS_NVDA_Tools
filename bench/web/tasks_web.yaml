@@ -87,9 +87,10 @@ cases:
     input: 'Look at the Python packages attrs, click and flask on PyPI. For each, take the final releases
       (version numbers made only of digits and dots, so no alpha, beta, rc, dev or post releases;
       withdrawn (yanked) ones count) whose first file was uploaded from 2018-01-01 to 2023-12-31,
-      dates in UTC. Find the longest gap in days between two releases that follow each other in time.
-      What is the sum of these longest gaps? Use the tools for every fact and do the arithmetic with
-      code; do not guess. End with one line: ANSWER: <value>'
+      dates in UTC. Find the longest gap between two releases that follow each other in time, in days
+      from one date to the other (the time of day does not matter). What is the sum of these longest
+      gaps? Use the tools for every fact and do the arithmetic with code; do not guess. End with one
+      line: ANSWER: <value>'
   evaluators:
   - Matches: ANSWER:[\s*`$+]*(?:USD?)?[\s*`$]*1244(?![\d,]|\.\d)[^\n]*\s*\Z
 - name: releases-2
@@ -98,9 +99,10 @@ cases:
     input: 'Look at the Python packages httpx, pluggy and packaging on PyPI. For each, take the final
       releases (version numbers made only of digits and dots, so no alpha, beta, rc, dev or post releases;
       withdrawn (yanked) ones count) whose first file was uploaded from 2019-01-01 to 2024-12-31,
-      dates in UTC. Find the longest gap in days between two releases that follow each other in time.
-      What is the sum of these longest gaps? Use the tools for every fact and do the arithmetic with
-      code; do not guess. End with one line: ANSWER: <value>'
+      dates in UTC. Find the longest gap between two releases that follow each other in time, in days
+      from one date to the other (the time of day does not matter). What is the sum of these longest
+      gaps? Use the tools for every fact and do the arithmetic with code; do not guess. End with one
+      line: ANSWER: <value>'
   evaluators:
   - Matches: ANSWER:[\s*`$+]*(?:USD?)?[\s*`$]*1235(?![\d,]|\.\d)[^\n]*\s*\Z
 - name: releases-3
@@ -109,9 +111,10 @@ cases:
     input: 'Look at the Python packages jinja2, markupsafe and itsdangerous on PyPI. For each, take
       the final releases (version numbers made only of digits and dots, so no alpha, beta, rc, dev
       or post releases; withdrawn (yanked) ones count) whose first file was uploaded from 2017-01-01
-      to 2022-12-31, dates in UTC. Find the longest gap in days between two releases that follow each
-      other in time. What is the sum of these longest gaps? Use the tools for every fact and do the
-      arithmetic with code; do not guess. End with one line: ANSWER: <value>'
+      to 2022-12-31, dates in UTC. Find the longest gap between two releases that follow each other
+      in time, in days from one date to the other (the time of day does not matter). What is the sum
+      of these longest gaps? Use the tools for every fact and do the arithmetic with code; do not
+      guess. End with one line: ANSWER: <value>'
   evaluators:
   - Matches: ANSWER:[\s*`$+]*(?:USD?)?[\s*`$]*2248(?![\d,]|\.\d)[^\n]*\s*\Z
 - name: releases-4
@@ -120,53 +123,54 @@ cases:
     input: 'Look at the Python packages tomli, iniconfig, idna and six on PyPI. For each, take the
       final releases (version numbers made only of digits and dots, so no alpha, beta, rc, dev or
       post releases; withdrawn (yanked) ones count) whose first file was uploaded from 2018-01-01
-      to 2024-06-30, dates in UTC. Find the longest gap in days between two releases that follow each
-      other in time. What is the sum of these longest gaps? Use the tools for every fact and do the
-      arithmetic with code; do not guess. End with one line: ANSWER: <value>'
+      to 2024-06-30, dates in UTC. Find the longest gap between two releases that follow each other
+      in time, in days from one date to the other (the time of day does not matter). What is the sum
+      of these longest gaps? Use the tools for every fact and do the arithmetic with code; do not
+      guess. End with one line: ANSWER: <value>'
   evaluators:
   - Matches: ANSWER:[\s*`$+]*(?:USD?)?[\s*`$]*1685(?![\d,]|\.\d)[^\n]*\s*\Z
 - name: formula1-1
   inputs:
     agent: bench.researcher
     input: 'Score the Formula One seasons 1994 to 1996 again with 25, 18, 15, 12, 10, 8, 6, 4, 2 and
-      1 points for the first ten places of every Grand Prix: every race counts, with nothing extra
-      for fastest laps, pole positions or anything else. Over these seasons together, how many points
-      more does Damon Hill get than Michael Schumacher? Give a negative number if Michael Schumacher
-      gets more. Use the tools for every fact and do the arithmetic with code; do not guess. End with
-      one line: ANSWER: <value>'
+      1 points for the first ten places of every Grand Prix, by its official classification: every
+      race counts, with nothing extra for fastest laps, pole positions or anything else. Over these
+      seasons together, how many points more does Damon Hill get than Michael Schumacher? Give a negative
+      number if Michael Schumacher gets more. Use the tools for every fact and do the arithmetic with
+      code; do not guess. End with one line: ANSWER: <value>'
   evaluators:
   - Matches: ANSWER:[\s*`$+]*(?:USD?)?[\s*`$]*29(?![\d,]|\.\d)[^\n]*\s*\Z
 - name: formula1-2
   inputs:
     agent: bench.researcher
     input: 'Score the Formula One seasons 1998 to 2000 again with 25, 18, 15, 12, 10, 8, 6, 4, 2 and
-      1 points for the first ten places of every Grand Prix: every race counts, with nothing extra
-      for fastest laps, pole positions or anything else. Over these seasons together, how many points
-      more does Mika Häkkinen get than David Coulthard? Give a negative number if David Coulthard
-      gets more. Use the tools for every fact and do the arithmetic with code; do not guess. End with
-      one line: ANSWER: <value>'
+      1 points for the first ten places of every Grand Prix, by its official classification: every
+      race counts, with nothing extra for fastest laps, pole positions or anything else. Over these
+      seasons together, how many points more does Mika Häkkinen get than David Coulthard? Give a negative
+      number if David Coulthard gets more. Use the tools for every fact and do the arithmetic with
+      code; do not guess. End with one line: ANSWER: <value>'
   evaluators:
   - Matches: ANSWER:[\s*`$+]*(?:USD?)?[\s*`$]*180(?![\d,]|\.\d)[^\n]*\s*\Z
 - name: formula1-3
   inputs:
     agent: bench.researcher
     input: 'Score the Formula One seasons 1992 to 1995 again with 25, 18, 15, 12, 10, 8, 6, 4, 2 and
-      1 points for the first ten places of every Grand Prix: every race counts, with nothing extra
-      for fastest laps, pole positions or anything else. Over these seasons together, how many points
-      more does Gerhard Berger get than Jean Alesi? Give a negative number if Jean Alesi gets more.
-      Use the tools for every fact and do the arithmetic with code; do not guess. End with one line:
-      ANSWER: <value>'
+      1 points for the first ten places of every Grand Prix, by its official classification: every
+      race counts, with nothing extra for fastest laps, pole positions or anything else. Over these
+      seasons together, how many points more does Gerhard Berger get than Jean Alesi? Give a negative
+      number if Jean Alesi gets more. Use the tools for every fact and do the arithmetic with code;
+      do not guess. End with one line: ANSWER: <value>'
   evaluators:
   - Matches: ANSWER:[\s*`$+]*(?:USD?)?[\s*`$]*98(?![\d,]|\.\d)[^\n]*\s*\Z
 - name: formula1-4
   inputs:
     agent: bench.researcher
     input: 'Score the Formula One seasons 2000 to 2002 again with 25, 18, 15, 12, 10, 8, 6, 4, 2 and
-      1 points for the first ten places of every Grand Prix: every race counts, with nothing extra
-      for fastest laps, pole positions or anything else. Over these seasons together, how many points
-      more does Rubens Barrichello get than Ralf Schumacher? Give a negative number if Ralf Schumacher
-      gets more. Use the tools for every fact and do the arithmetic with code; do not guess. End with
-      one line: ANSWER: <value>'
+      1 points for the first ten places of every Grand Prix, by its official classification: every
+      race counts, with nothing extra for fastest laps, pole positions or anything else. Over these
+      seasons together, how many points more does Rubens Barrichello get than Ralf Schumacher? Give
+      a negative number if Ralf Schumacher gets more. Use the tools for every fact and do the arithmetic
+      with code; do not guess. End with one line: ANSWER: <value>'
   evaluators:
   - Matches: ANSWER:[\s*`$+]*(?:USD?)?[\s*`$]*205(?![\d,]|\.\d)[^\n]*\s*\Z
 - name: football-1

@@ -20,6 +20,7 @@ import subprocess
 import threading
 import uuid
 from collections.abc import Callable
+from concurrent.futures import ThreadPoolExecutor
 from typing import IO, Annotated, Any
 
 from pydantic import Field
@@ -35,8 +36,9 @@ MAX_CODE_CHARS = 100_000
 MAX_OUTPUT_CHARS = 10_000  # of stdout and of stderr, each
 START_SECONDS = 30  # allowed for Docker itself, on top of the program's time
 KILLED = 137  # exit status of a process ended by SIGKILL
-DOCKER_FAILED = (125, 126, 127)  # Docker could not start the program
+MAX_RUNNING = 4  # containers one worker runs at a time; further calls wait
 
+_PROXIES = ("HTTP_PROXY", "HTTPS_PROXY", "FTP_PROXY", "NO_PROXY", "ALL_PROXY")
 LIMITS = [
     "--network=none",
     "--read-only",
@@ -50,7 +52,13 @@ LIMITS = [
     "--user=65534:65534",
     "--log-driver=none",
     "--pull=never",
+    # Docker would pass the proxies of the operator's Docker settings on to the program.
+    *(f"--env={name}=" for upper in _PROXIES for name in (upper, upper.lower())),
 ]
+
+
+# Its own threads: a slow program must not hold up those the event loop needs for itself.
+_pool = ThreadPoolExecutor(MAX_RUNNING, thread_name_prefix="agent-rt-sandbox")
 
 
 def make_tool(entry: ToolEntry) -> Callable[..., Any]:
@@ -58,6 +66,8 @@ def make_tool(entry: ToolEntry) -> Callable[..., Any]:
     image = entry.target
     if not image or image.startswith("-") or any(c.isspace() for c in image):
         raise ConfigError(f"python-sandbox tool {entry.id!r} needs a target: the Docker image")
+    if entry.timeout_seconds < 1:
+        raise ConfigError(f"python-sandbox tool {entry.id!r} needs a timeout_seconds of 1 or more")
     if entry.effects != "execute":
         raise ConfigError(f"python-sandbox tool {entry.id!r}: its effects are 'execute'")
 
@@ -71,16 +81,22 @@ def make_tool(entry: ToolEntry) -> Callable[..., Any]:
         Args:
             code: The complete program.
         """
-        return await asyncio.to_thread(_run, entry.id, image, code, entry.timeout_seconds)
+        return await asyncio.get_running_loop().run_in_executor(
+            _pool, _run, entry.id, image, code, entry.timeout_seconds
+        )
 
     run_python.__name__ = tool_name(entry.id)  # the tool name the model sees
     return run_python
 
 
 def _run(tool: str, image: str, code: str, seconds: int) -> dict[str, Any]:
-    docker = shlex.split(os.environ.get(DOCKER_ENV) or "docker")
+    try:
+        docker = shlex.split(os.environ.get(DOCKER_ENV) or "docker")
+    except ValueError as exc:
+        raise ToolFailed(f"{tool}: ${DOCKER_ENV} is not a valid command") from exc
     name = f"agent-rt-{uuid.uuid4().hex}"
-    # ``timeout`` runs inside, so the program ends even if this worker does not live to stop it.
+    # ``timeout`` runs inside, so an ordinary program ends even if this worker does not live to
+    # stop it. A program that attacks ``timeout`` could go on then; see ADR-0013.
     program = ["timeout", "-s", "KILL", str(seconds), "python", "-I", "-X", "utf8", "-"]
     argv = [*docker, "run", "--rm", "-i", f"--name={name}", *LIMITS, image, *program]
     try:
@@ -90,7 +106,8 @@ def _run(tool: str, image: str, code: str, seconds: int) -> dict[str, Any]:
     except OSError as exc:
         raise ToolFailed(f"{tool}: cannot start Docker ({type(exc).__name__})") from exc
     outputs = [_Reader(process.stdout), _Reader(process.stderr)]
-    late = threading.Timer(seconds + START_SECONDS, _stop, [docker, name, process])
+    too_late = threading.Event()
+    late = threading.Timer(seconds + START_SECONDS, _stop, [docker, name, process, too_late])
     late.start()
     try:
         assert process.stdin is not None
@@ -105,7 +122,9 @@ def _run(tool: str, image: str, code: str, seconds: int) -> dict[str, Any]:
         late.cancel()
         if process.poll() is None:
             _stop(docker, name, process)
-    if status in DOCKER_FAILED and not stdout:
+    if too_late.is_set() and status != KILLED:
+        raise ToolFailed(f"{tool}: Docker did not answer in time")
+    if status and not stdout and _docker_failed(docker, status, stderr):
         # What Docker says may name the host's paths: it goes to the operator, not to the model.
         raise ToolFailed(
             f"{tool}: Docker could not run the program (status {status}); is Docker running, and "
@@ -113,12 +132,33 @@ def _run(tool: str, image: str, code: str, seconds: int) -> dict[str, Any]:
         )
     result = {"exit_code": status, "stdout": stdout, "stderr": stderr}
     if status == KILLED:
-        result["note"] = f"stopped: it ran longer than {seconds} seconds or used over 512 MB"
+        result["note"] = (
+            f"killed: most likely it ran longer than {seconds} seconds or used over 512 MB"
+        )
     return result
 
 
-def _stop(docker: list[str], name: str, process: subprocess.Popen[bytes]) -> None:
+def _docker_failed(docker: list[str], status: int, stderr: str) -> bool:
+    """Whether Docker, not the program, gave this status. 125 to 127 are Docker's if it says so;
+    with any other, Docker failed only if it cannot be reached at all."""
+    if status in (125, 126, 127):
+        return "docker:" in stderr.lower()
+    try:
+        asked = subprocess.run([*docker, "version"], capture_output=True, timeout=START_SECONDS)
+    except (OSError, subprocess.TimeoutExpired):
+        return True
+    return asked.returncode != 0
+
+
+def _stop(
+    docker: list[str],
+    name: str,
+    process: subprocess.Popen[bytes],
+    too_late: threading.Event | None = None,
+) -> None:
     """Remove the container and end its client."""
+    if too_late is not None:
+        too_late.set()
     try:
         subprocess.run([*docker, "rm", "-f", name], capture_output=True, timeout=START_SECONDS)
     except (OSError, subprocess.TimeoutExpired):

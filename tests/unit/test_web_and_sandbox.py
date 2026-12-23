@@ -136,6 +136,30 @@ async def test_find_shows_the_lines_around_each_place(page: Any) -> None:
     assert (await tool("https://x.example", find=" "))["page"] == 1
 
 
+async def test_find_sees_what_a_reader_sees(page: Any) -> None:
+    text = "It is 5\xa0km long\nuse max\\_length\nin [New York](https://ny.example/a_(b)) **City**"
+    tool, _ = page(text)
+    for wanted in ("5 km", "max_length", "new york city", "ny.example"):
+        assert (await tool("https://x.example", find=wanted))["matching_lines"] == 1, wanted
+    row = "| " + " | ".join(f"[{n}](https://x.example/{'long' * 20}/{n})" for n in range(40)) + " |"
+    tool, _ = page(row)
+    assert (await tool("https://x.example", find="7 | 8"))["text"] == "| " + " | ".join(
+        map(str, range(40))
+    ) + " |"
+    tool, _ = page("needle one " + "a " * 900 + "needle two" + " b" * 900)
+    shown = (await tool("https://x.example", find="needle"))["text"]
+    assert "needle one" in shown and "needle two" in shown and len(shown) < 2000
+
+
+async def test_a_long_title_is_cut(page: Any, monkeypatch: pytest.MonkeyPatch) -> None:
+    async def fetch(self: Any, url: str) -> Any:
+        return {"url": url, "title": "T " * 9000, "content": "x"}
+
+    monkeypatch.setattr(web.WebFetchLocalTool, "__call__", fetch)
+    got = await web.make_tool(entry("open"))("https://x.example")
+    assert len(got["title"]) == web.TITLE_CHARS
+
+
 @pytest.mark.parametrize(
     "content,says",
     [
@@ -192,6 +216,31 @@ async def test_the_cache_gives_every_run_the_same_web(
     assert ["open", "https://x.example"] in [json.loads(f.read_bytes())["key"] for f in files]
 
 
+async def test_a_folder_that_cannot_be_used_is_not_shown(
+    page: Any, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    (tmp_path / "file").write_text("")
+    monkeypatch.setenv(web.CACHE_ENV, str(tmp_path / "file"))
+    tool, _ = page("text")
+    with pytest.raises(ToolFailed, match=web.CACHE_ENV) as failed:
+        await tool("https://x.example")
+    assert str(tmp_path) not in str(failed.value)
+
+
+async def test_without_hard_links_it_still_saves(
+    page: Any, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def refuse(*args: Any) -> None:
+        raise PermissionError
+
+    monkeypatch.setattr(web.os, "link", refuse)
+    monkeypatch.setenv(web.CACHE_ENV, str(tmp_path))
+    tool, urls = page("text")
+    await tool("https://x.example")
+    assert (await tool("https://x.example"))["text"] == "text"
+    assert len(urls) == 1 and [f.suffix for f in tmp_path.iterdir()] == [".json"]
+
+
 async def test_a_failure_is_not_saved(
     page: Any, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -211,9 +260,14 @@ import json, os, subprocess, sys
 args = sys.argv[1:]
 with open(os.environ["FAKE_LOG"], "a") as f:
     f.write(json.dumps(args) + "\\n")
+if args[0] == "version":
+    sys.exit(1 if os.environ.get("FAKE_STATUS") else 0)
 if args[0] == "run":
+    if os.environ.get("FAKE_HANG"):
+        import time
+        time.sleep(20)
     if os.environ.get("FAKE_STATUS"):
-        print("cannot find /home/someone/docker.sock", file=sys.stderr)
+        print("docker: cannot find /home/someone/docker.sock", file=sys.stderr)
         sys.exit(int(os.environ["FAKE_STATUS"]))
     code = subprocess.run([sys.executable, *args[args.index("python") + 1:]]).returncode
     sys.exit(code)
@@ -239,8 +293,10 @@ async def test_code_runs_in_a_locked_container(docker: Any) -> None:
     image = args.index("python:test")
     assert args[0] == "run" and "--rm" in args[:image]
     assert set(sandbox.LIMITS) <= set(args[:image])
-    assert not [a for a in args if a.startswith(("-v", "--volume", "--mount", "-e", "--env",
-                                                 "--privileged"))]
+    assert not [a for a in args if a.startswith(("-v", "--volume", "--mount", "-e "))]
+    assert "--privileged" not in args
+    given = [a for a in args if a.startswith("--env")]
+    assert "--env=https_proxy=" in given and all(a.endswith("=") for a in given)  # only emptied
     assert args[image + 1 : image + 5] == ["timeout", "-s", "KILL", "5"]
 
 
@@ -252,6 +308,15 @@ def test_the_limits_that_make_it_safe() -> None:
 async def test_an_error_in_the_code_is_a_result(docker: Any) -> None:
     result = await sandbox.make_tool(BOX)("import sys\nprint('a')\nsys.exit(3)")
     assert (result["exit_code"], result["stdout"]) == (3, "a\n")
+    for status in (1, 127):
+        code = f"import sys\nprint('mine', file=sys.stderr)\nsys.exit({status})"
+        result = await sandbox.make_tool(BOX)(code)
+        assert (result["exit_code"], result["stderr"]) == (status, "mine\n")
+
+
+async def test_a_killed_program_says_why(docker: Any) -> None:
+    result = await sandbox.make_tool(BOX)("import sys\nsys.exit(137)")
+    assert result["exit_code"] == 137 and "longer than 5 seconds" in result["note"]
 
 
 async def test_long_output_keeps_its_start_and_end(docker: Any) -> None:
@@ -264,22 +329,27 @@ async def test_long_output_keeps_its_start_and_end(docker: Any) -> None:
 async def test_docker_problems_do_not_show_the_host(
     docker: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setenv("FAKE_STATUS", "125")
-    with pytest.raises(ToolFailed, match="is Docker running") as failed:
+    for status in ("125", "1"):  # no such image; no Docker service
+        monkeypatch.setenv("FAKE_STATUS", status)
+        with pytest.raises(ToolFailed, match="is Docker running") as failed:
+            await sandbox.make_tool(BOX)("print(1)")
+        assert "someone" not in str(failed.value)
+    monkeypatch.setenv(sandbox.DOCKER_ENV, "docker '")
+    with pytest.raises(ToolFailed, match="not a valid command"):
         await sandbox.make_tool(BOX)("print(1)")
-    assert "someone" not in str(failed.value)
     monkeypatch.setenv(sandbox.DOCKER_ENV, "no-such-program-here")
     with pytest.raises(ToolFailed, match="cannot start Docker"):
         await sandbox.make_tool(BOX)("print(1)")
 
 
-async def test_a_program_that_hangs_is_stopped(
+async def test_a_docker_that_hangs_is_given_up(
     docker: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setattr(sandbox, "START_SECONDS", 0.5)
+    monkeypatch.setenv("FAKE_HANG", "1")
     box = entry("python:test", kind="python-sandbox", timeout_seconds=1)
-    result = await sandbox.make_tool(box)("import time\ntime.sleep(20)")
-    assert result["exit_code"] != 0
+    with pytest.raises(ToolFailed, match="did not answer in time"):
+        await sandbox.make_tool(box)("print(1)")
     run, stop = docker()
     assert stop == ["rm", "-f", next(a for a in run if a.startswith("--name=")).split("=")[1]]
 
@@ -297,6 +367,7 @@ async def test_a_program_that_hangs_is_stopped(
         (entry("--privileged", kind="python-sandbox"), "the Docker image"),
         (entry("an image", kind="python-sandbox"), "the Docker image"),
         (entry("python:test", kind="python-sandbox", effects="read"), "effects are 'execute'"),
+        (entry("python:test", kind="python-sandbox", timeout_seconds=0), "1 or more"),
     ],
 )
 def test_a_bad_entry_is_refused(bad: ToolEntry, says: str) -> None:

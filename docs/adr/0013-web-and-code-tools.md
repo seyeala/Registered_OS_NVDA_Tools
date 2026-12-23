@@ -30,7 +30,7 @@ Two tool kinds are added to `ToolEntry.kind` (a contract change that only adds v
    there, so modes that are compared see the same web. Failures are not kept.
 4. **Code** runs in a new Docker container with no network, no files of the host, a read-only root,
    an unprivileged user, no capabilities, and limits on memory (512 MB), processors, processes, time
-   and output. The container is removed after each call. Rejected: running code on the host, which
+   and output. The container is removed after each call, and a worker runs four at most at a time. Rejected: running code on the host, which
    exposes files and keys; and a Python interpreter in Python, which cannot be made safe.
 5. **Effects.** Web tools are `read`. The sandbox is `execute`, although nothing outlives a call: so
    an operator who allows only read tools does not get code execution by surprise. A gate's checker
@@ -47,6 +47,8 @@ Two tool kinds are added to `ToolEntry.kind` (a contract change that only adds v
   can ask for it, and `web.open` can carry data out in an address. Nothing prevents that yet.
 - Docker is the boundary of the sandbox. It shares the host's kernel, so it is not meant for code
   from people who attack on purpose.
+- A program that attacks the time limit inside its container can go on running if the worker dies in
+  the same minute. `docker ps --filter name=agent-rt-` shows such containers; `docker rm -f` ends them.
 - The entries are in `config/tools.yaml` with status `tested`, so no agent gets them until an
   operator sets `enabled`.
 - New dependency: `markdownify`, through Pydantic AI's `web-fetch` extra (ADR-0002).

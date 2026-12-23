@@ -22,6 +22,7 @@ import asyncio
 import hashlib
 import json
 import os
+import re
 import tempfile
 from collections.abc import Awaitable, Callable
 from pathlib import Path
@@ -45,6 +46,8 @@ SNIPPET_CHARS = 400
 FIND_MATCHES = 20  # places one ``find`` shows
 FIND_CONTEXT = 2  # lines shown before and after each
 FIND_LINE_CHARS = 600
+FIND_PARTS = 3  # parts of one very long line
+TITLE_CHARS = 200
 MAX_DOWNLOAD_BYTES = 10 * 1024 * 1024
 
 Text = Annotated[str, Field(min_length=1)]
@@ -85,7 +88,9 @@ def _search(entry: ToolEntry) -> Callable[..., Any]:
 
         async def ask() -> list[dict[str, str]]:
             async with httpx2.AsyncClient(timeout=entry.timeout_seconds) as client:
-                response = await client.get(url, params={"q": query, "format": "json"})
+                response = await client.get(
+                    httpx2.URL(url).copy_merge_params({"q": query, "format": "json"})
+                )
             if response.status_code != 200:
                 raise ToolFailed(
                     f"{entry.id}: the search server answered HTTP {response.status_code}"
@@ -113,7 +118,11 @@ def _search(entry: ToolEntry) -> Callable[..., Any]:
 
 def _result(item: dict[str, Any]) -> dict[str, str]:
     snippet = " ".join((item.get("content") or "").split())[:SNIPPET_CHARS]
-    return {"title": item.get("title") or "", "url": item["url"], "snippet": snippet}
+    return {"title": _title(item.get("title")), "url": item["url"], "snippet": snippet}
+
+
+def _title(text: str | None) -> str:
+    return " ".join((text or "").split())[:TITLE_CHARS]
 
 
 def _open(entry: ToolEntry) -> Callable[..., Any]:
@@ -145,14 +154,14 @@ def _open(entry: ToolEntry) -> Callable[..., Any]:
             got = await fetcher()(url)
             if not isinstance(got, dict):
                 raise ToolFailed(f"{url} is not a page of text ({got.media_type})")
-            return {"title": got["title"], "text": got["content"]}
+            return {"title": _title(got["title"]), "text": got["content"]}
 
         try:
             got = await _saved(["open", url], get, entry.timeout_seconds)
         except TimeoutError as exc:
             raise ToolFailed(f"{url}: no answer in {entry.timeout_seconds} seconds") from exc
         except ModelRetry as exc:  # a page that cannot be had is a result, not a bad call
-            raise ToolFailed(str(exc).split("\n")[0]) from exc
+            raise ToolFailed(_reason(url, exc)) from exc
         text = got["text"]
         pages = max(1, -(-len(text) // PAGE_CHARS))
         head = {"url": url, "title": got["title"], "pages": pages}
@@ -165,21 +174,61 @@ def _open(entry: ToolEntry) -> Callable[..., Any]:
     return open_page
 
 
+def _reason(url: str, exc: ModelRetry) -> str:
+    """Why a page cannot be had, without the address a name stands for."""
+    text = str(exc).split("\n")[0]
+    if "is blocked" in text:
+        return f"{url}: blocked, because its address is not public"
+    if status := re.search(r"'(\d{3} [^']*)'", text):
+        return f"{url}: the site answered {status[1]}"
+    return text if not text.endswith(": ") else f"{url}: {type(exc.__cause__).__name__}"
+
+
+_LINK = re.compile(r"!?\[([^\[\]]*)\]\([^()\s]*(?:\([^()\s]*\)[^()\s]*)*(?:\s+\"[^\"]*\")?\)")
+_ESCAPED = re.compile(r"\\([\\`*_{}\[\]()#+\-.!|>~<&=])")
+
+
+def _plain(line: str) -> str:
+    """The line as a reader sees it: no Markdown links, bold marks, escapes or odd spaces."""
+    line = _LINK.sub(r"\1", line).replace("**", "")
+    return " ".join(_ESCAPED.sub(r"\1", line).split())
+
+
 def _find(text: str, wanted: str) -> dict[str, Any]:
-    """The lines around each line containing ``wanted``, and how many such lines there are."""
+    """The lines around each line containing ``wanted``, and how many such lines there are. A long
+    line is shown as a reader sees it, and if that is still long, only around each match."""
     lines = text.split("\n")
-    needle = wanted.casefold()
-    hits = [n for n, line in enumerate(lines) if needle in line.casefold()]
+    needle = re.compile(re.escape(" ".join(wanted.split())), re.IGNORECASE)
+    hits = [n for n, line in enumerate(lines) if needle.search(_plain(line)) or needle.search(line)]
     shown: list[str] = []
     last = -1
     for hit in hits[:FIND_MATCHES]:
         for n in range(max(last + 1, hit - FIND_CONTEXT), min(len(lines), hit + FIND_CONTEXT + 1)):
             if shown and n > last + 1:
                 shown.append("...")
-            at = max(0, lines[n].casefold().find(needle) - FIND_LINE_CHARS // 2)
-            shown.append(lines[n][at : at + FIND_LINE_CHARS])
+            shown.append(_short(lines[n], needle))
             last = n
     return {"find": wanted, "matching_lines": len(hits), "text": "\n".join(shown)}
+
+
+def _short(line: str, needle: re.Pattern[str]) -> str:
+    if len(line) <= FIND_LINE_CHARS:
+        return line
+    plain = _plain(line)
+    if len(plain) <= FIND_LINE_CHARS:
+        return plain
+    source = plain if needle.search(plain) else line
+    parts: list[str] = []
+    end = 0
+    for match in needle.finditer(source):
+        if match.start() < end:
+            continue  # already in the part before
+        start = max(end, match.start() - FIND_LINE_CHARS // 2)
+        end = start + FIND_LINE_CHARS
+        parts.append(source[start:end])
+        if len(parts) == FIND_PARTS:
+            break
+    return " ... ".join(parts) or source[:FIND_LINE_CHARS]
 
 
 OPERATIONS: dict[str, Callable[[ToolEntry], Callable[..., Any]]] = {
@@ -199,15 +248,26 @@ async def _saved[T](key: list[str], get: Callable[[], Awaitable[T]], seconds: fl
     if not path.exists():
         async with asyncio.timeout(seconds):
             result = await get()
-        path.parent.mkdir(parents=True, exist_ok=True)
-        with tempfile.NamedTemporaryFile(
-            "w", dir=path.parent, suffix=".tmp", delete=False, encoding="utf-8"
-        ) as f:
-            json.dump({"key": key, "result": result}, f, ensure_ascii=False)
         try:
-            os.link(f.name, path)  # unlike a rename, keeps a file that is already there
+            _keep(path, {"key": key, "result": result})
+        except OSError as exc:  # its text would show the directory
+            raise ToolFailed(f"cannot save to ${CACHE_ENV} ({type(exc).__name__})") from exc
+    return json.loads(path.read_text(encoding="utf-8"))["result"]
+
+
+def _keep(path: Path, record: dict[str, Any]) -> None:
+    """Write ``record`` to ``path`` in one step, unless another worker did so first."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    handle, name = tempfile.mkstemp(dir=path.parent, suffix=".tmp")
+    try:
+        with open(handle, "w", encoding="utf-8") as f:
+            json.dump(record, f)
+        try:
+            os.link(name, path)  # unlike a rename, keeps a file that is already there
         except FileExistsError:
             pass
-        finally:
-            os.unlink(f.name)
-    return json.loads(path.read_text(encoding="utf-8"))["result"]
+        except OSError:  # a file system without hard links
+            if not path.exists():
+                os.replace(name, path)
+    finally:
+        Path(name).unlink(missing_ok=True)

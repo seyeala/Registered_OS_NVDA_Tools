@@ -150,8 +150,9 @@ def releases(first: str, last: str, *packages: str) -> tuple[str, str]:
         f"Look at the Python packages {listed} on PyPI. For each, take the final releases (version "
         "numbers made only of digits and dots, so no alpha, beta, rc, dev or post releases; "
         "withdrawn (yanked) ones count) whose first file was uploaded from "
-        f"{first} to {last}, dates in UTC. Find the longest gap in days between two releases that "
-        "follow each other in time. What is the sum of these longest gaps?",
+        f"{first} to {last}, dates in UTC. Find the longest gap between two releases that "
+        "follow each other in time, in days from one date to the other (the time of day does not "
+        "matter). What is the sum of these longest gaps?",
         str(total),
     )
 
@@ -193,8 +194,9 @@ def formula1(years: list[int], one: tuple[str, str], other: tuple[str, str]) -> 
     print("  ", one[1], totals[0], other[1], totals[1])
     return (
         f"Score the Formula One seasons {years[0]} to {years[-1]} again with 25, 18, 15, 12, 10, "
-        "8, 6, 4, 2 and 1 points for the first ten places of every Grand Prix: every race counts, "
-        "with nothing extra for fastest laps, pole positions or anything else. Over these seasons "
+        "8, 6, 4, 2 and 1 points for the first ten places of every Grand Prix, by its official "
+        "classification: every race counts, with nothing extra for fastest laps, pole positions "
+        "or anything else. Over these seasons "
         f"together, how many points more does {one[1]} get than {other[1]}? Give a negative "
         f"number if {other[1]} gets more.",
         str(totals[0] - totals[1]),

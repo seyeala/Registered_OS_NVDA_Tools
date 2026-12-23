@@ -27,20 +27,21 @@ cases:
     input: 'Look at the Python packages werkzeug, pyyaml and zipp on PyPI. For each, take the final
       releases (version numbers made only of digits and dots, so no alpha, beta, rc, dev or post releases;
       withdrawn (yanked) ones count) whose first file was uploaded from 2018-01-01 to 2022-12-31,
-      dates in UTC. Find the longest gap in days between two releases that follow each other in time.
-      What is the sum of these longest gaps? Use the tools for every fact and do the arithmetic with
-      code; do not guess. End with one line: ANSWER: <value>'
+      dates in UTC. Find the longest gap between two releases that follow each other in time, in days
+      from one date to the other (the time of day does not matter). What is the sum of these longest
+      gaps? Use the tools for every fact and do the arithmetic with code; do not guess. End with one
+      line: ANSWER: <value>'
   evaluators:
   - Matches: ANSWER:[\s*`$+]*(?:USD?)?[\s*`$]*916(?![\d,]|\.\d)[^\n]*\s*\Z
 - name: formula1-p
   inputs:
     agent: bench.researcher
     input: 'Score the Formula One seasons 1996 to 1998 again with 25, 18, 15, 12, 10, 8, 6, 4, 2 and
-      1 points for the first ten places of every Grand Prix: every race counts, with nothing extra
-      for fastest laps, pole positions or anything else. Over these seasons together, how many points
-      more does Eddie Irvine get than Heinz-Harald Frentzen? Give a negative number if Heinz-Harald
-      Frentzen gets more. Use the tools for every fact and do the arithmetic with code; do not guess.
-      End with one line: ANSWER: <value>'
+      1 points for the first ten places of every Grand Prix, by its official classification: every
+      race counts, with nothing extra for fastest laps, pole positions or anything else. Over these
+      seasons together, how many points more does Eddie Irvine get than Heinz-Harald Frentzen? Give
+      a negative number if Heinz-Harald Frentzen gets more. Use the tools for every fact and do the
+      arithmetic with code; do not guess. End with one line: ANSWER: <value>'
   evaluators:
   - Matches: ANSWER:[\s*`$+]*(?:USD?)?[\s*`$]*35(?![\d,]|\.\d)[^\n]*\s*\Z
 - name: football-p
