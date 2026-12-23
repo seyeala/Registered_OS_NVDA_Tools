@@ -227,6 +227,32 @@ def football(first: int, last: int) -> tuple[str, str]:
     )
 
 
+def goals(first: int, last: int, *clubs: str) -> tuple[str, str]:
+    total = matches = 0
+    for year in range(first, last + 1):
+        code = f"{year % 100:02}{(year + 1) % 100:02}"
+        for row in csv.DictReader(
+            get(f"https://www.football-data.co.uk/mmz4281/{code}/E0.csv").splitlines()
+        ):
+            if row.get("HomeTeam") in clubs and row["AwayTeam"] in clubs:
+                matches += 1
+                total += int(row["FTHG"]) + int(row["FTAG"])
+    assert matches == len(clubs) * (len(clubs) - 1) * (last - first + 1), (matches, clubs)
+    print("   matches:", matches)
+    names = [CLUBS.get(club, club) for club in clubs]
+    return (
+        f"Take the {last - first + 1} Premier League (England) seasons from "
+        f"{first}-{(first + 1) % 100:02} to {last}-{(last + 1) % 100:02}, and in them only the "
+        f"league matches that {', '.join(names[:-1])} and {names[-1]} played against each other: "
+        "each pair meets twice a season, once at each ground. How many goals were scored in all "
+        "these matches together, by both sides?",
+        str(total),
+    )
+
+
+CLUBS = {"Man United": "Manchester United", "Man City": "Manchester City",
+         "Tottenham": "Tottenham Hotspur", "Newcastle": "Newcastle United"}
+
 D = {
     key.rpartition("_")[2]: (key, name)
     for key, name in (
