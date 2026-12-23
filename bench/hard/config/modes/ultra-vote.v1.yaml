@@ -1,0 +1,21 @@
+# Mode ultra.v1.yaml with its vote on: a question whose first run made at least vote_min_calls tool
+# calls is answered again from the start, until two runs agree (three runs at most).
+id: ultra-vote
+version: 1
+pattern: plan_cover_verify
+# A role may set model_profile to run on another endpoint; see pro.v1.yaml.
+roles:
+  planner:
+    agent: demo.lookup_planner
+  reviewer:
+    agent: demo.reviewer
+review: flagged  # or always, or never
+max_fills: 2  # times the executor may go back to finish or correct the work
+vote: auto
+vote_min_calls: 10
+budgets:
+  request_limit: 100
+  tool_calls_limit: 200
+  total_tokens_limit: 1500000
+overridable: [review, max_fills, vote, vote_min_calls, roles.reviewer.agent]
+status: proposed

@@ -1,5 +1,8 @@
 # Multi-step tool benchmark
 
+**The full report, with the saved runs and how to repeat them, is in
+[results/README.md](results/README.md).** This page describes the task sets.
+
 Compares `standard@1` (one agent) with `pro@1` (plan, execute, review) on questions that need
 several dependent tool calls over a small made-up shop (`shop_tools.py`). Every expected answer
 is computed from the shop's data by `make_tasks.py`, not by a model.
@@ -21,7 +24,7 @@ means per run. Two sets of runs shared the machine at times, so times are approx
 
 | Mode | `tasks.yaml` | Time | Tokens | `tasks_long.yaml` | Time | Tokens |
 |---|---|---|---|---|---|---|
-| `standard@1` | 38/40 | 26 s | 12,990 | 36/40 | 61 s | 51,808 |
+| `standard@1` | 38/40 | 27 s | 12,990 | 36/40 | 61 s | 51,808 |
 | `pro@1` before the reviewer fix | 37/40 | 100 s | 29,381 | 37/40 | 147 s | 54,405 |
 | `pro@1` | 39/40 | 63 s | 17,579 | 39/40 | 91 s | 43,131 |
 
@@ -77,5 +80,11 @@ and endpoint, so times are approximate.
 
 Limits: one model; made-up data; one kind of work, long lookups followed by arithmetic, which is
 what `ultra` was designed for; read-only tools. One of the three paged lists declares `more`, which
-only `ultra` uses, and its share of the gain was not measured. No comparison yet with several
-`standard` runs and a majority vote at a similar cost.
+only `ultra` uses, and its share of the gain was not measured.
+
+### `ultra` with its vote, 2026-12-23
+
+The three questions `ultra` missed at least once, asked again five times each with `vote: auto`
+(mode `ultra-vote@1` in `hard/config`): 14 of 15 right, against 10 of 15 without a vote the day
+before, for 102,331 tokens a run against 50,868. They were chosen because `ultra` missed them, so
+this is no score for `ultra` in general. Details are in the [report](results/README.md).

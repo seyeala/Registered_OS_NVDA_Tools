@@ -79,9 +79,12 @@ benchmark had raised no flag, so its own checks could not have told them apart. 
 - The gate counts the first run's calls, not the plan's entries. One entry can stand for dozens of
   calls: plans of 5 entries took 22 to 38 calls in the benchmark, two of the misses among them.
 - Each run may use the mode's budgets in full, so a voted task can cost up to three times as much.
-- `vote_min_calls: 10` is a first guess, not tuned. Counting votes among the saved answers of the
-  benchmark put the best of three `ultra` runs at 98%, against 95% for one; voting has not been
-  measured live.
+- `vote_min_calls: 10` is a first guess, not tuned.
+- Measured live only on the three questions `ultra` had missed: 14 of 15 right with the vote, 11 of
+  15 for the first runs alone, about twice the tokens of one run. The one miss was a wrong answer
+  given by two runs: a vote cannot catch a mistake the model repeats. Counted from the saved
+  answers of the whole benchmark, a vote would have been right in 97% of cases against 95% for one
+  run. See [the report](../../bench/results/README.md).
 
 ### 2. Choosing endpoints
 
@@ -147,7 +150,7 @@ Built: `AgentDef.skills`, `SkillDef`, `RuntimeConfig.skills`; `ModeDef.endpoints
 | 26 | Endpoint per role, all modes with roles | `pro` runs offline with its reviewer on a second provider, set in the mode and per task; an unlisted profile is refused; a killed worker recovers the task |
 | 27 | Skills, all modes | An agent reads a skill in `single` and `pro`; a path outside the skill's folder is refused |
 | 28 | `more`, the coverage check, pattern and mode `ultra` | Scripted models: a skipped page is caught and filled; a gap never filled fails the task; a clean run calls no reviewer; kill and resume passes |
-| 29 | Benchmark | Section below, recorded in `bench/README.md` |
+| 29 | Benchmark | Section below, recorded in `bench/results` |
 
 26 and 27 are independent of each other and useful without `ultra`. 28 needs 26.
 
@@ -173,8 +176,8 @@ Built: `AgentDef.skills`, `SkillDef`, `RuntimeConfig.skills`; `ModeDef.endpoints
 
 It is 27 points above `standard` (15 needed), above `pro`, and uses about half of `standard`'s
 tokens (twice was allowed). `standard`'s 68% is in the intended range. The result covers long
-read-only lookups with arithmetic, not general tasks; details and limits are in
-[bench/README.md](../../bench/README.md).
+read-only lookups with arithmetic, not general tasks; details, limits and the saved runs are in
+[the report](../../bench/results/README.md).
 
 ## Consequences
 
