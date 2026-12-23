@@ -1,0 +1,244 @@
+% NVDA agentic workflows  |  Self-contained TikZ source
+% Build:  xelatex nvda-ultra-paths.tex
+% JPG:    pdftoppm -singlefile -r 300 -jpeg -jpegopt quality=98 nvda-ultra-paths.pdf nvda-ultra-paths
+% Use the compiled PDF with \includegraphics[width=\linewidth]{nvda-ultra-paths.pdf}.
+% This source uses Inter when installed. It also supports pdfLaTeX.
+%
+% Reference implementation (tool-enabled tasks, defaults plus optional auto vote):
+% https://github.com/seyeala/Registered_OS_NVDA_Tools/tree/9819161bb177b7d0d03d0795ae2403327eb758ab
+%   config/modes/{standard,pro,ultra}.v1.yaml
+%   bench/hard/config/modes/ultra-vote.v1.yaml and docs/adr/0012-ultra-mode.md
+%   src/agent_runtime/patterns/{single,plan_execute_review,plan_cover_verify}.py
+% Single is the "single" pattern of standard@1. The other two modes are proposed.
+% One run of an agent can contain many model requests and tool calls.
+
+\documentclass[tikz,border=0pt]{standalone}
+\usepackage{iftex}
+\ifPDFTeX
+  \usepackage[T1]{fontenc}
+  \usepackage{lmodern,helvet}
+  \renewcommand{\familydefault}{\sfdefault}
+\else
+  \usepackage{fontspec}
+  \IfFontExistsTF{Inter}{\setmainfont{Inter}}{\setmainfont{Latin Modern Sans}}
+\fi
+\usetikzlibrary{arrows.meta,calc}
+
+% ---- Edit the figure text here -------------------------------------------
+\newcommand{\FigureTitle}{NVDA agentic workflows}
+\newcommand{\ScopeText}{The caller selects the mode. Single is the default.}
+\newcommand{\SingleID}{standard@1}
+\newcommand{\ProID}{pro@1}
+\newcommand{\UltraID}{ultra@1}
+\newcommand{\ExecutorText}{Uses tools}
+\newcommand{\ProPlan}{Outlines the steps}
+\newcommand{\UltraPlan}{Lists lookups}
+\newcommand{\ProReview}{Checks every draft}
+\newcommand{\UltraReview}{Flagged runs only}
+\newcommand{\ProLoop}{One revision if requested, then review again}
+\newcommand{\CodeText}{Finds coverage gaps}
+\newcommand{\SingleResult}{Direct answer}
+\newcommand{\SingleDetail}{One agent can make multiple tool calls.}
+\newcommand{\ProResult}{Latest draft}
+\newcommand{\ProDetail}{The final draft can be returned\\without reviewer approval.}
+
+% ---- Color and typography ------------------------------------------------
+\definecolor{Ink}{HTML}{12263C}
+\definecolor{Muted}{HTML}{485F73}
+\definecolor{Rule}{HTML}{CBD6E0}
+\definecolor{Wire}{HTML}{52677D}
+\definecolor{Plan}{HTML}{4E508D}
+\definecolor{Work}{HTML}{1559AD}
+\definecolor{Review}{HTML}{006D62}
+\definecolor{Code}{HTML}{99500D}
+\definecolor{Back}{HTML}{85421B}
+\newcommand{\Size}[1]{\fontsize{#1}{\fpeval{1.22*#1}}\selectfont}
+\newcommand{\Bold}[1]{\Size{#1}\bfseries}
+
+% All coordinates below are in points, measured from the upper left.
+% A stage is 140 pt wide and 52 pt tall. One column per role.
+\def\PlanX{232}  \def\WorkX{398}  \def\CheckX{564}  \def\ReviewX{730}
+\def\ResultX{840}
+\def\SingleY{119}  \def\ProY{206}
+\tikzset{
+  flow/.style={shorten >=1.4pt,draw=Wire,line width=1.45pt,-{Stealth[length=6pt,width=6.5pt]}},
+  back/.style={shorten >=1.4pt,draw=Back,line width=1.3pt,rounded corners=6pt,
+               -{Stealth[length=6pt,width=6.5pt]}},
+  labeltext/.style={font=\Size{12.6},text=Muted,fill=white,inner xsep=6pt},
+  titletext/.style={anchor=west,font=\Bold{11.5},text=Muted},
+  glyph/.style={line cap=round,line join=round,line width=1.55pt},
+}
+% Four small vector symbols. Change the labels independently below.
+\newcommand{\PlanIcon}{%
+  \foreach \yy in {-5,0,5}{
+    \fill (-6,\yy) circle[radius=1.15pt];
+    \draw (-2,\yy) -- (7,\yy);
+  }}
+\newcommand{\WorkIcon}{%
+  \draw (-7,3) -- (-7,7) -- (-3,7) -- (7,-3) -- (3,-7) -- cycle;
+  \draw (0,-4) -- (4,0)  (-7,3) -- (-3,7);}
+\newcommand{\ReviewIcon}{%
+  \draw (-1.8,-1.8) circle[radius=5.6pt];
+  \draw[line width=2.1pt] (2.4,2.4) -- (7,7);}
+\newcommand{\CodeIcon}{%
+  \draw (-4,-4) -- (-8,0) -- (-4,4) (4,-4) -- (8,0) -- (4,4)
+        (1.7,-6.5) -- (-1.7,6.5);}
+
+% ---- Reusable components -------------------------------------------------
+% Draw a role or check at x = #1. Its color (#2) doubles as the anchor name.
+% Arrows attach to the stage edges, so each role can move as a unit.
+\newcommand{\Stage}[5]{%
+  \node[fill=#2!6,draw=#2!55,line width=.95pt,rounded corners=7pt,
+        minimum width=140pt,minimum height=52pt] (#2) at (#1,0) {};
+  \node[font=\Bold{15.6},text=#2] (role) at ({#1+11},-10) {#4};
+  \begin{scope}[shift={($(role.west)+(-14,0)$)},glyph,color=#2] #3 \end{scope}
+  \node[font=\Size{12.8},text=Ink] at (#1,11) {#5};}
+
+\newcommand{\Executor}{\Stage{\WorkX}{Work}{\WorkIcon}{Executor}{\ExecutorText}}
+\newcommand{\Planner}[1]{\Stage{\PlanX}{Plan}{\PlanIcon}{Planner}{#1}}
+\newcommand{\Reviewer}[1]{\Stage{\ReviewX}{Review}{\ReviewIcon}{Reviewer}{#1}}
+\newcommand{\Mode}[2]{%
+  \node[anchor=west,font=\Bold{22.5}] at (25,-9) {#1};
+  \node[anchor=west,font=\Size{13}\ttfamily,text=Muted] at (26,14) {#2};
+  \coordinate (start) at (133,0);
+  \coordinate (out) at ({\ResultX-12},0);
+  \fill[Wire] (start) circle[radius=3.1pt];}
+\newcommand{\Result}[2]{%
+  \node[anchor=west,font=\Bold{15.8}] at (\ResultX,-16) {#1};
+  \node[anchor=north west,align=left,font=\Size{13.2},text=Muted]
+    at (\ResultX,-2) {#2};}
+\newcommand{\ReturnLoop}[1]{%
+  \draw[back] (Review.south) -- (\ReviewX,43) -- (\WorkX,43) -- (Work.south);
+  \node[fill=white,inner xsep=5pt,font=\Size{12.8},text=Back] at ({(\WorkX+\ReviewX)/2},43) {#1};}
+
+% One definition drives ALL FOUR copies of Path A. The first argument
+% is a vertical position, the second is the run label, the last is
+% the unique name of the output coordinate for its connecting arrow.
+\newcommand{\FullRun}[3]{%
+  \begin{scope}[shift={(0,#1)}]
+    \node[font=\Bold{14.6}] at (111,0) {#2};
+    \Planner{\UltraPlan}
+    \Executor
+    \Stage{\CheckX}{Code}{\CodeIcon}{Code check}{\CodeText}
+    \Reviewer{\UltraReview}
+    \draw[flow] (140,0) -- (Plan.west);
+    \draw[flow] (Plan.east) -- (Work.west);
+    \draw[flow] (Work.east) -- (Code.west);
+    \draw[flow] (Code.east) -- (Review.west);
+    \coordinate (#3) at (816,0);
+    \draw[Wire,line width=1.4pt] (Review.east) -- (#3);
+    \draw[Wire,line width=1.35pt,rounded corners=6pt]
+       (Code.north) -- (\CheckX,-43) -- (816,-43)
+       node[midway,labeltext] {No flags} -- (#3);
+    \fill[Wire] (#3) circle[radius=2.25pt];
+    \draw[back] (Review.south) -- (\ReviewX,44) -- (\WorkX,44) -- (Work.south);
+    \draw[Back,line width=1.3pt] (Code.south) -- (\CheckX,44);
+    \fill[Back] (\CheckX,44) circle[radius=2.1pt];
+    \node[fill=white,inner xsep=4pt,font=\Size{11.8},text=Back] at (481,44) {Fill gaps};
+    \node[fill=white,inner xsep=4pt,font=\Size{11.8},text=Back] at (647,44) {Revise if rejected};
+  \end{scope}}
+\newcommand{\PathTitle}[4]{%
+  \node[fill=#1,rounded corners=5pt,minimum size=28pt,font=\Bold{17},text=white]
+       at (85,#2) {#3};
+  \node[anchor=west,font=\Bold{18},text=#1] at (110,#2) {#4};}
+\newcommand{\GateLabel}[3]{%
+  \node[anchor=west,font=\Bold{13.5},text=Work] at (#1,301) {#2};
+  \node[anchor=west,font=\Size{13.1}] at (#1,323) {#3};}
+\newcommand{\CallThreshold}{10}
+\begin{document}
+\begin{tikzpicture}[x=1pt,y=-1pt,text=Ink,inner sep=0pt,outer sep=0pt]
+  \fill[white] (0,0) rectangle (1170,985);
+  \node[anchor=west,font=\Bold{28}] at (24,34) {\FigureTitle};
+  \node[anchor=east,font=\Size{14},text=Muted] at (1145,36) {\ScopeText};
+  \draw[Ink,line width=1.45pt] (25,62) -- (1145,62);
+  \draw[Rule] (25,161) -- (1145,161);
+  % SINGLE: a single run can make many tool calls.
+  \begin{scope}[shift={(0,\SingleY)}]
+    \Mode{Single}{\SingleID}
+    \Executor
+    \draw[flow] (start) -- (Work.west) node[midway,labeltext] {No planner};
+    \draw[flow] (Work.east) -- (out) node[midway,labeltext] {No separate review};
+    \Result{\SingleResult}{\SingleDetail}
+  \end{scope}
+
+  % PRO: every draft is reviewed. Final approval is not required.
+  \begin{scope}[shift={(0,\ProY)}]
+    \Mode{Pro}{\ProID}
+    \Planner{\ProPlan}
+    \Executor
+    \Reviewer{\ProReview}
+    \draw[flow] (start) -- (Plan.west);
+    \draw[flow] (Plan.east) -- (Work.west);
+    \draw[flow] (Work.east) -- (Review.west) node[midway,labeltext] {Draft + tool results};
+    \draw[flow] (Review.east) -- (out);
+    \ReturnLoop{\ProLoop}
+    \Result{\ProResult}{\ProDetail}
+  \end{scope}
+
+
+  % The gate is a policy summary. In auto, run 1 happens BEFORE the
+  % threshold decision, and counts as the first arm if voting proceeds.
+  \draw[Ink,line width=1.45pt] (25,274) -- (1145,274);
+  \node[anchor=west,font=\Bold{23}] at (25,301) {Ultra};
+  \node[anchor=west,font=\Size{13}\ttfamily,text=Muted] at (26,323) {\UltraID};
+  \node[fill=Ink,rounded corners=6pt,minimum width=140pt,minimum height=48pt,
+        text=white,font=\Bold{16}] (gate) at (232,311) {Voting gate};
+  \draw[flow] (118,311) -- (gate.west);
+  \GateLabel{324}{Never (default)}{Use path A.}
+  \GateLabel{480}{Auto}{Use B if run 1 makes at least \CallThreshold{} tool calls. Otherwise use A.}
+  \GateLabel{896}{Always}{Use B regardless of call count.}
+  \draw[Rule] (461,294) -- (461,329) (876,294) -- (876,329);
+  \draw[Wire,line width=1.5pt,rounded corners=6pt] (gate.south) -- (232,348) -- (42,348) -- (42,518);
+  \draw[flow] (42,374) -- (70,374);
+  \fill[Wire] (42,374) circle[radius=2.6pt];
+  \draw[flow] (42,518) -- (70,518);
+  \node[anchor=west,text=Muted,font=\Size{12.6}] at (324,346)
+    {Voting requires read-only tools. If the first answer cannot be compared, Ultra stops after that run.};
+
+  % A: one complete run.
+  \PathTitle{Review}{374}{A}{One Ultra run}
+  \node[anchor=west,font=\Size{13.2},text=Muted] at (324,375)
+     {Each run allows up to two corrections in total for coverage gaps or reviewer rejection.};
+  \FullRun{438}{Run 1}{only}
+  \draw[flow] (only) -- (829,438);
+  \begin{scope}[shift={(0,438)}]
+    \Result{Answer or failure}{Return the answer if checks pass.\\Otherwise report the unresolved issues.}
+  \end{scope}
+  \draw[Rule] (71,494) -- (1145,494);
+
+  % B: execute sequentially with fresh history, up to three attempts.
+  \PathTitle{Work}{518}{B}{Majority vote}
+  \node[anchor=west,font=\Size{13.2},text=Muted] at (324,519)
+    {Auto reuses run 1. Each additional run repeats path A from the beginning with a fresh history.};
+  \FullRun{585}{Run 1}{first}
+  \FullRun{700}{Run 2}{second}
+  \draw[flow] (111,601) -- (111,682);
+  \node[fill=Ink!5,draw=Wire,rounded corners=7pt,line width=1pt,
+       minimum width=131pt,minimum height=64pt,align=center,font=\Bold{14.6}]
+       (compare) at (900,642) {Do the two\\answers match?};
+  \draw[flow,rounded corners=7pt] (first) -| (compare.north);
+  \draw[flow,rounded corners=7pt] (second) -| (compare.south);
+  \draw[flow] (compare.east) -- (1026,642) node[midway,labeltext,text=Review,font=\Bold{12.8}] {Yes};
+  \node[anchor=west,font=\Bold{15},text=Review,align=left] at (1034,642) {Return the\\agreed answer};
+  % Route disagreement around the second output, down to the third run.
+  \draw[flow,rounded corners=7pt] ([xshift=-10pt]compare.south east) -- (955,698) -- (980,698) -- (980,775) -- (111,775) -- (111,825);
+  \node[fill=white,inner xsep=9pt,text=Ink,font=\Bold{13.5}] at (558,775)
+       {No match after two runs. Start a third run.};
+  \FullRun{846}{Run 3}{third}
+  \node[fill=Ink!5,draw=Wire,rounded corners=7pt,line width=1pt,
+       minimum width=131pt,minimum height=64pt,align=center,font=\Bold{14.6}]
+       (majority) at (900,846) {Do any two\\votes match?};
+  \draw[flow] (third) -- (majority.west);
+  \foreach \offset/\verdict/\col in {-24/Yes/Review,24/No/Back}{
+    \draw[flow,rounded corners=4pt] (majority.east) -- (978,846) -- (978,{846+\offset}) -- (1027,{846+\offset});
+    \node[font=\Bold{12.2},fill=white,inner xsep=2pt,text=\col] at (1001,{846+\offset}) {\verdict};}
+  \node[anchor=west,font=\Bold{14},text=Review,align=left] at (1034,822) {Return the\\majority answer};
+  \node[anchor=west,font=\Bold{14},text=Back,align=left] at (1034,870) {Fail with\\no answer};
+
+  \draw[Ink,line width=1.2pt] (25,916) -- (1145,916);
+  \node[anchor=west,font=\Bold{13.2},text=Code] at (25,938) {Coverage gaps};
+  \node[anchor=west,font=\Size{13.2}] at (162,938) {Missing planned lookups, unread pages reported by tools, or unresolved read errors.};
+  \node[anchor=west,font=\Bold{13.2},text=Work] at (25,963) {Valid votes};
+  \node[anchor=west,font=\Size{13.2}] at (162,963) {Only verified, comparable answers count. If two matching votes become impossible, Ultra stops early with no answer.};
+\end{tikzpicture}
+\end{document}
