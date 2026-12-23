@@ -35,7 +35,7 @@ every mode was a wrong answer returned as completed.
 ## Hard set
 
 `hard/` is a second, larger benchmark for `standard@1`, `pro@1` and `ultra@1`: 20 questions over a
-made-up service company, needing about 30 to 45 calls each. It was written after `ultra` was built
+made-up service company, needing between about 20 and 50 calls each. It was written after `ultra` was built
 and before `ultra` had run on any real model.
 
 - **Final set** `tasks_hard.yaml`, and a **pilot set** `tasks_pilot.yaml` with the same kinds of
@@ -85,6 +85,7 @@ only `ultra` uses, and its share of the gain was not measured.
 ### `ultra` with its vote, 2026-12-23
 
 The three questions `ultra` missed at least once, asked again five times each with `vote: auto`
-(mode `ultra-vote@1` in `hard/config`): 14 of 15 right, against 10 of 15 without a vote the day
-before, for 102,331 tokens a run against 50,868. They were chosen because `ultra` missed them, so
-this is no score for `ultra` in general. Details are in the [report](results/README.md).
+(mode `ultra-vote@1` in `hard/config`): 14 of 15 right, against 11 of 15 for the first
+runs alone, and 10 of 15 without a vote the day before. A run took 102,331 tokens against 50,868.
+They were chosen because `ultra` missed them, and there are too few runs to prove that voting helps,
+so this is no score for `ultra` in general. Details are in the [report](results/README.md).

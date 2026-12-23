@@ -1,15 +1,17 @@
 # Benchmark report: `standard`, `pro` and `ultra`
 
-What was tested on 2026-12-22 and 23, what came out, and how to do it again. The answers of all 595
-runs are saved here, so every number below can be rebuilt without a model, a key or a network.
+What was tested on 2026-12-22 and 23, what came out, and how to do it again. The answers of the 595
+runs reported here are saved, so every table can be rebuilt without a model or a key. Runs that were
+left out are listed under [Limits](#limits).
 
 ## In short
 
 - On 20 hard lookup questions, 5 runs each, `ultra` got 95 of 100 right, `pro` 73 and `standard`
   68, and `ultra` used the fewest tokens.
 - `pro` was not shown to be better than `standard`: its 5 points are within chance.
-- Asked again with its vote on, `ultra` got 14 of 15 right on the three questions it had missed,
-  against 10 of 15 before, for about twice the tokens.
+- With its vote on, `ultra` got 14 of 15 right on the three questions it had missed before. The first
+  run alone got 11 of those 15, so the vote added 3, for about twice the tokens. That is promising,
+  but too few runs to prove that voting helps.
 - This is one model, made-up data and one kind of work. It says nothing about general tasks.
 
 ## What was tested
@@ -21,7 +23,7 @@ the same model and tools?
 |---|---|
 | `standard@1` | One agent with tools. |
 | `pro@1` | A planner, the same agent, then a reviewer that may send the work back. |
-| `ultra@1` | A planner lists the lookups, the agent works, code checks that nothing was skipped, and a reviewer runs only when something was flagged ([ADR-0012](../../docs/adr/0012-ultra-mode.md)). |
+| `ultra@1` | A planner lists the lookups, the agent works, code checks that each planned kind of lookup was made often enough and that lists which declare more pages were read to the end, and a reviewer runs only when something was flagged ([ADR-0012](../../docs/adr/0012-ultra-mode.md)). |
 | `ultra` with its vote | All of `ultra` again from the start until two runs agree, three runs at most. |
 
 | Set | Questions | Runs of each | Purpose |
@@ -39,14 +41,17 @@ A hard question looks like this (`weight-2`, right answer 53.65):
 > line: ANSWER: <value>
 
 The agent has nine small tools, such as `list_work_orders`, `get_part` and `calculate`
-(`bench/hard/service_tools.py`), and needs about 30 to 45 calls. It has to read every page of the
+(`bench/hard/service_tools.py`), and needs between about 20 and 50 calls, depending on the question. It has to read every page of the
 lists and leave out work orders that were replaced. The data is random but fixed by a seed.
 
-**Scoring.** The right answers are computed from the data by code, twice in two ways that must
-agree (`make_hard_tasks.py`). An answer counts when its last line is `ANSWER:` and the right value.
+**Scoring.** The right answers are computed from the data by code. For the hard and pilot sets this is
+done a second time by separate code that uses only the agent's tools, and the two must agree
+(`make_hard_tasks.py`). The second calculation of costs and weights was added after the runs; it
+changed no answer. The two smaller sets are computed once (`bench/make_tasks.py`). An answer counts when its last line is `ANSWER:` and the right value.
 No model judges anything.
 
-**Fairness.** All modes had the same model, tools and budgets. The rule for keeping `ultra` was
+**Fairness.** All modes had the same model, tools and budgets; with the vote, each of the up to
+three runs has that budget. The rule for keeping `ultra` was
 written before the hard set was run (ADR-0012), and no mode was changed after seeing it. The vote
 was added later, because of what `ultra` missed.
 
@@ -152,11 +157,13 @@ per run; `before` and `after` refer to the reviewer fix, which does not touch `s
 
 - **`ultra` against the others.** The five runs of a question are not independent, so p compares
   the modes question by question (paired sign-flip test, two-sided).
+- **The 95% intervals** (Wilson) treat every run as independent, so they are somewhat too narrow.
 - **The estimate of the vote** takes every three of the five saved answers to a question. It
   predicted no wrong answer for `ultra`. The live test had one: `weight-2`, try 1, where 37.35 came
   up twice. A vote cannot catch a mistake that the model repeats.
 - **The live vote.** The first run alone was right in 11 of 15, the vote in 14: it corrected three
-  answers, missed one and spoiled none. The three questions were chosen because `ultra` had missed
+  answers, missed one and spoiled none. Three corrections against none could still be chance
+  (sign test, p = 0.25). The three questions were chosen because `ultra` had missed
   them, so 14 of 15 is not a score for `ultra` in general, and part of the gain over 10 of 15 is
   expected when missed questions are simply asked again.
 
@@ -170,12 +177,17 @@ per run; `before` and `after` refer to the reviewer fix, which does not touch `s
 - Several runs shared one machine and one rate-limited endpoint, so times are approximate.
 - Two misses in `hard`, one of `standard` and one of `pro`, gave the right value without the
   `ANSWER:` line.
-- Not saved here: a trial of the benchmark (16 runs), 40 runs of a `pro` variant that was dropped,
-  the answers above their last line, and the agents' tool calls.
+- Runs left out, all on `bench/tasks.yaml`: a first trial (8 runs each, `standard` 7 right and `pro`
+  7 right), and 40 runs of a `pro` variant in which a checker looks every fact up again
+  (`execute_verify`). **That variant got 40 of 40 right**, with 33,610 tokens and 70 s a run. It was
+  dropped to keep one version of `pro`, before its score was known, not because it did badly. It was
+  never run on the long or hard sets, and `pro` after its fix got 39 of 40 on this set, so whether it
+  is better is open.
+- Not saved here: the answers above their last line, and the agents' tool calls.
 
 ## Do it again
 
-### Rebuild the tables (no key, no network, seconds)
+### Rebuild the tables (no key, seconds; only `uv sync` needs a network)
 
     uv sync
     uv run python bench/results/report.py
@@ -186,7 +198,8 @@ per run; `before` and `after` refer to the reviewer fix, which does not touch `s
 
     PYTHONPATH=bench/hard uv run python bench/hard/make_hard_tasks.py
     PYTHONPATH=bench/hard BENCH_HARD_SEED=7 uv run python bench/hard/make_hard_tasks.py
-    git diff --exit-code bench/hard
+    uv run python bench/make_tasks.py
+    git diff --exit-code bench
 
 ### Ask the model again (needs a key, costs tokens)
 
@@ -210,10 +223,15 @@ Set `NVIDIA_API_KEY`, `NVIDIA_BASE_URL` (`https://integrate.api.nvidia.com/v1`) 
     # the two smaller sets
     PYTHONPATH=bench uv run python scripts/eval_modes.py --config bench/config \
         --tasks bench/tasks_long.yaml --modes standard@1 pro@1 --repeat 5 --timeout 900 --log long.jsonl
+    PYTHONPATH=bench uv run python scripts/eval_modes.py --config bench/config \
+        --tasks bench/tasks.yaml --modes standard@1 pro@1 --repeat 5 --timeout 900 --log multistep.jsonl
 
     uv run python bench/hard/score.py ultra.jsonl vote.jsonl
 
-On Windows set `PYTHONPATH` as an environment variable first. The scores will not come out exactly
+On Windows set `PYTHONPATH` as an environment variable first, and `BENCH_HARD_SEED=7` for the pilot
+only: with the wrong seed the questions are asked over other data and right answers count as wrong.
+
+The scores will not come out exactly
 the same: the model's answers vary from run to run, and the hosted model may change.
 
 ### The code that was run
@@ -223,7 +241,7 @@ the same: the model's answers vary from run to run, and the hosted model may cha
 | `multistep-before`, `long-before` | `7a5992a`, with `bench/` of `6a21dc4` |
 | `multistep-after`, `long-after` | `decc989`, with `bench/` of `6a21dc4` |
 | `pilot`, `hard` | `d2baa39` |
-| `vote` | `820cbfe`, with `vote: auto` added to `bench/hard/config/modes/ultra.v1.yaml` |
+| `vote` | `820cbfe`, with `vote: auto` added to `bench/hard/config/modes/ultra.v1.yaml`; the questions are those of `tasks_missed.yaml`, saved in a later commit |
 
 The vote therefore appears as `ultra@1` in the saved runs; `ultra-vote@1` is the same mode with
 that line in it. All ran on Python 3.12 on Windows with the versions in `uv.lock`.

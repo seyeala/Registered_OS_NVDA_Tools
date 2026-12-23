@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import sys
 from decimal import Decimal as D
+from fractions import Fraction
 from pathlib import Path
 
 import service_tools as t
@@ -87,6 +88,18 @@ def solve(site: str) -> list[tuple[str, dict, D]]:
     return out
 
 
+def by_hand(v: dict) -> tuple[Fraction, Fraction]:
+    """The cost before credits and the parts' weight of a work order, from the tools alone."""
+    grade, hours = v["labour"]["grade"], v["labour"]["hours"]
+    cost, weight = Fraction(t.labour_rate(grade)["usd_per_hour"]) * Fraction(hours), Fraction(0)
+    for used in v["parts"]:
+        part, count = t.get_part(used["part_no"]), used["quantity"]
+        dollars = Fraction(t.usd_rate(part["currency"], v["opened"][:7])["usd_per_unit"])
+        cost += count * Fraction(part["price"]) * dollars
+        weight += count * Fraction(part["weight_kg"])
+    return cost, weight
+
+
 def tasks() -> dict[str, tuple[str, str]]:
     out: dict[str, tuple[str, str]] = {}
     for n, (site, info) in enumerate(t.SITES.items(), 1):
@@ -95,7 +108,8 @@ def tasks() -> dict[str, tuple[str, str]]:
         assert [o for o, _ in mine] == [o for o, _, _ in by_tools]
 
         net = sum((gross(v) - credit(o) for o, v in mine), D(0))
-        assert net == sum((gross(v) - back for _, v, back in by_tools), D(0))
+        again = {o: by_hand(v) for o, v, _ in by_tools}
+        assert Fraction(net) == sum(again[o][0] - Fraction(back) for o, _, back in by_tools)
         out[f"net-cost-{n}"] = (
             f"What is the total net cost of the closed work orders at {where}? {NET}",
             money(net),
@@ -106,6 +120,7 @@ def tasks() -> dict[str, tuple[str, str]]:
              for x in v["parts"]),
             D(0),
         )
+        assert Fraction(weight) == sum(kilos for _, kilos in again.values())
         out[f"weight-{n}"] = (
             f"What is the total weight in kg of the parts used in the closed work orders at "
             f"{where}? Give 2 decimals.",
@@ -114,6 +129,7 @@ def tasks() -> dict[str, tuple[str, str]]:
 
         ranked = sorted(((gross(v), o) for o, v in mine), reverse=True)
         if len(ranked) > 1 and ranked[0][0] - ranked[1][0] > 1:
+            assert ranked[0][1] == max(again, key=lambda o: again[o][0])
             out[f"dearest-{n}"] = (
                 f"Which closed work order at {where} has the highest cost? {GROSS} "
                 "Give the work order id.",
