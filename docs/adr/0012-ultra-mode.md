@@ -1,0 +1,123 @@
+# ADR-0012: Mode `ultra`: a planned, coverage-checked flow, with an endpoint per role and skills
+
+**Status:** Proposed (plan only; nothing here is built)
+**Date:** 2026-12-22
+
+## Context
+
+`bench/` compares the modes on multi-step tool tasks. The errors seen so far are mostly lookups
+that were never made, usually a list's next page. Showing `pro`'s reviewer the tool calls stopped
+its needless revisions, but it has still approved a total built on an unfinished list, with
+`next_page: 2` in the calls it was shown. A model's opinion is a weak check for this; code can
+decide it.
+
+Two recent designs address it, by prompting alone. Neither was tested on the models used here:
+
+- Capability-grounded planning (arXiv 2610.41040): code derives the calls a request needs, and
+  completion is accepted only when supported by results.
+- Typed plans with a light judge (arXiv 2612.17231): a typed plan, cheap checks on every step, a
+  larger model only when something is flagged.
+
+`ultra` takes the typed plan, the code check and the review on demand. It is our own combination,
+so its value has to be measured.
+
+## Decision
+
+### 1. Flow (pattern `plan_cover_verify`)
+
+| Step | Who | What |
+|---|---|---|
+| Plan | planner (model) | From the task and the executor's tool catalog, a typed list of needed lookups: tool, purpose, what each depends on. The planner cannot call tools. |
+| Work | executor (model) | Does the task with its tools. Independent calls may go out in one turn, which the engine already runs in parallel and replays in order. |
+| Cover | code | Flags planned lookups never made, lists left unfinished, and failed calls never retried. |
+| Fill | executor | Gets the exact gaps and finishes the work. At most `max_fills` times (default 2). |
+| Review | reviewer (model) | Runs when `review` says so: `flagged` (default: after any flag, or when evidence was cut), `always` or `never`. Sees the tool calls, as in `pro`. |
+| End | code | Returns the answer. If gaps or a rejection remain, the task **fails with the reasons**; it is never returned as completed. |
+
+A plan may be wrong. The executor may mark a planned lookup as not needed, with a reason; that is
+a flag, so the reviewer sees it. Agents still run one after another.
+
+An unfinished list is found from the tool's entry, not guessed. A new optional field says how a
+result shows there is more:
+
+    - id: shop.list_orders
+      more: {field: next_page, argument: page}   # not null: call again with page=<value>
+
+For MCP servers with several tools, `more` is keyed by tool name. A tool without `more` is checked
+only against the plan.
+
+### 2. Choosing endpoints
+
+Today an agent's `model_profile` picks its endpoint, so using another one for a role means a
+second copy of the agent. A role may now name it, in every mode with roles:
+
+    id: ultra
+    version: 1
+    pattern: plan_cover_verify
+    roles:
+      planner:  {agent: demo.planner,  model_profile: nvidia-catalog/chat}
+      executor: {}                          # the task's own agent and endpoint
+      reviewer: {agent: demo.reviewer, model_profile: deepseek/chat}
+    review: flagged
+    max_fills: 2
+    overridable: [review, max_fills, roles.planner.model_profile, roles.reviewer.model_profile]
+    status: proposed
+
+or per task, where the mode allows it: `roles.reviewer.model_profile=deepseek/chat`.
+
+- A new endpoint is one entry in `providers.yaml`; its URL, model and key stay in env vars.
+- Durable engines need every agent built before launch. The worker builds one variant per agent
+  and profile used by a mode, plus those listed in a new `endpoints` list of the mode. A task
+  asking for any other profile is refused at submission.
+- A role on another provider sends it the task and the tool results. `access_class` is recorded.
+
+### 3. Tools, MCP servers and skills
+
+These belong to the agent, so every mode gets them and none needs its own copy.
+
+| To add | Do this | Status |
+|---|---|---|
+| Python tool | entry in `tools.yaml`, id in the agent's `tools` | works today |
+| MCP server | the same, `kind: mcp` (stdio, http, sse) | works today |
+| NVIDIA retrieval, file tools | the same, their `kind` | works today |
+| Skill | folder `config/skills/<id>/SKILL.md`, id in the agent's new `skills` list | **new** |
+
+A skill is instructions and reference files. The agent sees each skill's name and description, and
+reads the rest through a `read_skill` tool when it needs it. A skill grants no permission: scripts
+in it do not run, and a tool it mentions must still be in the agent's `tools`. The existing rule
+stays: a mode may narrow the task agent's tools, never widen them.
+
+### 4. Contract changes
+
+`ToolEntry.more`; `AgentDef.skills`; `ModeDef.endpoints`, `review` and `max_fills`; a checked
+`model_profile` in `ModeDef.roles`. All are optional, so existing configurations load unchanged.
+
+## Work packages
+
+| WP | Content | Done when |
+|---|---|---|
+| 26 | Endpoint per role, all modes with roles | `pro` runs offline with its reviewer on a second provider, set in the mode and per task; an unlisted profile is refused; a killed worker recovers the task |
+| 27 | Skills, all modes | An agent reads a skill in `single` and `pro`; a path outside the skill's folder is refused |
+| 28 | `more`, the coverage check, pattern and mode `ultra` | Scripted models: a skipped page is caught and filled; a gap never filled fails the task; a clean run calls no reviewer; kill and resume passes |
+| 29 | Benchmark | Section below, recorded in `docs/eval` |
+
+26 and 27 are independent of each other and useful without `ultra`. 28 needs 26.
+
+## Proving it
+
+- Compare `standard@1`, `pro@1` and `ultra@1` on one model with equal budgets.
+- Use a new task set, written before `ultra` is tuned and not used for tuning, on which `standard`
+  gets 60 to 85% right. The current sets may be too easy to separate the modes. Include tools
+  with no `more` entry, so the result does not rest on that field alone.
+- At least 100 runs per mode; 40 cannot settle a difference of a few points.
+- **Keep `ultra` if** it is at least 15 points above `standard`, not below `pro`, and uses at most
+  twice `standard`'s tokens. Report wrong answers returned as completed separately.
+- If it misses, leave it `proposed` and keep WP26 and WP27.
+
+## Consequences
+
+- `more` helps only where someone declares it. Without it, coverage is as good as the plan.
+- Failing honestly means `ultra` can complete fewer tasks than `standard` while returning fewer
+  wrong answers.
+- Not included: agents running at the same time, model-written code, automatic mode choice, and
+  self-tuning prompts.
