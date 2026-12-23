@@ -155,6 +155,7 @@ INVALID: list[tuple[type[BaseModel], dict]] = [
     (ProviderProfile, {"id": "p", "adapter": "x", "access_class": "local", "temperature": -1}),
     (RunRecord, {"pattern": "single"}),  # names its mode
     (AgentRecord, {"agent": "a", "reported": "one"}),  # names its model; reported is a list
+    (SkillDef, {"id": "s", "path": "skills/s"}),  # a skill needs a description
     (StepDef, {"id": "a b", "agent": "x"}),  # ids are [A-Za-z0-9_.-]
     (StepDef, {"id": "a", "agent": "x", "schema": "s"}),  # the agent's output_schema is the schema
     (ProviderProfile, {"id": "p", "adapter": "x", "access_class": "free"}),
