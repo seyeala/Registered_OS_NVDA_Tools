@@ -11,10 +11,10 @@ its needless revisions, but it has still approved a total built on an unfinished
 `next_page: 2` in the calls it was shown. A model's opinion is a weak check for this; code can
 decide it.
 
-Two recent designs address it, by prompting alone. Neither was tested on the models used here:
+Two recent designs address it. Their results do not carry over to the models used here:
 
-- Capability-grounded planning (arXiv 2610.41040): code derives the calls a request needs, and
-  completion is accepted only when supported by results.
+- Capability-grounded planning (arXiv 2610.41040): a model states the goals, a classical planner
+  derives the calls from the tool catalog, and code rejects calls that break the plan.
 - Typed plans with a light judge (arXiv 2612.17231): a typed plan, cheap checks on every step, a
   larger model only when something is flagged.
 
