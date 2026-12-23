@@ -9,7 +9,9 @@
 ``$AGENT_RT_WEB_CACHE`` may name a directory: a search or page that succeeded is saved there and
 read from it from then on, so runs that are compared see the same web. Unset, nothing is saved.
 
-``$AGENT_RT_USER_AGENT`` replaces the name ``web.open`` gives itself to sites.
+``$AGENT_RT_USER_AGENT`` replaces the name ``web.open`` gives itself to sites. Set it to a name with
+a way to reach the operator, as in ``my-agent/1.0 (https://example.org/my-agent)``: some sites want
+one, and Wikipedia refuses a program without it.
 
 What these tools return was written by strangers. It is data for the agent, but a model may still
 follow instructions in it, so think twice before giving one agent these tools and tools that
@@ -40,7 +42,7 @@ __all__ = ["AGENT_ENV", "CACHE_ENV", "OPERATIONS", "PART_CHARS", "make_tool"]
 
 CACHE_ENV = "AGENT_RT_WEB_CACHE"
 AGENT_ENV = "AGENT_RT_USER_AGENT"
-USER_AGENT = "agent-runtime/0.1"  # some sites, Wikipedia for one, refuse a program with no name
+USER_AGENT = "agent-runtime/0.1"
 PART_CHARS = 12_000  # characters of a web page one call returns
 SNIPPET_CHARS = 400
 FIND_MATCHES = 20  # places one ``find`` shows
