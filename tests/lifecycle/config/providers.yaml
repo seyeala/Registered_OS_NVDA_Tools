@@ -22,3 +22,11 @@ providers:
         capabilities: [planner]
       - id: picky
         capabilities: [picky]
+
+  # Another endpoint for the reviewer, chosen per task (ADR-0012).
+  - id: scripted_b
+    adapter: scripted
+    access_class: local
+    models:
+      - id: picky
+        capabilities: [picky]

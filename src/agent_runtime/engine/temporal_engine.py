@@ -562,7 +562,8 @@ class TemporalEngine:
         # Agents are built here, from the config, not at import; the unsandboxed workflow
         # uses these same objects.
         _agent_for = patterns.agent_factory(self.config, self)
-        built = [_agent_for(agent_id) for agent_id in self.config.agents]
+        agents = [_agent_for(ref) for ref in self.config.agent_variants()]
+        built = {agent.name: agent for agent in agents}.values()  # refs may share an agent
         self._run(self._start_worker([AgentPlugin(agent) for agent in built]))
 
     async def _start_worker(self, plugins: list[AgentPlugin]) -> None:

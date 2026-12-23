@@ -14,8 +14,10 @@ from .registry import (
     ProviderProfile,
     ResolvedRun,
     RuntimeConfig,
+    SkillDef,
     StepDef,
     ToolEntry,
+    agent_ref,
 )
 from .task import (
     AgentRecord,
@@ -43,6 +45,8 @@ from .workspace import (
 )
 
 __all__ = [
+    "SkillDef",
+    "agent_ref",
     "FINAL_JOB_STATES",
     "WORKSPACE_INTERFACE_VERSION",
     "AciSettings",

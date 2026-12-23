@@ -79,6 +79,7 @@ from agent_runtime.contracts import (
     TaskEngine,
     TaskRequest,
     TaskState,
+    agent_ref,
 )
 
 REPO = Path(__file__).resolve().parents[1]
@@ -177,16 +178,18 @@ class ModelUse:
 
 
 def mode_agents(mode: ModeDef, task_agents: Sequence[str]) -> list[str]:
-    """Agents a mode's runs may use: the tasks' own agents and every agent its roles name."""
-    roles = [spec.get("agent") for spec in mode.roles.values()]
-    return list(dict.fromkeys([*task_agents, *(a for a in roles if isinstance(a, str))]))
+    """Agents a mode's runs may use, as ``agent_ref``: those that play its roles (the task's own
+    agent as the executor, unless the mode names one), run its steps or check them."""
+    uses = [use for agent_id in task_agents for use in mode.agent_uses(agent_id)]
+    return list(dict.fromkeys(agent_ref(*use) for use in uses))
 
 
 def model_uses(mode: ModeDef, task_agents: Sequence[str], cfg: RuntimeConfig) -> list[ModelUse]:
     """Build each agent's model (no network call) to report what will produce the results."""
     uses: list[ModelUse] = []
+    variants = cfg.agent_variants()
     for agent_id in mode_agents(mode, task_agents):
-        agent = cfg.agents.get(agent_id)
+        agent = variants.get(agent_id)
         if agent is None:
             continue  # its tasks fail, and the run says why
         provider = cfg.providers[agent.model_profile.partition("/")[0]]

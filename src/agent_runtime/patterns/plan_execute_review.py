@@ -40,7 +40,7 @@ from typing import Any
 from pydantic_ai.messages import ToolCallPart, ToolReturnPart
 
 from agent_runtime.contracts import AgentFactory, ConfigError, ResolvedRun
-from agent_runtime.patterns import register, run_agent
+from agent_runtime.patterns import register, role_agent, run_agent
 
 APPROVE = "APPROVE"
 REVISE = "REVISE"
@@ -92,15 +92,6 @@ def _structured_verdict(reply: str) -> tuple[bool, str] | None:
 
 def _role(run: ResolvedRun, name: str) -> dict[str, Any]:
     return run.mode.roles.get(name, {})
-
-
-def _role_agent(run: ResolvedRun, name: str, default: str | None = None) -> str:
-    agent_id = _role(run, name).get("agent", default)
-    if not agent_id:
-        raise ConfigError(
-            f"pattern 'plan_execute_review' needs roles.{name}.agent in mode {run.mode.id!r}"
-        )
-    return agent_id
 
 
 def _whole_number(name: str, value: Any) -> int:
@@ -180,16 +171,16 @@ def _revise_prompt(task: str, plan: str, draft: str, feedback: str) -> str:
 def check(run: ResolvedRun) -> None:
     """Raise ConfigError unless the mode names a planner and a reviewer and ``review_rounds``
     is valid."""
-    _role_agent(run, "planner")
-    _role_agent(run, "reviewer")
+    role_agent(run, "planner")
+    role_agent(run, "reviewer")
     review_rounds(run)
 
 
 @register("plan_execute_review", check=check)
 async def plan_execute_review(run: ResolvedRun, agent_for: AgentFactory) -> str:
-    planner = agent_for(_role_agent(run, "planner"))
-    executor = agent_for(_role_agent(run, "executor", default=run.agent.id))
-    reviewer = agent_for(_role_agent(run, "reviewer"))
+    planner = agent_for(role_agent(run, "planner"))
+    executor = agent_for(role_agent(run, "executor", default=run.agent.id))
+    reviewer = agent_for(role_agent(run, "reviewer"))
     rounds = review_rounds(run)
 
     plan = await run_agent(planner, run.input)

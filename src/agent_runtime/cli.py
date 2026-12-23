@@ -52,15 +52,37 @@ def worker_cmd() -> None:
     engine.serve(eng, ready=lambda: typer.echo(json.dumps({"worker": "ready"}), err=True))
 
 
+def _setting(text: str) -> tuple[str, Any]:
+    """``name=value``, with the value read as JSON when it is JSON and as text otherwise."""
+    name, sep, value = text.partition("=")
+    if not sep or not name:
+        raise typer.BadParameter(f"{text!r} must look like name=value", param_hint="--set")
+    try:
+        return name, json.loads(value)
+    except ValueError:
+        return name, value
+
+
 @app.command()
 def create(
     agent: Annotated[str, typer.Option(help="Agent id, e.g. demo.assistant")],
     input: Annotated[str, typer.Option(help="Task input text")],
     mode: Annotated[str, typer.Option(help="Mode id")] = "standard",
     key: Annotated[str | None, typer.Option(help="Idempotency key")] = None,
+    settings: Annotated[
+        list[str] | None,
+        typer.Option(
+            "--set",
+            help="Mode setting for this task as name=value, e.g. review_rounds=2 or "
+            "roles.reviewer.model_profile=PROVIDER/chat. Repeat for more.",
+        ),
+    ] = None,
 ) -> None:
     """Submit a task; prints its status immediately."""
-    request = TaskRequest(agent=agent, input=input, mode=mode, idempotency_key=key)
+    overrides = dict(_setting(text) for text in settings or [])
+    request = TaskRequest(
+        agent=agent, input=input, mode=mode, idempotency_key=key, overrides=overrides
+    )
     _run(lambda cfg, eng: api.create(request, config=cfg, engine=eng))
 
 

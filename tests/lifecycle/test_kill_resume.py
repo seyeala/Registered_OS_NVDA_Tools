@@ -193,12 +193,17 @@ def test_kill_and_resume_masked(env: Env, client: tuple[RuntimeConfig, TaskEngin
     assert env.masked_counts(second) == [1, 2]
 
 
-def test_kill_and_resume_pro_mode(env: Env, client: tuple[RuntimeConfig, TaskEngine]) -> None:
+@pytest.mark.parametrize("endpoint", [None, "scripted_b/picky"])
+def test_kill_and_resume_pro_mode(
+    env: Env, client: tuple[RuntimeConfig, TaskEngine], endpoint: str | None
+) -> None:
     """WP11: a multi-agent task recovers too. Planner, executor and reviewer run one after
-    another in one workflow; the worker dies during the executor's second run (the revision)."""
+    another in one workflow; the worker dies during the executor's second run (the revision).
+    ADR-0012: so does a task that chose another endpoint for its reviewer."""
     cfg, eng = client
     first = env.start_worker()
-    request = TaskRequest(agent="test.counter", input="go", mode="pro")
+    overrides = {"roles.reviewer.model_profile": endpoint} if endpoint else {}
+    request = TaskRequest(agent="test.counter", input="go", mode="pro", overrides=overrides)
     task = api.create(request, config=cfg, engine=eng)
     assert task.mode == "pro@1"
 
@@ -225,6 +230,9 @@ def test_kill_and_resume_pro_mode(env: Env, client: tuple[RuntimeConfig, TaskEng
     # twice for executor and reviewer.
     assert result.usage["requests"] == 1 + 4 + 1 + 4 + 1
     assert result.usage["tool_calls"] == 6
+    reviewer = f"test.reviewer[{endpoint}]" if endpoint else "test.reviewer"
+    assert result.record is not None
+    assert [a.agent for a in result.record.agents] == ["test.planner", "test.counter", reviewer]
 
 
 def test_kill_and_resume_workflow(env: Env, client: tuple[RuntimeConfig, TaskEngine]) -> None:

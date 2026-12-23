@@ -52,6 +52,7 @@ from agent_runtime.contracts import (
     RunRecord,
     RuntimeConfig,
     TaskEngine,
+    agent_ref,
 )
 from agent_runtime.patterns import gate
 
@@ -70,6 +71,7 @@ __all__ = [
     "limits_for",
     "names",
     "register",
+    "role_agent",
     "run_agent",
     "run_agent_output",
     "run_record",
@@ -148,7 +150,7 @@ def check(run: ResolvedRun) -> None:
 
 
 def agent_factory(config: RuntimeConfig, engine: TaskEngine) -> AgentFactory:
-    """Build every agent now and return a lookup by agent id.
+    """Build every agent now and return a lookup by agent id or ``agent_ref``.
 
     Call this before the engine launches: durable engines register agents at construction.
     """
@@ -161,6 +163,18 @@ def agent_factory(config: RuntimeConfig, engine: TaskEngine) -> AgentFactory:
             raise ConfigError(f"unknown agent {agent_id!r}; known: {sorted(built)}") from None
 
     return factory
+
+
+def role_agent(run: ResolvedRun, role: str, default: str | None = None) -> str:
+    """The ``agent_ref`` of the agent that plays ``role``: the role's ``agent``, else
+    ``default``, on the role's ``model_profile`` if it sets one (ADR-0012)."""
+    spec = run.mode.roles.get(role, {})
+    agent_id = spec.get("agent", default)
+    if not isinstance(agent_id, str) or not agent_id:
+        raise ConfigError(
+            f"pattern {run.mode.pattern!r} needs roles.{role}.agent in mode {run.mode.id!r}"
+        )
+    return agent_ref(agent_id, spec.get("model_profile"))
 
 
 @contextmanager

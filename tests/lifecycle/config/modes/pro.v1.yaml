@@ -9,4 +9,6 @@ roles:
   reviewer:
     agent: test.reviewer
     rounds: 1
+endpoints: [scripted_b/picky]
+overridable: [roles.reviewer.model_profile]
 status: proposed

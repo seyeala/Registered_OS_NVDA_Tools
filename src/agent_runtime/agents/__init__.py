@@ -18,7 +18,9 @@ from agent_runtime.contracts import AgentDef, ConfigError, RuntimeConfig, TaskEn
 __all__ = ["build", "build_all"]
 
 
-def build(agent_def: AgentDef, config: RuntimeConfig, engine: TaskEngine) -> Agent[None, Any]:
+def build(
+    agent_def: AgentDef, config: RuntimeConfig, engine: TaskEngine, name: str | None = None
+) -> Agent[None, Any]:
     """The agent for ``agent_def``. Context management (``agents.context``) is built into
     every agent and stays inactive unless the task's mode turns it on.
 
@@ -26,20 +28,29 @@ def build(agent_def: AgentDef, config: RuntimeConfig, engine: TaskEngine) -> Age
     (ADR-0011 layer 4); Pydantic AI sends an invalid output back to the model to fix, and
     the run fails with the validation error once the model's output retries are spent.
 
+    ``name`` is the agent's name if not its id (``agent_ref``, ADR-0012). An agent with
+    ``skills`` is told of them and gets the ``read_skill`` tool (``tools.skills``).
+
     With ``$AGENT_RT_OTEL`` set, the agent's runs, model requests and tool calls are exported
     as OpenTelemetry spans (``agents.telemetry``).
     """
     model = models.build(agent_def.model_profile, config)
+    skills = tools.agent_skills(agent_def, config)
     agent: Agent[None, Any] = Agent(
         model,
         # The profile's sampling settings, where the model sends them (WP25); patterns record
         # them with the task (``patterns.run_record``).
         model_settings=models.sampling_settings(agent_def.model_profile, config, model) or None,
         output_type=_output_type(agent_def, config),
-        name=agent_def.id,  # must be unique and stable: durable engines key steps on it
-        instructions=[agent_def.instructions, context.notes_instruction],
+        name=name or agent_def.id,  # must be unique and stable: durable engines key steps on it
+        instructions=[
+            agent_def.instructions,
+            *([tools.skills.instructions(skills)] if skills else []),
+            context.notes_instruction,
+        ],
         toolsets=[
             *tools.build_toolsets(agent_def, config, engine.checkpoint),
+            *([tools.skills_toolset(skills)] if skills else []),
             context.notes_toolset(),
         ],
         # Masking first: the durability capabilities then see the history that is sent.
@@ -63,5 +74,12 @@ def _output_type(agent_def: AgentDef, config: RuntimeConfig) -> Any:
 
 
 def build_all(config: RuntimeConfig, engine: TaskEngine) -> dict[str, Agent[Any, Any]]:
-    """Construct every configured agent once."""
-    return {agent_id: build(defn, config, engine) for agent_id, defn in config.agents.items()}
+    """Construct every agent a task may run once, by ``agent_ref``: every configured agent, and
+    those the modes run on another endpoint (``RuntimeConfig.agent_variants``)."""
+    built = {agent_id: build(defn, config, engine) for agent_id, defn in config.agents.items()}
+    for ref, defn in config.agent_variants().items():
+        if ref in built:
+            continue
+        own = config.agents[defn.id].model_profile == defn.model_profile
+        built[ref] = built[defn.id] if own else build(defn, config, engine, name=ref)
+    return built

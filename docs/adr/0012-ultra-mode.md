@@ -1,6 +1,6 @@
 # ADR-0012: Mode `ultra`: a planned, coverage-checked flow, with an endpoint per role and skills
 
-**Status:** Proposed (plan only; nothing here is built)
+**Status:** Proposed. Built: endpoints and skills (WP26, WP27). Not built: `ultra` itself (WP28, WP29)
 **Date:** 2026-12-22
 
 ## Context
@@ -63,13 +63,22 @@ second copy of the agent. A role may now name it, in every mode with roles:
     overridable: [review, max_fills, roles.planner.model_profile, roles.reviewer.model_profile]
     status: proposed
 
-or per task, where the mode allows it: `roles.reviewer.model_profile=deepseek/chat`.
+or per task, where the mode allows it:
+
+    agent-rt create --agent demo.assistant --input "..." --mode ultra \
+        --set roles.reviewer.model_profile=deepseek/chat
+
+As built (WP26): `endpoints` lists what a task may choose. Pattern `single` honours
+`roles.executor` too, so `standard` can set its endpoint the same way. A workflow step has
+`model_profile` and a gate `checker_model_profile`, set in the mode only. The agent runs, and
+appears in the task's record, as `demo.reviewer[deepseek/chat]`.
 
 - A new endpoint is one entry in `providers.yaml`; its URL, model and key stay in env vars.
 - Durable engines need every agent built before launch. The worker builds one variant per agent
   and profile used by a mode, plus those listed in a new `endpoints` list of the mode. A task
   asking for any other profile is refused at submission.
-- A role on another provider sends it the task and the tool results. `access_class` is recorded.
+- A worker needs the env vars of every endpoint its modes name when it starts.
+- A role on another provider sends it the task and the tool results.
 
 ### 3. Tools, MCP servers and skills
 
@@ -89,8 +98,9 @@ stays: a mode may narrow the task agent's tools, never widen them.
 
 ### 4. Contract changes
 
-`ToolEntry.more`; `AgentDef.skills`; `ModeDef.endpoints`, `review` and `max_fills`; a checked
-`model_profile` in `ModeDef.roles`. All are optional, so existing configurations load unchanged.
+Built: `AgentDef.skills`, `SkillDef`, `RuntimeConfig.skills`; `ModeDef.endpoints`; a checked
+`model_profile` in `ModeDef.roles`; `StepDef.model_profile`; `GateSettings.checker_model_profile`;
+`agent_ref`. With `ultra`: `ToolEntry.more`, `ModeDef.review` and `max_fills`. All are optional, so existing configurations load unchanged.
 
 ## Work packages
 

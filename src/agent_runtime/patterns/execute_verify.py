@@ -36,8 +36,21 @@ from typing import Any, Literal
 
 from pydantic import BaseModel
 
-from agent_runtime.contracts import AgentFactory, ConfigError, GateSettings, ResolvedRun
-from agent_runtime.patterns import escalate, gate_step, register, run_agent, run_agent_output
+from agent_runtime.contracts import (
+    AgentFactory,
+    ConfigError,
+    GateSettings,
+    ResolvedRun,
+    agent_ref,
+)
+from agent_runtime.patterns import (
+    escalate,
+    gate_step,
+    register,
+    role_agent,
+    run_agent,
+    run_agent_output,
+)
 from agent_runtime.patterns import gate as gate_io
 
 __all__ = [
@@ -77,10 +90,7 @@ def _gate(run: ResolvedRun) -> GateSettings:
 
 
 def _executor(run: ResolvedRun) -> str:
-    agent_id = run.mode.roles.get("executor", {}).get("agent", run.agent.id)
-    if not isinstance(agent_id, str) or not agent_id:
-        raise ConfigError(f"mode {run.mode.id!r} roles.executor.agent must be an agent id")
-    return agent_id
+    return role_agent(run, "executor", default=run.agent.id)
 
 
 def check(run: ResolvedRun) -> None:
@@ -184,7 +194,9 @@ async def verify(
     the payload of the checks and the commit, and to the escalation call id
     (``escalation-<step>-<n>``).
     """
-    checker = agent_for(gate.checker) if gate.checker is not None else None
+    checker = None
+    if gate.checker is not None:
+        checker = agent_for(agent_ref(gate.checker, gate.checker_model_profile))
     base: dict[str, Any] = {"input": task}
     prefix = ESCALATION_CALL
     if step is not None:

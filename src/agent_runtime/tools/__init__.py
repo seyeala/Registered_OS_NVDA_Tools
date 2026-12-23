@@ -29,6 +29,9 @@ Kind ``aci`` is a file tool confined to one root: a numbered ``read``, a ``searc
 small edits (a line range, a JSON value), each edit followed by an optional check; see
 ``tools/aci.py`` (ADR-0011 layer 3). Its edits are checkpointed.
 
+Skills (ADR-0012) are not registry entries: an agent that lists some gets one ``read_skill``
+tool for them; see ``tools/skills.py``.
+
 Retries: ``ToolEntry.max_retries`` is how many times the model may retry a call that failed
 validation or raised ``ModelRetry`` (pydantic_ai's tool ``max_retries``; its default is 1).
 """
@@ -56,17 +59,20 @@ from pydantic_ai.mcp import MCPToolset
 from pydantic_ai.toolsets import AbstractToolset, FunctionToolset
 
 from agent_runtime.config import resolve_secret
-from agent_runtime.contracts import AgentDef, ConfigError, RuntimeConfig, ToolEntry
-from agent_runtime.tools import aci, nvidia_retrieval
+from agent_runtime.contracts import AgentDef, ConfigError, RuntimeConfig, SkillDef, ToolEntry
+from agent_runtime.tools import aci, nvidia_retrieval, skills
 
 __all__ = [
     "TRACE_ENV",
     "Checkpoint",
     "Loader",
+    "agent_skills",
     "build_toolsets",
     "kinds",
     "register_kind",
     "requires_approval",
+    "skills",
+    "skills_toolset",
 ]
 
 Checkpoint = Callable[[Callable[..., Any]], Callable[..., Any]]
@@ -115,6 +121,20 @@ def build_toolsets(
             raise ConfigError(f"unknown tool kind {entry.kind!r}; valid kinds: {kinds()}")
         out.append(loader(entry, checkpoint))
     return out
+
+
+def agent_skills(agent_def: AgentDef, config: RuntimeConfig) -> dict[str, SkillDef]:
+    """The agent's skills, by id."""
+    unknown = [skill_id for skill_id in agent_def.skills if skill_id not in config.skills]
+    if unknown:
+        raise ConfigError(f"agent {agent_def.id!r} names unknown skills {unknown}")
+    return {skill_id: config.skills[skill_id] for skill_id in agent_def.skills}
+
+
+def skills_toolset(found: dict[str, SkillDef]) -> AbstractToolset[Any]:
+    """The ``read_skill`` tool for these skills. It only reads, so it is traced, not recorded."""
+    entry = ToolEntry(id="agent_runtime.skills", kind="python", effects="read", approval="never")
+    return _function_toolset(entry, traced(skills.make_reader(found), entry))
 
 
 def requires_approval(entry: ToolEntry) -> bool:

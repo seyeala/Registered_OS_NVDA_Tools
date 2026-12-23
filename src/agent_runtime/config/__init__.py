@@ -23,6 +23,7 @@ from agent_runtime.contracts import (
     ModeDef,
     ProviderProfile,
     RuntimeConfig,
+    SkillDef,
     ToolEntry,
 )
 
@@ -142,7 +143,8 @@ def _index[T: BaseModel](
 
 
 def load(directory: str | Path) -> RuntimeConfig:
-    """Read providers.yaml, tools.yaml, agents.yaml and modes/*.yaml from ``directory``.
+    """Read providers.yaml, tools.yaml, agents.yaml, modes/*.yaml and skills/*/SKILL.md from
+    ``directory``.
 
     Raises ConfigError listing every invalid entry, duplicate id and unknown reference.
     Secrets are not resolved here, so loading works offline with no keys set.
@@ -163,6 +165,7 @@ def load(directory: str | Path) -> RuntimeConfig:
         tools=_index(tools, lambda t: t.id, "tool", errors),
         agents=_index(agents, lambda a: a.id, "agent", errors),
         modes=_index(modes, lambda m: f"{m.id}@{m.version}", "mode", errors),
+        skills={skill.id: skill for skill in _skills(root / "skills", errors)},
     )
     for agent in cfg.agents.values():
         if agent.output_schema is not None:
@@ -174,6 +177,9 @@ def load(directory: str | Path) -> RuntimeConfig:
         for tool_id in agent.tools:
             if tool_id not in cfg.tools:
                 errors.append(f"agent {agent.id!r} names unknown tool {tool_id!r}")
+        for skill_id in agent.skills:
+            if skill_id not in cfg.skills:
+                errors.append(f"agent {agent.id!r} names unknown skill {skill_id!r}")
         problem = _check_profile(agent.model_profile, cfg)
         if problem:
             errors.append(f"agent {agent.id!r}: {problem}")
@@ -182,6 +188,7 @@ def load(directory: str | Path) -> RuntimeConfig:
         errors += budget_errors(mode)
         errors += gate_errors(mode, cfg)
         errors += step_errors(mode, cfg)
+        errors += endpoint_errors(mode, cfg)
     for kind, entries in (("provider", cfg.providers), ("tool", cfg.tools)):
         for entry in entries.values():
             if entry.credential_ref:
@@ -194,6 +201,57 @@ def load(directory: str | Path) -> RuntimeConfig:
         listed = "\n  - ".join(errors)
         raise ConfigError(f"invalid configuration in {root}:\n  - {listed}")
     return cfg
+
+
+def _skills(directory: Path, errors: list[str]) -> list[SkillDef]:
+    """The skills under ``directory``: each folder's ``SKILL.md`` starts with YAML front matter
+    (between ``---`` lines) that holds a ``description``. The folder's name is the id."""
+    out: list[SkillDef] = []
+    folders = sorted(p for p in directory.iterdir() if p.is_dir()) if directory.is_dir() else []
+    for folder in folders:
+        path = folder / "SKILL.md"
+        try:
+            text = path.read_text(encoding="utf-8")
+            head = text.split("---", 2)[1] if text.startswith("---") else ""
+            meta = yaml.safe_load(head)
+        except (OSError, UnicodeDecodeError, IndexError, yaml.YAMLError) as exc:
+            errors.append(f"skill {folder.name!r}: cannot read SKILL.md: {type(exc).__name__}")
+            continue
+        description = meta.get("description") if isinstance(meta, dict) else None
+        if not isinstance(description, str) or not description.strip():
+            errors.append(f"skill {folder.name!r}: SKILL.md front matter needs a description")
+            continue
+        out.append(
+            SkillDef(id=folder.name, description=" ".join(description.split()), path=str(folder))
+        )
+    return out
+
+
+def endpoint_errors(mode: ModeDef, cfg: RuntimeConfig) -> list[str]:
+    """Problems with the model profiles ``mode`` names for its roles, steps and checkers, or
+    lists in ``endpoints`` (ADR-0012)."""
+    named: list[tuple[str, Any]] = [("endpoints", profile) for profile in mode.endpoints]
+    named += [
+        (f"role {role!r}", spec["model_profile"])
+        for role, spec in mode.roles.items()
+        if "model_profile" in spec
+    ]
+    for step in mode.steps:
+        named.append((f"step {step.id!r}", step.model_profile))
+        if step.gate is not None:
+            named.append((f"step {step.id!r} gate checker", step.gate.checker_model_profile))
+    if mode.gate is not None:
+        named.append(("gate checker", mode.gate.checker_model_profile))
+    errors: list[str] = []
+    for where, profile in named:
+        if profile is None:
+            continue
+        problem = _check_profile(profile, cfg) if isinstance(profile, str) else (
+            f"model_profile must be text, got {profile!r}"
+        )
+        if problem:
+            errors.append(f"mode '{mode.id}@{mode.version}' {where}: {problem}")
+    return errors
 
 
 def _output_schema(

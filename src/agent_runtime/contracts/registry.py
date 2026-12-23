@@ -84,6 +84,22 @@ class AgentDef(BaseModel):
     # A JSON Schema file (relative to the config directory) the agent's output must match:
     # the agent returns a JSON object, validated before the run ends (ADR-0011 layer 4).
     output_schema: str | None = None
+    # Skill ids: folders under ``skills/`` of the config directory (ADR-0012).
+    skills: list[str] = []
+
+
+class SkillDef(BaseModel):
+    """A skill: a folder with a ``SKILL.md`` whose front matter describes it (ADR-0012)."""
+
+    id: str  # the folder's name
+    description: str
+    path: str  # the folder
+
+
+def agent_ref(agent_id: str, model_profile: str | None = None) -> str:
+    """The name of an agent as one use of it runs: the agent's id, or ``id[profile]`` when the
+    use names a model profile of its own (ADR-0012). ``AgentFactory`` takes it."""
+    return f"{agent_id}[{model_profile}]" if model_profile else agent_id
 
 
 class ContextSettings(BaseModel):
@@ -131,6 +147,7 @@ class GateSettings(BaseModel):
     checks: list[GateCheck] = []
     # Agent id of the checker run after the checks pass; it may have read tools only.
     checker: str | None = None
+    checker_model_profile: str | None = None  # the checker's endpoint, if not its agent's own
     checklist: list[str] = []  # what the checker must confirm
     # Times the executor may revise its output after a failed check or a REVISE verdict.
     max_retries: int = Field(default=2, ge=0)
@@ -153,6 +170,7 @@ class StepDef(BaseModel):
 
     id: str = Field(pattern=r"^[A-Za-z0-9_.-]+$")
     agent: str  # agent id
+    model_profile: str | None = None  # the step's endpoint, if not its agent's own
     goal: str = ""  # what this step must do, added to its prompt
     # Usage limits of this step alone (keys as ModeDef.budgets); empty: the mode's budgets.
     budgets: dict[str, float] = {}
@@ -163,7 +181,12 @@ class ModeDef(BaseModel):
     id: str
     version: int = 1
     pattern: str
+    # Per role: ``agent`` (an agent id), ``model_profile`` (the role's endpoint, if not its
+    # agent's own) and the pattern's settings. Role ``executor`` defaults to the task's agent.
     roles: dict[str, dict[str, Any]] = {}
+    # Model profiles a task may choose for a role whose ``roles.<role>.model_profile`` is
+    # overridable (ADR-0012). The worker builds agents for them when it starts.
+    endpoints: list[str] = []
     budgets: dict[str, float] = {}
     context: ContextSettings = ContextSettings()
     gate: GateSettings | None = None  # used by pattern ``execute_verify``
@@ -174,6 +197,18 @@ class ModeDef(BaseModel):
     escalation: Literal["off", "ask"] = "off"
     overridable: list[str] = []
     status: str = "proposed"
+
+    def agent_uses(self, task_agent: str) -> list[tuple[str, str | None]]:
+        """The ``(agent id, model profile or None)`` pairs a task of ``task_agent`` runs.
+        An override may have put any value in them; ``modes.resolve`` checks it."""
+        executor = {"agent": task_agent, **self.roles.get("executor", {})}
+        specs = [executor, *(spec for role, spec in self.roles.items() if role != "executor")]
+        uses = [(spec["agent"], spec.get("model_profile")) for spec in specs if "agent" in spec]
+        uses += [(step.agent, step.model_profile) for step in self.steps]
+        for gate in [self.gate, *(step.gate for step in self.steps)]:
+            if gate is not None and gate.checker is not None:
+                uses.append((gate.checker, gate.checker_model_profile))
+        return uses
 
 
 class ResolvedRun(BaseModel):
@@ -195,6 +230,33 @@ class RuntimeConfig(BaseModel):
     modes: dict[str, ModeDef]  # keyed "id@version"
     # The loaded ``output_schema`` of each agent that names one, keyed by agent id.
     output_schemas: dict[str, dict[str, Any]] = {}
+    skills: dict[str, SkillDef] = {}
+
+    def agent_variants(self) -> dict[str, AgentDef]:
+        """Every agent a task may run, by ``agent_ref``: each configured agent, and each agent
+        with a model profile that a mode sets for it or lets a task choose (ADR-0012)."""
+        uses: list[tuple[str, str | None]] = []
+        for mode in self.modes.values():
+            for agent_id in self.agents:
+                uses += mode.agent_uses(agent_id)
+            for path in mode.overridable:
+                head, _, rest = path.partition(".")
+                role, _, key = rest.rpartition(".")
+                if head != "roles" or key not in ("agent", "model_profile"):
+                    continue
+                spec = mode.roles.get(role, {})
+                fixed = "agent" in spec and f"roles.{role}.agent" not in mode.overridable
+                profiles = {spec.get("model_profile")}
+                if f"roles.{role}.model_profile" in mode.overridable:
+                    profiles |= set(mode.endpoints)
+                for agent_id in [spec["agent"]] if fixed else self.agents:
+                    uses += [(agent_id, profile) for profile in sorted(filter(None, profiles))]
+        variants = dict(self.agents)
+        for agent_id, profile in uses:
+            if profile:
+                agent = self.agents[agent_id].model_copy(update={"model_profile": profile})
+                variants.setdefault(agent_ref(agent_id, profile), agent)
+        return variants
 
     def mode(self, mode_id: str, version: int | None = None) -> ModeDef:
         """Return a mode by id; without a version, the highest version."""
