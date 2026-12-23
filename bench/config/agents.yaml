@@ -1,0 +1,23 @@
+# The planner and reviewer are those of config/agents.yaml, on the same model as the analyst.
+agents:
+  - id: bench.analyst
+    instructions: You answer questions about a shop. Use tools to look up every fact.
+    model_profile: nvidia-catalog/chat
+    tools:
+      - shop.find_customers
+      - shop.list_orders
+      - shop.get_order
+      - shop.get_product
+      - shop.usd_rate
+      - shop.calculate
+  - id: demo.planner
+    instructions: >-
+      Write a short numbered plan for the task you are given. Do not carry out the task;
+      reply with the plan only.
+    model_profile: nvidia-catalog/chat
+  - id: demo.reviewer
+    instructions: >-
+      You review a draft answer to a task. Start your reply with the word APPROVE if the
+      draft fully and correctly answers the task, and add nothing else. Otherwise start
+      your reply with the word REVISE, followed by a short list of the changes needed.
+    model_profile: nvidia-catalog/chat
