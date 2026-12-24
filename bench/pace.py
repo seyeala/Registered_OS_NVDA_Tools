@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import argparse
 import http.client
+import json
 import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -56,6 +57,16 @@ class Pace:
                 self.wait = self.first
 
 
+def reason(text: bytes) -> str:
+    """The endpoint's own words for a refusal, and nothing else of its answer."""
+    try:
+        data = json.loads(text)
+    except ValueError:
+        return "no reason"
+    found = [data.get(key) for key in ("title", "detail")] if isinstance(data, dict) else []
+    return " / ".join(str(part)[:120] for part in found if part) or "no reason"
+
+
 def serve(
     upstream: str, port: int, pace: Pace, timeout: float, give_up: float
 ) -> ThreadingHTTPServer:
@@ -91,7 +102,7 @@ def serve(
                 if status == 429:
                     print(f"{time.strftime('%H:%M:%S')} refused, {pace.open} others under way, "
                           f"retry-after={answer.getheader('Retry-After')}: "
-                          f"{text[:120].decode(errors='replace')}", flush=True)
+                          f"{reason(text)}", flush=True)
                 if status != 429 or time.monotonic() - started > give_up:
                     break
                 pace.hold()
