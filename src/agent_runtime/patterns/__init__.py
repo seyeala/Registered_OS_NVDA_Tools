@@ -42,7 +42,7 @@ from typing import Any
 
 from pydantic import ValidationError
 from pydantic_ai import RunUsage, UsageLimits, capture_run_messages
-from pydantic_ai.exceptions import OutputRetriesExceeded
+from pydantic_ai.exceptions import AgentRunError, OutputRetriesExceeded
 
 from agent_runtime import agents
 from agent_runtime.agents import context
@@ -66,6 +66,7 @@ __all__ = [
     "Escalate",
     "Step",
     "agent_factory",
+    "budget_left",
     "check",
     "escalate",
     "execute",
@@ -82,6 +83,7 @@ __all__ = [
     "run_record",
     "separate_usage",
     "task_usage",
+    "try_agent",
     "usage_totals",
 ]
 
@@ -252,6 +254,32 @@ async def run_agent(
         agent, prompt, usage_limits=usage_limits, messages=messages, role=role
     )
     return output if isinstance(output, str) else json.dumps(output, ensure_ascii=False)
+
+
+def budget_left(requests: int, share: float) -> bool:
+    """Whether the task may still make ``requests`` model requests and has at least ``share`` of
+    its token limit left."""
+    usage, limits = _usage.get(), _limits.get()
+    if usage is None or limits is None:
+        return True
+    if limits.request_limit is not None and limits.request_limit - usage.requests < requests:
+        return False
+    tokens = limits.total_tokens_limit
+    return tokens is None or tokens - usage.total_tokens >= share * tokens
+
+
+async def try_agent(agent: Any, prompt: str, *, role: str) -> str | None:
+    """``run_agent`` for a step the task can do without: ``None`` when the model or its endpoint
+    failed. Anything else, a cancelled task above all, is raised."""
+    try:
+        return await run_agent(agent, prompt, role=role)
+    except AgentRunError:
+        return None
+    except Exception as exc:
+        # Temporal wraps a model request's error; a cancellation comes as one too.
+        if type(exc).__name__ != "ActivityError" or "Cancelled" in type(exc.__cause__).__name__:
+            raise
+        return None
 
 
 async def run_agent_output(

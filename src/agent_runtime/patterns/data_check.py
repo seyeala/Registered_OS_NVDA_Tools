@@ -6,49 +6,90 @@ the planner says what table the task needs, and
 
 1. **collect**: the executor makes its lookups and hands in only the table, one row per line;
 2. **read again**: the ``reader``, an agent without tools, gets the stored results one by one with
-   the table's row labels, not its values, and copies the values itself. It also names rows the
+   the table's row names, not its values, and copies the values itself. It also names rows the
    table lacks;
 3. **compare** is code: rows whose two readings differ, rows only one of them has, and a table
    shorter than planned;
-4. **look up again**: the executor gets those rows, with both values and the call each came from,
-   opens the results again and settles them. Once, and only when something differed.
+4. **settle**: the executor gets those points by number, looks them up again and answers each.
+   Once, only when there are any, and only listed rows can change.
 
-The executor then does the task from the checked table. This module holds the parts that are code
-and the prompts; ``collect`` runs the steps.
+The executor then does the task from the table, which says which rows are still open. This module
+holds the parts that are code and the prompts; ``collect`` runs the steps. All of it runs in
+workflow code, so it must stay deterministic and quick.
 """
 
 from __future__ import annotations
 
 import re
+import unicodedata
 from collections.abc import Awaitable, Callable, Sequence
 from dataclasses import dataclass, field
+from decimal import Decimal
+from typing import Annotated, Any
 
-from pydantic import BaseModel, Field
+from pydantic import (
+    BaseModel,
+    BeforeValidator,
+    Field,
+    ValidationError,
+    ValidatorFunctionWrapHandler,
+    WrapValidator,
+)
 
 from agent_runtime.patterns.tool_calls import Call
 
-__all__ = ["DataNeed", "Row", "Table", "block", "collect", "doubts", "parse", "readings"]
+__all__ = [
+    "Collected", "DataNeed", "MaybeNeed", "Point", "Row", "Table", "block", "collect", "parse",
+    "points", "readings",
+]
 
-MAX_READS = 40  # results the reader gets, best first
-MAX_DRY_READS = 4  # in a row that gave nothing new, then it stops
+MAX_READS = 120  # results the reader gets, best first
+MAX_FAILED_READS = 3  # in a row, then the second reading ends
 READ_CHARS = 30_000  # of a result per read; a longer one is read in parts
-MAX_DOUBTS = 80  # rows looked up again
+MAX_POINTS = 80  # rows looked up again
+MAX_EXTRA = 20  # of them, rows only the reader has
+MAX_OPEN_SHOWN = 40  # open rows a later prompt lists
 MAX_NOTES_CHARS = 4000  # what the executor says beside the table
 
 Ask = Callable[[str], Awaitable[str]]
+# Like Ask, but None when the request failed.
+Read = Callable[[str], Awaitable[str | None]]
 Key = tuple[str, ...]
+
+
+def _count(value: Any) -> Any:
+    """The first whole number in a text such as "about 240"."""
+    found = re.search(r"\d+", value.replace(",", "")) if isinstance(value, str) else None
+    return int(found[0]) if found else value
 
 
 class DataNeed(BaseModel):
     """The table of values a task needs."""
 
     rows_mean: str = Field(description="What one row is, and which rows the table must have")
-    keys: list[str] = Field(description="The columns that together name one row", min_length=1)
+    keys: list[str] = Field(
+        description="The columns that together name one row: one column for each part of the "
+        "name, such as season, race and driver, never combined",
+        min_length=1,
+    )
     values: list[str] = Field(description="The columns copied from the results", min_length=1)
     value_format: str = Field(
         description="How to write a value, and what to write when a row has none, such as 0"
     )
-    rows: int = Field(description="How many rows the complete table has, as well as you can tell")
+    rows: Annotated[int, BeforeValidator(_count)] = Field(
+        description="How many rows the complete table has, as well as you can tell"
+    )
+
+
+def _or_none(value: Any, handler: ValidatorFunctionWrapHandler) -> Any:
+    try:
+        return handler(value)
+    except ValidationError:
+        return None
+
+
+# A description that is not valid counts as none: it is optional, and the plan is worth keeping.
+MaybeNeed = Annotated[DataNeed | None, WrapValidator(_or_none)]
 
 
 @dataclass
@@ -62,59 +103,55 @@ class Table:
     """Rows by comparable key, in the order given."""
 
     rows: dict[Key, Row] = field(default_factory=dict)
-    conflicts: list[Key] = field(default_factory=list)  # given twice, with different values
+    conflicts: dict[Key, list[Key]] = field(default_factory=dict)  # other values given for a row
     notes: str = ""
 
 
-def _plain(text: str) -> str:
-    """A cell as a comparison sees it: case, spaces, Markdown marks and number format aside."""
-    text = " ".join(re.sub(r"[*`]", "", text).split()).casefold()
-    if re.fullmatch(r"[+-]?\d{1,3}(,\d{3})+(\.\d+)?|[+-]?\d+(\.\d+)?", text):
-        text = text.replace(",", "").lstrip("+")
-        if "." in text:
-            text = text.rstrip("0").rstrip(".")
-        sign, digits = ("-", text[1:]) if text.startswith("-") else ("", text)
-        text = sign + (digits.lstrip("0") or "0")
+# -- cells ---------------------------------------------------------------------------------------
+
+
+def _fold(text: str) -> str:
+    """Text without case, accents and Markdown marks, with single spaces."""
+    text = unicodedata.normalize("NFKD", re.sub(r"[*`]", "", text))
+    return " ".join("".join(c for c in text if not unicodedata.combining(c)).split()).casefold()
+
+
+def _words(text: str) -> set[str]:
+    return set(re.findall(r"[^\W_]+", _fold(text)))
+
+
+def _key(cells: Sequence[str]) -> Key:
+    return tuple(map(_fold, cells))
+
+
+def _value(text: str) -> str:
+    """A value as a comparison sees it: numbers by size, any other text folded."""
+    text = _fold(text)
+    if re.fullmatch(r"[+-]?(\d{1,3}(,\d{3})+|\d+)(\.\d+)?", text):
+        number = Decimal(text.replace(",", ""))
+        return format(number.normalize(), "f") if number else "0"
     return text
 
 
 def _same(left: Key, right: Key) -> bool:
-    return tuple(map(_plain, left)) == tuple(map(_plain, right))
+    return tuple(map(_value, left)) == tuple(map(_value, right))
 
 
 def _cells(line: str) -> list[str]:
-    line = line.strip().strip("`").strip()
+    """The cells of a line with ``|`` between them, without a list mark in front."""
+    line = re.sub(r"^\s*[-*+\u2022]\s+", "", line).strip().strip("`").strip()
     if "|" not in line:
         return []
     return [cell.strip() for cell in line.removeprefix("|").removesuffix("|").split("|")]
 
 
-def parse(need: DataNeed, text: str) -> Table:
-    """The table in an executor's reply: its lines with exactly one cell per column. A header and
-    a Markdown rule are skipped; every other line is a note."""
-    table, notes = Table(), []
-    width, header = len(need.keys) + len(need.values), _key([*need.keys, *need.values])
-    for line in text.splitlines():
-        cells = _cells(line)
-        if len(cells) != width:
-            if line.strip().strip("`"):
-                notes.append(line.strip())
-            continue
-        if _key(cells) == header or all(re.fullmatch(r":?-+:?", cell) for cell in cells):
-            continue
-        row = Row(tuple(cells[: len(need.keys)]), tuple(cells[len(need.keys) :]))
-        key = _key(row.keys)
-        if key in table.rows:
-            if not _same(table.rows[key].values, row.values):
-                table.conflicts.append(key)
-            continue
-        table.rows[key] = row
-    table.notes = "\n".join(notes)[:MAX_NOTES_CHARS]
-    return table
+def _head(cell: str) -> str:
+    """A first cell that is a number or a word, whatever stands around it: ``[12]`` is ``12``."""
+    return re.sub(r"^\W+|\W+$", "", cell).casefold()
 
 
-def _key(cells: Sequence[str]) -> Key:
-    return tuple(map(_plain, cells))
+def _is_rule(cells: Sequence[str]) -> bool:
+    return bool(cells) and all(re.fullmatch(r":?-+:?", cell) for cell in cells)
 
 
 def _line(*cells: str) -> str:
@@ -125,14 +162,33 @@ def _show(rows: Sequence[Row]) -> str:
     return "\n".join(_line(*row.keys, *row.values) for row in rows)
 
 
-def block(need: DataNeed, table: Table) -> str:
-    """The checked table as the later prompts show it."""
-    notes = f"\n\nNotes made while collecting it:\n{table.notes}" if table.notes else ""
-    return (
-        f"Data already collected for this task and checked against its sources "
-        f"({len(table.rows)} rows; {need.rows_mean}; values: {need.value_format}):\n"
-        f"{_line(*need.keys, *need.values)}\n{_show(list(table.rows.values()))}{notes}"
-    )
+# -- the first reading ---------------------------------------------------------------------------
+
+
+def parse(need: DataNeed, text: str) -> Table:
+    """The table in an executor's reply: its lines with exactly one cell per column. A header and
+    a Markdown rule are skipped; every other line is a note."""
+    table, notes = Table(), []
+    width, header = len(need.keys) + len(need.values), _key(need.keys)
+    lines = text.splitlines()
+    for n, line in enumerate(lines):
+        cells = _cells(re.sub(r"^\s*\d+[.)]\s+(?=\|)", "", line))  # a numbered table line
+        if _is_rule(cells):
+            continue
+        if len(cells) != width:
+            if line.strip().strip("`"):
+                notes.append(line.strip())
+            continue
+        row = Row(tuple(cells[: len(need.keys)]), tuple(cells[len(need.keys) :]))
+        key = _key(row.keys)
+        if key == header or (n + 1 < len(lines) and _is_rule(_cells(lines[n + 1]))):
+            continue
+        if key not in table.rows:
+            table.rows[key] = row
+        elif not _same(table.rows[key].values, row.values):
+            table.conflicts.setdefault(key, []).append(row.values)
+    table.notes = "\n".join(notes)[:MAX_NOTES_CHARS]
+    return table
 
 
 # -- the second reading --------------------------------------------------------------------------
@@ -141,10 +197,11 @@ def block(need: DataNeed, table: Table) -> str:
 @dataclass
 class Readings:
     """What the reader copied: per row its values and the call they came from, in the order
-    read; and rows the table lacks."""
+    read; and rows the table lacks. ``stopped``: some results were left unread or failed."""
 
     found: dict[Key, list[tuple[Key, str]]] = field(default_factory=dict)
     extra: dict[Key, tuple[Row, str]] = field(default_factory=dict)
+    stopped: bool = False
 
 
 @dataclass
@@ -155,7 +212,7 @@ class _Page:
 
 def _pages(calls: Sequence[Call], reads: set[str]) -> list[_Page]:
     """The results to read: each different one of a read tool once, long ones in parts cut at
-    line ends."""
+    line ends. A structured result is JSON text, whose line breaks are written ``\\n``."""
     pages: list[_Page] = []
     seen: set[str] = set()
     for call in calls:
@@ -163,6 +220,8 @@ def _pages(calls: Sequence[Call], reads: set[str]) -> list[_Page]:
             continue
         seen.add(call.text)
         rest, source = call.text, f"{call.tool}({call.args_text})"
+        if not isinstance(call.content, str):
+            rest = rest.replace("\\n", "\n").replace("\\t", "\t")
         while rest:
             cut = len(rest)
             if cut > READ_CHARS:
@@ -172,198 +231,322 @@ def _pages(calls: Sequence[Call], reads: set[str]) -> list[_Page]:
     return pages
 
 
-def _names(page: _Page, rows: Sequence[Key]) -> set[str]:
-    """The key cells of ``rows`` the page shows, as whole words."""
-    text = f"{page.source}\n{page.text}".casefold()
-    return {
-        cell for cell in {cell for row in rows for cell in row}
-        if cell in text and re.search(rf"(?<!\w){re.escape(cell)}(?!\w)", text)
-    }
-
-
-def _best(shown: Sequence[set[str]], rows: Sequence[Key]) -> int | None:
-    """The page, by what each shows, that names the most of ``rows``: a row counts by the share
-    of its key cells, once that is half of them. ``None`` when no page names any."""
-    scores = []
-    for cells in shown:
-        shares = [sum(cell in cells for cell in row) / len(row) for row in rows]
-        scores.append(sum(share for share in shares if share >= 0.5))
-    best = max(range(len(scores)), key=scores.__getitem__, default=None)
-    return best if best is not None and scores[best] else None
+def _shares(page: _Page, labels: Sequence[set[str]]) -> list[float]:
+    """For each row, the share of its name's words the page has; nothing below half."""
+    words = _words(f"{page.source}\n{page.text}")
+    shares = [len(label & words) / len(label) if label else 0 for label in labels]
+    return [share if share >= 0.5 else 0 for share in shares]
 
 
 def _read_prompt(task: str, need: DataNeed, table: Table, page: _Page) -> str:
     labels = "\n".join(
         f"{n} | {' | '.join(row.keys)}" for n, row in enumerate(table.rows.values(), 1)
     )
+    values = " | ".join(need.values)
     return (
-        f"Copy values out of one tool result. They are for this task, which you must not do "
-        f"yourself:\n{task}\n\nRows wanted ({need.rows_mean}), as number | "
+        "Copy values out of one tool result. They are for the task below, which another worker "
+        f"does; you only copy.\n\nTask:\n{task}\n\nRows ({need.rows_mean}), as number | "
         f"{' | '.join(need.keys)}:\n{labels}\n\n"
         f"The tool call was {page.source} and its result, or a part of it, is:\n{page.text}\n\n"
-        f"For every wanted row whose {' and '.join(need.values)} this result states, reply with "
-        f"one line: number | {' | '.join(need.values)}. Write values like this: "
-        f"{need.value_format}. Count table columns with care. If the result states a row the "
-        f"task needs that is missing from the list, reply with one line: NEW | "
-        f"{' | '.join([*need.keys, *need.values])}. Leave out every row this result does not "
-        "state; never guess or use what you remember. Reply with these lines only, or with NONE."
+        f"Reply with lines only, following these rules:\n"
+        f"1. For each row of the list that this result states, write: number | {values}\n"
+        "2. Then check whether this result states a row that belongs in the table "
+        f"({need.rows_mean}) but is not in the list. For each such row write: "
+        f"NEW | {' | '.join(need.keys)} | {values}, with names spelled as in the list.\n"
+        f"3. Write values like this: {need.value_format}. Count the columns of a table with "
+        "care.\n"
+        "4. Write nothing for a row this result does not state. Never guess and never use what "
+        "you remember.\n"
+        "If the result states none of the rows, reply NONE."
     )
 
 
-def _take(need: DataNeed, table: Table, page: _Page, reply: str, into: Readings) -> bool:
-    """Add one reply to ``into``; whether it said anything new."""
-    labels, new = list(table.rows), False
+def _take(need: DataNeed, table: Table, page: _Page, reply: str, into: Readings) -> None:
+    """Add one reply to ``into``."""
+    labels, width = list(table.rows), len(need.keys) + len(need.values)
     for line in reply.splitlines():
         cells = _cells(line)
         if not cells:
             continue
-        head, rest = cells[0].strip("*. "), tuple(cells[1:])
-        if head.isdigit() and 1 <= int(head) <= len(labels):
+        head, rest = _head(cells[0]), tuple(cells[1:])
+        if head.isdecimal() and 1 <= int(head) <= len(labels):
             key = labels[int(head) - 1]
-            if len(rest) == len(need.keys) + len(need.values):  # it repeated the label
-                rest = rest[len(need.keys) :]
-            if len(rest) != len(need.values) or not all(rest):
-                continue
-            new = new or key not in into.found
-            into.found.setdefault(key, []).append((rest, page.source))
-        elif head.casefold() == "new" and len(rest) == len(need.keys) + len(need.values):
+            if len(rest) == width:  # it repeated the name, which says more than the number
+                named, rest = _key(rest[: len(need.keys)]), rest[len(need.keys) :]
+                key = named if named in table.rows else key
+            if len(rest) == len(need.values) and all(rest):
+                into.found.setdefault(key, []).append((rest, page.source))
+        elif head == "new" and len(rest) == width and all(rest):
             row = Row(rest[: len(need.keys)], rest[len(need.keys) :])
             key = _key(row.keys)
-            if key not in table.rows and key not in into.extra and all(rest):
-                into.extra[key] = (row, page.source)
-                new = True
-    return new
+            if key in table.rows:
+                into.found.setdefault(key, []).append((row.values, page.source))
+            else:
+                into.extra.setdefault(key, (row, page.source))
 
 
 async def readings(
-    task: str, need: DataNeed, table: Table, calls: Sequence[Call], reads: set[str], read: Ask
+    task: str, need: DataNeed, table: Table, calls: Sequence[Call], reads: set[str], read: Read,
+    room: Callable[[], bool] = lambda: True,
 ) -> Readings:
     """Have the results read again, those that name the most unread rows first, until every row
-    has a second reading or nothing more turns up."""
-    result = Readings()
-    pages, dry = _pages(calls, reads), 0
-    shown = [_names(page, list(table.rows)) for page in pages]
-    for _ in range(MAX_READS):
-        unread = [key for key in table.rows if key not in result.found]
-        best = _best(shown, unread) if unread else None
-        if best is None or dry == MAX_DRY_READS:
+    has a second reading or no result names an unread one. ``room`` says whether the task's
+    budget allows another read."""
+    result, failed = Readings(), 0
+    keys = list(table.rows)
+    labels = [_words(" ".join(table.rows[key].keys)) for key in keys]
+    left = [(page, _shares(page, labels)) for page in _pages(calls, reads)]
+    for done in range(MAX_READS + 1):
+        unread = [n for n, key in enumerate(keys) if key not in result.found]
+        scores = [sum(shares[n] for n in unread) for _, shares in left]
+        best = max(range(len(scores)), key=scores.__getitem__, default=None)
+        if best is None or not scores[best]:
             break
-        page = pages.pop(best)
-        shown.pop(best)
-        new = _take(need, table, page, await read(_read_prompt(task, need, table, page)), result)
-        dry = 0 if new else dry + 1
+        if done == MAX_READS or failed == MAX_FAILED_READS or not room():
+            result.stopped = True
+            break
+        page, _ = left.pop(best)
+        reply = await read(_read_prompt(task, need, table, page))
+        if reply is None:
+            failed += 1
+            result.stopped = True
+            continue
+        failed = 0
+        _take(need, table, page, reply, result)
     return result
 
 
-def doubts(need: DataNeed, table: Table, read: Readings) -> list[str]:
-    """What the two readings do not settle, one line each, the plainest first. A row is settled
-    when any reading of it gave the table's values."""
-    differ, extra, unread = [], [], []
+# -- comparing and settling ----------------------------------------------------------------------
+
+
+@dataclass
+class Point:
+    """One row the two readings do not settle. ``seen`` holds every value read for it."""
+
+    kind: str  # differ, extra (only the reader has it) or unread (only the table has it)
+    key: Key
+    keys: Key  # as written
+    text: str
+    seen: list[Key] = field(default_factory=list)
+
+
+def points(table: Table, read: Readings) -> list[Point]:
+    """The open rows, the plainest first. A row is settled when any second reading of it gave the
+    table's values."""
+    differ, unread = [], []
     for key, row in table.rows.items():
-        label, seen = _line(*row.keys), read.found.get(key, [])
-        if key in table.conflicts:
-            differ.append(f"{label}: the table had this row twice with different values")
-        elif seen and not any(_same(values, row.values) for values, _ in seen):
-            values, source = seen[0]
-            differ.append(
-                f"{label}: the table says {' | '.join(row.values)}, a second reading of "
-                f"{source} says {' | '.join(values)}"
+        second = read.found.get(key, [])
+        if key not in table.conflicts and any(_same(v, row.values) for v, _ in second):
+            continue
+        name, own = _line(*row.keys), [row.values, *table.conflicts.get(key, [])]
+        said = " and ".join(" | ".join(values) for values in own)
+        if second:
+            values, source = second[0]
+            text = f"{name} the table says {said}; a second reading of {source} says " + (
+                " | ".join(values)
             )
-        elif not seen:
-            unread.append(f"{label}: a second reading found this row in none of the results")
-    for row, source in read.extra.values():
-        extra.append(
-            f"{_line(*row.keys)}: not in the table; a second reading of {source} says "
-            f"{' | '.join(row.values)}"
+        elif key in table.conflicts:
+            text = f"{name} the table was given with both {said}"
+        else:
+            why = "was not read a second time" if read.stopped else (
+                "was not found by a second reading of the results"
+            )
+            unread.append(Point("unread", key, row.keys, f"{name} says {said} and {why}", own))
+            continue
+        differ.append(Point("differ", key, row.keys, text, [*own, *(v for v, _ in second)]))
+    extra = [
+        Point(
+            "extra", key, row.keys,
+            f"{_line(*row.keys)} is not in the table; a second reading of {source} says "
+            f"{' | '.join(row.values)}",
+            [row.values],
         )
-    if len(table.rows) < need.rows:
-        extra.append(
-            f"The table has {len(table.rows)} rows; about {need.rows} were expected. Find the "
-            "missing ones, if they exist."
+        for key, (row, source) in read.extra.items()
+    ]
+    return differ + extra[:MAX_EXTRA] + unread
+
+
+def _settle_prompt(
+    task: str, need: DataNeed, table: Table, listed: Sequence[Point], short: bool
+) -> str:
+    values = " | ".join(need.values)
+    asked = "\n".join(f"{n}. {point.text}" for n, point in enumerate(listed, 1))
+    missing = ""
+    if short:
+        missing = (
+            f"The table has {len(table.rows)} rows; about {need.rows} were expected. Look for the "
+            f"missing ones. For each you find write: NEW | {' | '.join(need.keys)} | {values}, "
+            "with names spelled as in the table.\n"
         )
-    return differ + extra + unread
+    return (
+        "A worker collected data for the task below, and its values were read a second time from "
+        f"the same tool results. Do not do the task; settle the open points.\n\nTask:\n{task}\n\n"
+        f"The table ({need.rows_mean}; values: {need.value_format}):\n"
+        f"{_line(*need.keys, *need.values)}\n{_show(list(table.rows.values()))}\n\n"
+        f"Open points:\n{asked or '(none)'}\n\n"
+        "For each point make the tool call that shows the row, look, and decide what the source "
+        "says. Either reading may be wrong. Then reply with one line for each point, by its "
+        f"number, also when the table is right:\n"
+        f"number | {values}\n"
+        "or, when the table should not have the row, or has it already under another name:\n"
+        f"number | REMOVE\n{missing}Leave out a point you could not settle."
+    )
+
+
+def _settle(
+    need: DataNeed, table: Table, listed: Sequence[Point], reply: str
+) -> list[str]:
+    """Apply the answers to ``table``. Returns what stays open, one line each."""
+    answers: dict[int, list[Key | None]] = {}  # None: remove
+    numbers = {point.key: n for n, point in enumerate(listed, 1)}
+    width, new = len(need.keys) + len(need.values), []
+    for line in reply.splitlines():
+        cells = _cells(line)
+        if len(cells) < 2:
+            continue
+        head, rest = _head(cells[0]), tuple(cells[1:])
+        if head.isdecimal() and 1 <= int(head) <= len(listed) and len(cells) != width:
+            n = int(head)
+        elif head == "new" and len(rest) == width and all(rest):
+            new.append(Row(rest[: len(need.keys)], rest[len(need.keys) :]))
+            continue
+        elif len(cells) == width and _key(cells[: len(need.keys)]) in numbers:
+            n, rest = numbers[_key(cells[: len(need.keys)])], tuple(cells[len(need.keys) :])
+        elif head.isdecimal() and 1 <= int(head) <= len(listed):
+            n = int(head)
+        else:
+            continue
+        if len(rest) == width:
+            rest = rest[len(need.keys) :]
+        if _head(rest[-1]) == "remove":
+            answers.setdefault(n, []).append(None)
+        elif len(rest) == len(need.values) and all(rest):
+            answers.setdefault(n, []).append(rest)
+
+    still = []
+    for n, point in enumerate(listed, 1):
+        given = answers.get(n, [])
+        if not given or any(
+            (a is None) != (given[0] is None) or (a and given[0] and not _same(a, given[0]))
+            for a in given
+        ):
+            still.append(point.text)
+            continue
+        if given[0] is None:
+            table.rows.pop(point.key, None)
+            continue
+        table.rows[point.key] = Row(point.keys, given[0])
+        if point.kind != "unread" and not any(_same(given[0], seen) for seen in point.seen):
+            still.append(f"{point.text}; looked up again it was {' | '.join(given[0])}")
+    names = {tuple(sorted(_words(" ".join(row.keys)))) for row in table.rows.values()}
+    for row in new:
+        name = tuple(sorted(_words(" ".join(row.keys))))
+        if name not in names:
+            names.add(name)
+            table.rows[_key(row.keys)] = row
+            still.append(f"{_line(*row.keys, *row.values)} was found late and read only once")
+    return still
 
 
 # -- the steps -----------------------------------------------------------------------------------
+
+
+@dataclass
+class Collected:
+    """``table`` is ``None`` when the executor gave none; ``reply`` is its reply; ``open`` says
+    which rows were not settled."""
+
+    table: Table | None
+    reply: str
+    open: list[str] = field(default_factory=list)
+
+
+def _form(need: DataNeed) -> str:
+    return (
+        f"Reply with one line per row, every row written out, also those whose value counts for "
+        f"nothing:\n{_line(*need.keys, *need.values)}\nValues: {need.value_format}."
+    )
 
 
 def _collect_prompt(task: str, planned: str, need: DataNeed) -> str:
     return (
         f"Task:\n{task}\n\nPlanned tool calls:\n{planned}\n\n"
         "Do only the first part of this task now: collect its data. You will compute the answer "
-        "later, after the data has been checked, so do not compute it now. Make the calls that "
-        "are needed for the data. Make calls that do not depend on each other in the same turn. "
-        "When a result says there is more, get the rest before you use it.\n\n"
+        "later, after the data has been checked, so do not compute it now. Make the calls the "
+        "data needs. Make calls that do not depend on each other in the same turn. When a result "
+        "says there is more, get the rest before you use it.\n\n"
         f"The data is a table. Its rows: {need.rows_mean}. About {need.rows} rows are expected. "
-        f"Its values: {need.value_format}. Reply with one line per row, every row written out, "
-        f"also those whose value counts for nothing:\n{_line(*need.keys, *need.values)}\n"
+        f"{_form(need)}\n"
         "Below the table, state any other fact the task needs that you found. Copy every value "
         "from a tool result; never from memory."
     )
 
 
-def _settle_prompt(task: str, need: DataNeed, table: Table, listed: Sequence[str]) -> str:
-    problems = "\n".join(f"- {line}" for line in listed)
-    header = _line(*need.keys, *need.values)
+def _form_prompt(need: DataNeed, reply: str) -> str:
     return (
-        f"Another worker collected data for this task:\n{task}\n\nThe table so far "
-        f"({need.rows_mean}; values: {need.value_format}):\n{header}\n"
-        f"{_show(list(table.rows.values()))}\n\nIts values were read a second time from the same "
-        f"tool results. These points are open:\n{problems}\n\n"
-        "Settle each point: make the tool call that shows the row, look, and decide what the "
-        "source really says. Either reading may be wrong. A row may also be in the table already "
-        "under a slightly different name; then it is not missing. Do not do the task itself. "
-        f"Reply with one line for every row you settled, in the table's form, with the names the "
-        f"table uses, also when its value stays as it is:\n{header}\n"
-        f"To take a wrong row out of the table, write: REMOVE | {' | '.join(need.keys)}"
+        f"This reply should have been a table, but its form cannot be read:\n{reply}\n\n"
+        f"Write the same data again, changing no value. {_form(need)}"
     )
 
 
-def _settle(need: DataNeed, table: Table, reply: str) -> set[Key]:
-    """Apply the settled rows to ``table``; the keys that were settled."""
-    settled: set[Key] = set()
-    kept = []
-    for line in reply.splitlines():
-        cells = _cells(line)
-        if not cells or cells[0].casefold() != "remove":
-            kept.append(line)
-        elif len(cells) in (len(need.keys) + 1, len(need.keys) + len(need.values) + 1):
-            key = _key(cells[1 : len(need.keys) + 1])
-            table.rows.pop(key, None)
-            settled.add(key)
-    for key, row in parse(need, "\n".join(kept)).rows.items():
-        if key not in settled and all(row.values):
-            table.rows[key] = row
-            settled.add(key)
-    table.conflicts = [key for key in table.conflicts if key not in settled]
-    return settled
+def _sums(need: DataNeed, table: Table) -> str:
+    """The sum of each value column that is all numbers, to check a copy of the table against."""
+    parts = []
+    for n, name in enumerate(need.values):
+        column = [_value(row.values[n]) for row in table.rows.values()]
+        if all(re.fullmatch(r"-?\d+(\.\d+)?", value) for value in column):
+            parts.append(f"sum of {name}: {format(sum(map(Decimal, column)), 'f')}")
+    return "".join(f"; {part}" for part in parts)
+
+
+def block(need: DataNeed, collected: Collected) -> str:
+    """The table as the later prompts show it."""
+    table = collected.table
+    assert table is not None
+    notes = f"\n\nNotes made while collecting it:\n{table.notes}" if table.notes else ""
+    left = ""
+    if collected.open:
+        shown = "\n".join(f"- {text}" for text in collected.open[:MAX_OPEN_SHOWN])
+        more = len(collected.open) - MAX_OPEN_SHOWN
+        left = (
+            "\n\nThese rows are not confirmed; the others were read twice with the same result:\n"
+            f"{shown}" + (f"\n- and {more} more rows" if more > 0 else "")
+        )
+    return (
+        f"Data already collected for this task ({need.rows_mean}; values: {need.value_format}). "
+        f"Rows: {len(table.rows)}{_sums(need, table)}.\n"
+        f"{_line(*need.keys, *need.values)}\n{_show(list(table.rows.values()))}{left}{notes}"
+    )
 
 
 async def collect(
-    task: str, planned: str, need: DataNeed, work: Ask, read: Ask,
+    task: str, planned: str, need: DataNeed, work: Ask, read: Read,
     calls: Callable[[], Sequence[Call]], reads: set[str],
-) -> tuple[Table | None, str, list[str]]:
+    room: Callable[[], bool] = lambda: True,
+) -> Collected:
     """Collect the table, have it read again and settle what differs. ``work`` and ``read`` ask
     the executor and the reader; ``calls`` gives the executor's calls so far, and ``reads`` names
-    the tools whose results are sources. Returns the table (``None`` when the executor gave
-    none), its first reply, and the differing rows it left unsettled."""
+    the tools whose results are sources."""
     reply = await work(_collect_prompt(task, planned, need))
     table = parse(need, reply)
+    if not table.rows and "|" not in reply and len(reply.splitlines()) < need.rows / 2:
+        return Collected(None, reply)  # not a table in another form
     if not table.rows:
-        return None, reply, []
-    read_again = await readings(task, need, table, calls(), reads, read)
-    listed = doubts(need, table, read_again)
-    if not listed:
-        return table, reply, []
-    before = {
-        key for key, row in table.rows.items()
-        if key in table.conflicts or (
-            read_again.found.get(key)
-            and not any(_same(values, row.values) for values, _ in read_again.found[key])
-        )
-    }
-    settled = _settle(
-        need, table, await work(_settle_prompt(task, need, table, listed[:MAX_DOUBTS]))
-    )
-    left = [_line(*table.rows[key].keys, *table.rows[key].values) for key in before - settled]
-    return table, reply, sorted(left)
+        table = parse(need, await work(_form_prompt(need, reply)))
+        if not table.rows:
+            return Collected(None, reply)
+    second = await readings(task, need, table, calls(), reads, read, room)
+    found = points(table, second)
+    short = len(table.rows) < need.rows
+    # Without any second reading, looking every row up again would be the whole work once more.
+    listed = found[:MAX_POINTS] if second.found or second.extra else [
+        point for point in found if point.kind != "unread"
+    ]
+    asked = {point.key for point in listed}
+    still = [point.text for point in found if point.key not in asked]
+    if (listed or short) and room():
+        answer = await work(_settle_prompt(task, need, table, listed, short))
+        still = _settle(need, table, listed, answer) + still
+    else:
+        still = [point.text for point in found]
+    return Collected(table, reply, still)

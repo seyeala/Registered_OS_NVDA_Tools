@@ -73,6 +73,7 @@ from pydantic import BaseModel, Field, create_model
 
 from agent_runtime.contracts import AgentFactory, ConfigError, ResolvedRun
 from agent_runtime.patterns import (
+    budget_left,
     data_check,
     gate_step,
     note_accepted,
@@ -82,6 +83,7 @@ from agent_runtime.patterns import (
     run_agent,
     run_agent_output,
     separate_usage,
+    try_agent,
 )
 from agent_runtime.patterns.plan_execute_review import parse_verdict, review_prompt
 from agent_runtime.patterns.tool_calls import Call, evidence, tool_calls, was_cut
@@ -97,6 +99,9 @@ MAX_BALLOT_WORDS = 5  # of an answer without an "ANSWER:" line
 MAX_LOOKUPS = 40
 MAX_DESCRIPTION_CHARS = 400
 MAX_REASON_CHARS = 4000  # of a failed task's error
+# The data check stops reading when less than this is left of the task's budget, for the answer.
+DATA_RESERVE_REQUESTS = 15
+DATA_RESERVE_SHARE = 0.25
 GIVE_UP_TURNS = 3  # a tool that failed in this many turns, and not worked since, is out of order
 
 _WAIVER = re.compile(r"^\W*NOT NEEDED\W+([PC]\d+)\b\W*(.*)$", re.IGNORECASE | re.MULTILINE)
@@ -338,12 +343,14 @@ def _work_prompt(task: str, plan: Sequence[Lookup]) -> str:
     )
 
 
-def _compute_prompt(task: str) -> str:
+def _compute_prompt(task: str, plan: Sequence[Lookup]) -> str:
     return (
-        f"Task:\n{task}\n\n"
-        "Do the task from the collected data above; do not collect it again. When you use code, "
-        "copy every row of the table into it and let it check the number of rows. Look up only "
-        "what is still missing. Then reply with the result only."
+        f"Task:\n{task}\n\nPlanned tool calls:\n{_planned(plan)}\n\n"
+        "Do the task from the data already collected above; do not collect it again. The planned "
+        "calls for that data are done; make the others. When you use code, copy every row of the "
+        "table into it, and first let the code check the number of rows and the sums given with "
+        "the table, so that a slip in copying shows. Look up only what is still missing. Then "
+        "reply with the result only."
     )
 
 
@@ -419,7 +426,7 @@ async def _plan(
     lookup = create_model("Lookup", __base__=Lookup, tool=(names, ...))
     fields: dict[str, Any] = {"lookups": (list[lookup], Field(max_length=MAX_LOOKUPS))}  # type: ignore[valid-type]
     if data_rows is not None:
-        fields["data"] = (data_check.DataNeed | None, None)
+        fields["data"] = (data_check.MaybeNeed, None)
     plan = create_model("Plan", **fields)
     output = await run_agent_output(
         planner, _plan_prompt(task, tools, data_rows), output_type=plan, role="planner"
@@ -504,25 +511,28 @@ async def _attempt(
 
     reasons: dict[str, str] = {}  # why a gap is said not to matter, by id
     flagged = False
-    task, unsettled = run.input, []
+    task, unsettled = run.input, False
     prompt = _work_prompt(task, plan)
     if need is not None:
         reader = agent_for(role_agent(run, "reader"))
-        table, reply, unsettled = await data_check.collect(
+        collected = await data_check.collect(
             task, _planned(plan), need,
             lambda text: run_agent_output(executor, text, output_type=str, messages=work),
-            lambda text: run_agent(reader, text, role="reader"),
+            lambda text: try_agent(reader, text, role="reader"),
             lambda: tool_calls(work),
             {tool["name"] for tool in tools if tool["effects"] == "read"},
+            lambda: budget_left(DATA_RESERVE_REQUESTS, DATA_RESERVE_SHARE),
         )
-        if table is None:  # go on as without the check, with what was found
+        if collected.table is None:  # go on as without the check, with what was found
             prompt = _again_prompt(
-                task, plan, tool_calls(work), reply, "The previous result is not the answer yet."
+                task, plan, tool_calls(work), collected.reply,
+                "The previous result is not the answer yet. Long results are cut above: make "
+                "those calls again where you need the rest.",
             )
         else:
-            task = f"{task}\n\n{data_check.block(need, table)}"
-            prompt = _compute_prompt(task)
-    open_rows = [f"two readings of this row differ, and it was not settled: {r}" for r in unsettled]
+            unsettled = bool(collected.open)
+            task = f"{task}\n\n{data_check.block(need, collected)}"
+            prompt = _compute_prompt(task, plan)
     for left in range(max_fills, -1, -1):
         output = await run_agent_output(executor, prompt, messages=work)
         structured = not isinstance(output, str)
@@ -552,13 +562,13 @@ async def _attempt(
             c.outcome == "denied" or _uncertain(c, known) for c in calls
         )
         if reviewer is None or not (
-            review == "always" or flagged or doubtful or open_rows or was_cut(calls)
+            review == "always" or flagged or doubtful or unsettled or was_cut(calls)
         ):
             return draft
-        doubts = [*waived.values(), *open_rows]
         approved, feedback = parse_verdict(
             await run_agent(
-                reviewer, review_prompt(task, draft, evidence(calls), doubts), role="reviewer"
+                reviewer, review_prompt(task, draft, evidence(calls), list(waived.values())),
+                role="reviewer",
             )
         )
         if approved:

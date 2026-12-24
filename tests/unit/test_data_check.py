@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
+import time
 from typing import Any
 
 import pytest
+from pydantic_ai.exceptions import ModelHTTPError
 from pydantic_ai.messages import ModelMessage, ModelResponse, TextPart, ToolCallPart
 from pydantic_ai.models.function import AgentInfo
 
@@ -18,11 +20,15 @@ from agent_runtime.contracts import (
     ToolEntry,
 )
 from agent_runtime.patterns.data_check import (
+    Collected,
     DataNeed,
     Readings,
     Row,
-    doubts,
+    Table,
+    block,
+    collect,
     parse,
+    points,
     readings,
 )
 from agent_runtime.patterns.tool_calls import Call
@@ -130,7 +136,9 @@ async def test_a_right_table_costs_only_the_second_reading(
     assert await run(cfg) == "42"
     collect, compute = script.asked["worker"]
     assert "do not compute it now" in collect and "| race | driver | place |" in collect
-    assert GOOD in compute and "(4 rows;" in compute and "Points: 10 for a win" in compute
+    assert GOOD in compute and "Points: 10 for a win" in compute
+    assert "Rows: 4; sum of place: 16." in compute and "P1. page: each race" in compute
+    assert "not confirmed" not in compute
     # The reader sees the rows' names and one result at a time, never the first reading.
     first, second = script.asked["reader"]
     assert "1 | Monza | Hill\n" in first and "| 12 |" not in first + second
@@ -144,15 +152,15 @@ async def test_a_wrong_and_a_missing_row_are_looked_up_again(
     wrong = "| Monza | Hill | 1 |\n| Monza | Alesi | 3 |\n| Spa | Alesi | 1 |"
     script.turns = [
         ["Monza", "Spa"], wrong,
-        ["Monza"], "| Monza | Alesi | 2 |\n| Spa | Hill | 12 |", "42",
+        ["Monza"], "1 | 2\n2 | 12", "42",
     ]
     script.reads = ["1 | 1\n2 | 2", "3 | 1\nNEW | Spa | Hill | 12"]
     assert await run(cfg) == "42"
     settle, compute = script.asked["worker"][1:]
-    assert "| Monza | Alesi |: the table says 3, a second reading of page(" in settle
-    assert "| Spa | Hill |: not in the table; a second reading" in settle
+    assert "1. | Monza | Alesi | the table says 3; a second reading of page(" in settle
+    assert "2. | Spa | Hill | is not in the table; a second reading" in settle
     assert "The table has 3 rows; about 4 were expected" in settle
-    assert "| Monza | Hill |:" not in settle  # both readings agree
+    assert "| Monza | Hill | the table says" not in settle  # both readings agree
     assert "| Monza | Alesi | 2 |" in compute and "| Spa | Hill | 12 |" in compute
     assert "| Monza | Alesi | 3 |" not in compute
 
@@ -164,9 +172,9 @@ async def test_a_difference_left_open_goes_to_the_reviewer(
     script.reads = ["1 | 1\n2 | 5", "3 | 12\n4 | 1"]
     script.verdicts = ["APPROVE"]
     assert await run(cfg) == "42"
-    assert "two readings of this row differ, and it was not settled: | Monza | Alesi | 2 |" in (
-        script.asked["reviewer"][0]
-    )
+    for prompt in (script.asked["worker"][2], script.asked["reviewer"][0]):
+        assert "These rows are not confirmed" in prompt
+        assert "| Monza | Alesi | the table says 2; a second reading of page(" in prompt
 
 
 async def test_without_a_table_the_task_goes_on(cfg: RuntimeConfig, script: Script) -> None:
@@ -174,6 +182,7 @@ async def test_without_a_table_the_task_goes_on(cfg: RuntimeConfig, script: Scri
     assert await run(cfg) == "42"
     again = script.asked["worker"][1]
     assert PAGES["Spa"] in again and "The answer is 41" in again
+    assert "make those calls again" in again
     assert script.asked["reader"] == []
 
 
@@ -234,7 +243,7 @@ def test_parse_reads_markdown_and_keeps_notes() -> None:
         "monza | hill | 1\nMonza | Alesi | 2\nMonza | Alesi | 3\n```\nBoth raced.",
     )
     assert list(table.rows) == [("monza", "hill"), ("monza", "alesi")]
-    assert table.conflicts == [("monza", "alesi")]  # the same value twice is no conflict
+    assert table.conflicts == {("monza", "alesi"): [("3",)]}  # the same value twice is no conflict
     assert table.notes == "Here it is:\nBoth raced."
 
 
@@ -243,18 +252,19 @@ def test_values_agree_whatever_their_form() -> None:
     seen = Readings(
         found={("monza", "hill"): [(("1200.5",), "p")], ("monza", "alesi"): [(("dnf",), "p")]}
     )
-    assert doubts(NEED.model_copy(update={"rows": 2}), table, seen) == []
+    assert points(table, seen) == []
 
 
 def test_one_agreeing_reading_settles_a_row() -> None:
     table = parse(NEED, "Monza | Hill | 1")
-    need = NEED.model_copy(update={"rows": 1})
     both = {("monza", "hill"): [(("7",), "a"), (("1",), "b")]}
-    assert doubts(need, table, Readings(found=both)) == []
-    assert "says 7" in doubts(need, table, Readings(found={k: v[:1] for k, v in both.items()}))[0]
-    assert "in none of the results" in doubts(need, table, Readings())[0]
+    assert points(table, Readings(found=both)) == []
+    differ = points(table, Readings(found={k: v[:1] for k, v in both.items()}))
+    assert [p.kind for p in differ] == ["differ"] and "says 7" in differ[0].text
+    assert "was not found by a second reading" in points(table, Readings())[0].text
+    assert "was not read a second time" in points(table, Readings(stopped=True))[0].text
     extra = {("spa", "hill"): (Row(("Spa", "Hill"), ("12",)), "a")}
-    assert "not in the table" in doubts(need, table, Readings(found=both, extra=extra))[0]
+    assert "is not in the table" in points(table, Readings(found=both, extra=extra))[0].text
 
 
 def _call(text: str, tool: str = "page", outcome: str = "success") -> Call:
@@ -267,7 +277,7 @@ async def test_the_reader_gets_the_useful_results_only() -> None:
 
     async def read(prompt: str) -> str:
         asked.append(prompt)
-        return "1 | 1\n2 | 2\n3 | 12\n4 | 1" if "all of it" in prompt else "NONE"
+        return "1 | 1\n2 | 2\n3 | 12\n4 | 1" if "all of it:" in prompt else "NONE"
 
     calls = [
         _call("nothing of use"), _call("Monza Hill"), _call("all of it: Monza Spa Hill Alesi"),
@@ -277,16 +287,44 @@ async def test_the_reader_gets_the_useful_results_only() -> None:
     assert len(asked) == 1 and len(found.found) == 4  # best first, then every row is read
 
 
-async def test_reading_stops_when_nothing_turns_up() -> None:
+async def test_overview_pages_do_not_end_the_reading() -> None:
+    """They name every row and state none, so they are read first."""
     table, asked = parse(NEED, GOOD), []
 
     async def read(prompt: str) -> str:
         asked.append(prompt)
-        return "NONE"
+        return "1 | 1\n2 | 2\n3 | 12\n4 | 1" if "the results" in prompt else "NONE"
 
-    calls = [_call(f"Monza Hill {n}") for n in range(20)]
-    assert (await readings("T", NEED, table, calls, {"page"}, read)).found == {}
-    assert len(asked) == 4
+    calls = [_call(f"Monza Spa Hill Alesi {n}") for n in range(9)] + [_call("the results: Monza")]
+    found = await readings("T", NEED, table, calls, {"page"}, read)
+    assert len(asked) == 10 and len(found.found) == 4 and not found.stopped
+
+
+async def test_reading_ends_when_the_reader_fails_or_the_budget_does() -> None:
+    table, asked = parse(NEED, GOOD), []
+
+    async def read(prompt: str) -> None:
+        asked.append(prompt)
+
+    calls = [_call(f"Monza Hill {n}") for n in range(9)]
+    assert (await readings("T", NEED, table, calls, {"page"}, read)).stopped
+    assert len(asked) == 3
+    assert (await readings("T", NEED, table, calls, {"page"}, read, lambda: False)).stopped
+    assert len(asked) == 3
+
+
+@pytest.mark.parametrize(
+    "text", ["Mika Häkkinen", "Mika\u00a0Hakkinen", "HAKKINEN, Mika", "/Mika_Hakkinen_1998"]
+)
+async def test_pages_are_found_however_they_write_a_name(text: str) -> None:
+    need = NEED.model_copy(update={"keys": ["driver"]})
+
+    async def read(prompt: str) -> str:
+        return "1 | 7"
+
+    calls = [Call("page", {}, "{}", 0, "success", {"text": text}, f'{{"text":"a\\n{text}\\nb"}}')]
+    table = parse(need, "Mika Hakkinen | 7")
+    assert (await readings("T", need, table, calls, {"page"}, read)).found
 
 
 async def test_a_long_result_is_read_in_parts() -> None:
@@ -298,19 +336,197 @@ async def test_a_long_result_is_read_in_parts() -> None:
 
     text = "\n".join(f"Monza Hill Spa Alesi {n}" for n in range(3000))
     await readings("T", NEED, table, [_call(text)], {"page"}, read)
-    assert len(seen) == 3 and all(len(prompt) < 33_000 for prompt in seen)
+    assert len(seen) == 3 and all(len(prompt) < 34_000 for prompt in seen)
     assert all(any(f" {n}\n" in prompt + "\n" for prompt in seen) for n in range(0, 3000, 100))
 
 
-async def test_a_row_can_be_removed_and_odd_replies_are_ignored(
+@pytest.mark.parametrize("head", ["2", "2.", "[2]", "#2", "- 2", "**2**", "2)"])
+async def test_a_reader_may_mark_its_lines(head: str) -> None:
+    async def read(prompt: str) -> str:
+        return f"{head} | 9\n1\u00b2 | 3\n7 | 7\n|\n- NEW | Imola | Hill | 4\n3 | Spa | Alesi | 5"
+
+    found = await readings("T", NEED, parse(NEED, GOOD), [_call("Monza Spa Hill Alesi")],
+                           {"page"}, read)
+    # A repeated name counts for more than a number that contradicts it.
+    assert {key: seen[0][0] for key, seen in found.found.items()} == {
+        ("monza", "alesi"): ("9",), ("spa", "alesi"): ("5",),
+    }
+    assert list(found.extra) == [("imola", "hill")]
+
+
+async def settle(answer: str, need: DataNeed = NEED) -> tuple[Collected, str]:
+    """Collect ``GOOD`` with a reader that differs on row 2 (Monza, Alesi)."""
+    replies, asked = [GOOD, answer], []
+
+    async def work(prompt: str) -> str:
+        asked.append(prompt)
+        return replies.pop(0)
+
+    async def read(prompt: str) -> str:
+        return "1 | 1\n2 | 3\n3 | 12\n4 | 1"
+
+    calls = [_call("Monza Spa Hill Alesi")]
+    done = await collect("T", "P", need, work, read, lambda: calls, {"page"})
+    return done, asked[-1]
+
+
+def values(table: Table | None) -> dict[tuple[str, ...], str]:
+    assert table is not None
+    return {key: row.values[0] for key, row in table.rows.items()}
+
+
+BEFORE = values(parse(NEED, GOOD))
+
+
+@pytest.mark.parametrize(
+    "answer",
+    ["1 | 3", "1. | 3", "- 1 | 3", "[1] | 3", "| 1 | 3 |", "1 | Monza | Alesi | 3",
+     "| Monza | Alesi | 3 |", "- | Monza | Alesi | 3 |"],
+)
+async def test_a_point_is_settled_by_number_or_name(answer: str) -> None:
+    done, _ = await settle(answer)
+    assert values(done.table) == BEFORE | {("monza", "alesi"): "3"} and done.open == []
+
+
+async def test_only_listed_rows_can_change() -> None:
+    whole = GOOD.replace("Alesi | 2", "Alesi | 3").replace("Hill | 12", "Hill | 11")
+    done, _ = await settle(whole + "\nREMOVE | Spa | Hill\n| Spa | D. Hill | 12 |")
+    assert values(done.table) == BEFORE | {("monza", "alesi"): "3"}
+
+
+@pytest.mark.parametrize(
+    ("answer", "left"),
+    [
+        ("Nothing to change.", "the table says 2; a second reading"),
+        ("1 | 2\n1 | 3", "the table says 2; a second reading"),  # it contradicts itself
+        ("1 | 3\n1 | REMOVE", "the table says 2; a second reading"),
+        ("1 | 8", "looked up again it was 8"),  # neither reading
+    ],
+)
+async def test_what_is_not_settled_stays_open(answer: str, left: str) -> None:
+    done, _ = await settle(answer)
+    assert len(done.open) == 1 and left in done.open[0]
+    assert done.table is not None and len(done.table.rows) == 4
+
+
+async def test_rows_can_be_removed_and_missing_ones_added() -> None:
+    need = NEED.model_copy(update={"rows": 5})
+    done, asked = await settle("1 | REMOVE\nNEW | Hill | Monza | 1\nNEW | Imola | Hill | 3", need)
+    assert "The table has 4 rows; about 5 were expected" in asked
+    # The second NEW line is a row the table has, with its name turned around.
+    assert list(values(done.table)) == [*(k for k in BEFORE if k != ("monza", "alesi")),
+                                        ("imola", "hill")]
+    assert "found late and read only once" in done.open[0]
+
+
+async def test_a_table_never_read_again_is_said_to_be_unconfirmed(
     cfg: RuntimeConfig, script: Script
 ) -> None:
-    script.data = {**PLAN_DATA, "rows": 4}
-    script.turns = [
-        ["Monza", "Spa"], GOOD + "\n| Imola | Hill | 3 |",
-        "REMOVE | Imola | Hill\n| Monza | Hill | |", "42",
-    ]
-    script.reads = ["1 | 1\n2 | 2\n9 | 9\n|\nx | y", "3 | Spa | Hill | 12\n4 | 1"]
+    script.turns = [["Monza", "Spa"], GOOD, "42"]
+    script.reads = ["NONE", "NONE"]
+    script.verdicts = ["APPROVE"]
+    assert await run(cfg) == "42"  # and nothing is looked up a second time for it
+    assert script.asked["reviewer"][0].count("was not found by a second reading") == 4
+
+
+async def test_a_table_in_another_form_is_asked_for_again(
+    cfg: RuntimeConfig, script: Script
+) -> None:
+    odd = GOOD.replace("| ", "").replace(" |", ";")
+    script.turns = [["Monza", "Spa"], odd, GOOD, "42"]
+    script.reads = ["1 | 1\n2 | 2", "3 | 12\n4 | 1"]
     assert await run(cfg) == "42"
-    compute = script.asked["worker"][2]
-    assert "Imola" not in compute and "| Monza | Hill | 1 |" in compute
+    assert odd in script.asked["worker"][1] and "changing no value" in script.asked["worker"][1]
+    assert GOOD in script.asked["worker"][2]
+
+
+@pytest.mark.parametrize(
+    "data",
+    [{"keys": [], "values": [], "rows": 0}, {}, "none", {**PLAN_DATA, "rows": None}],
+)
+async def test_an_invalid_table_description_counts_as_none(
+    cfg: RuntimeConfig, script: Script, data: Any
+) -> None:
+    script.data = data
+    script.turns = [["Monza"], "42"]
+    assert await run(cfg) == "42"
+    assert len(script.asked["planner"]) == 1
+
+
+async def test_a_failing_reader_does_not_lose_the_answer(
+    cfg: RuntimeConfig, script: Script, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    script.data = {**PLAN_DATA, "rows": "about 4"}
+    script.turns = [["Monza", "Spa"], GOOD, "42"]
+    script.verdicts = ["APPROVE"]
+
+    def broken(messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
+        raise ModelHTTPError(400, "reader")
+
+    monkeypatch.setitem(scripted_models.SCRIPTS, "data_reader", broken)
+    assert await run(cfg) == "42"
+    assert "was not read a second time" in script.asked["worker"][1]
+
+
+async def test_a_cancelled_task_is_not_a_failed_reading() -> None:
+    class ActivityError(Exception):
+        pass
+
+    class CancelledError(Exception):
+        pass
+
+    class Broken:
+        name, model, model_settings = "reader", None, None
+
+        def __init__(self, cause: Exception) -> None:
+            self.cause = cause
+
+        async def run(self, *args: Any, **kwargs: Any) -> None:
+            raise ActivityError from self.cause
+
+    assert await patterns.try_agent(Broken(ValueError()), "x", role="reader") is None
+    with pytest.raises(ActivityError):
+        await patterns.try_agent(Broken(CancelledError()), "x", role="reader")
+
+
+async def test_reading_leaves_budget_for_the_answer(cfg: RuntimeConfig, script: Script) -> None:
+    cfg.modes["ultra@1"].budgets = {"request_limit": 18}
+    script.turns = [["Monza", "Spa"], GOOD, "42"]
+    script.reads = ["1 | 1\n2 | 2"]  # request 4; after it 14 are left, fewer than the reserve
+    script.verdicts = ["APPROVE"]
+    settings = {"data_check": "auto", "data_min_rows": 4}
+    request = TaskRequest(agent="demo.assistant", input="T", mode="ultra", overrides=settings)
+    resolved = modes.resolve(request, cfg)
+    limits = modes.usage_limits(resolved)
+    factory = patterns.agent_factory(cfg, FakeEngine())
+    assert (await patterns.execute(resolved, factory, usage_limits=limits))[0] == "42"
+    assert "was not read a second time" in script.asked["worker"][1]
+
+
+def test_keys_and_headers() -> None:
+    need = NEED.model_copy(update={"keys": ["section"]})
+    assert len(parse(need, "3.1 | 5\n3.10 | 5").rows) == 2
+    table = parse(NEED, "Race | Driver | Finish\nGrand Prix | Who | Pos\n---|---|---\n" + GOOD)
+    assert values(table) == BEFORE
+
+
+def test_the_block_says_what_is_open() -> None:
+    text = block(NEED, Collected(parse(NEED, GOOD), GOOD, [f"row {n}" for n in range(50)]))
+    assert "- row 39\n- and 10 more rows" in text and "row 40" not in text
+    named = block(NEED, Collected(parse(NEED, "Monza | Hill | DNF"), ""))
+    assert "sum of" not in named
+
+
+async def test_a_large_table_is_compared_quickly() -> None:
+    """It runs in workflow code, where an engine expects a quick answer."""
+    rows = "\n".join(f"race{n} | driver{n} | team{n} | {n}" for n in range(250))
+    need = NEED.model_copy(update={"keys": ["race", "driver", "team"]})
+    text = " ".join(f"race{n} word{n}" for n in range(800))[:12_000]
+
+    async def read(prompt: str) -> str:
+        return "NONE"
+
+    calls = [_call(f"{n} {text}") for n in range(90)]
+    start = time.perf_counter()
+    await readings("T", need, parse(need, rows), calls, {"page"}, read)
+    assert time.perf_counter() - start < 2

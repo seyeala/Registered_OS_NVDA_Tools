@@ -82,6 +82,9 @@ def pack(data: dict[str, Any], history: History) -> str:
             for run in history.runs
         ]
         packed = _encode({**data, "runs": listed})
+        if len(packed) > MAX_PACKED_CHARS:  # the reader's prompts repeat the executor's results
+            listed = [run for run in listed if run["role"] != "reader"]
+            packed = _encode({**data, "runs": listed, "reader_runs_missing": "too large"})
         if len(packed) <= MAX_PACKED_CHARS:
             return packed
         why = f"too large: {len(packed)} characters packed"

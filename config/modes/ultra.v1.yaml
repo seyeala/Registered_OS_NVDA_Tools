@@ -23,7 +23,8 @@ vote: never
 vote_min_calls: 10
 # When the planner says the answer needs a table of data_min_rows rows or more out of the tool
 # results: collect that table first, have the reader copy it again from the same results without
-# seeing the values, and look up every row that differs (ADR-0015). auto, or never.
+# seeing the values, and look up every row that differs (ADR-0015). auto, or never. It takes one
+# request per result read again; with the budgets below it stops early and says what is unchecked.
 data_check: never
 data_min_rows: 20
 # Also do each task as one plain run of the same agent, beside this one, and save what both did as
