@@ -10,6 +10,7 @@ from __future__ import annotations
 import csv
 import json
 import math
+import random
 import re
 import sys
 from collections import Counter, defaultdict
@@ -26,6 +27,8 @@ HERE = Path(__file__).parent
 BENCH = HERE.parent
 START, END = "<!-- report.py: start -->", "<!-- report.py: end -->"
 MODES = ("standard@1", "pro@1", "ultra@1")
+TWICE = "ultra-twice@1"
+KINDS = ("records", "policy", "proof", "formula1", "goals")  # of the set "general"
 SETS = {  # set in the CSV files -> its questions
     "multistep-before": "tasks.yaml",
     "multistep-after": "tasks.yaml",
@@ -45,11 +48,15 @@ def patterns(file: str) -> dict[str, str]:
 
 
 PATTERNS = {name: patterns(file) for name, file in SETS.items()}
+_web = patterns("web/tasks_web.yaml")
+PATTERNS["general"] = patterns("mixed/tasks_mixed.yaml") | {  # as fixed in bench/mixed/FINAL.md
+    name: _web[name] for name in ("formula1-1", "formula1-2", "formula1-3", "goals-1", "goals-2")
+}
 
 
 def load() -> list[Run]:
     runs: list[Run] = []
-    for file in ("multistep.csv", "hard.csv", "vote.csv"):
+    for file in ("multistep.csv", "hard.csv", "vote.csv", "general.csv"):
         with (HERE / file).open(encoding="utf-8", newline="") as f:
             runs += csv.DictReader(f)
     return runs
@@ -87,7 +94,8 @@ def summary(runs: list[Run]) -> str:
         groups[run["set"], run["mode"]].append(run)
     rows = []
     for (name, mode), mine in sorted(
-        groups.items(), key=lambda g: (list(SETS).index(g[0][0]), MODES.index(g[0][1]))
+        groups.items(),
+        key=lambda g: (list(PATTERNS).index(g[0][0]), (*MODES, TWICE).index(g[0][1])),
     ):
         good = sum(right(r) for r in mine)
         done = sum(r["state"] == "completed" for r in mine)
@@ -220,6 +228,57 @@ def vote_effect(runs: list[Run]) -> str:
                   "With the vote, 2026-12-23", "Tokens without", "Tokens with"], rows)
 
 
+def general(runs: list[Run], mode: str, task: str = "") -> list[Run]:
+    return [r for r in runs if (r["set"], r["mode"]) == ("general", mode)
+            and r["task"].startswith(task)]
+
+
+def by_kind(runs: list[Run]) -> str:
+    rows = []
+    for kind in (*KINDS, ""):
+        one, two = (general(runs, mode, kind) for mode in ("standard@1", TWICE))
+        rows.append([
+            kind or "**all**", *(f"{sum(map(right, x))}/{len(x)}" for x in (one, two)),
+            *(f"{fmean(map(tokens, x)):,.0f}" for x in (one, two)),
+            *(f"{fmean(float(r['seconds']) for r in x) / 60:.0f} min" for x in (one, two)),
+        ])
+    return table(["Kind", "`standard`", "`ultra-twice`", "Tokens `standard`",
+                  "Tokens `ultra-twice`", "Time `standard`", "Time `ultra-twice`"], rows)
+
+
+def general_gap(runs: list[Run]) -> str:
+    """The comparison fixed in bench/mixed/FINAL.md, and what a vote of `standard` would give."""
+    trios = {t: [[r for r in general(runs, m) if r["task"] == t] for m in ("standard@1", TWICE)]
+             for t in PATTERNS["general"]}
+    gaps = [sum(map(right, two)) - sum(map(right, one)) for one, two in trios.values()]
+    draw = random.Random(1)
+    means = sorted(fmean(draw.choices(gaps, k=len(gaps))) / 3 for _ in range(20_000))
+    low, high = (100 * means[round(q * (len(means) - 1))] for q in (0.025, 0.975))
+    voted = Counter(vote_of(tuple(one)) for one, _ in trios.values())
+    return table(["What", "Value"], [
+        ["Difference", f"{100 * fmean(gaps) / 3:+.0f} points"],
+        ["95% interval, drawn by question", f"{low:+.0f} to {high:+.0f} points"],
+        ["Questions better / equal / worse",
+         f"{sum(g > 0 for g in gaps)} / {gaps.count(0)} / {sum(g < 0 for g in gaps)}"],
+        ["p (sign flip by question)", f"{sign_flip(gaps):.4f}"],
+        ["A vote of the three `standard` runs: right / wrong / not sure",
+         f"{voted[True]} / {voted[False]} / {voted[None]} of {len(trios)}"],
+    ])
+
+
+def general_questions(runs: list[Run]) -> str:
+    rows = []
+    for task in PATTERNS["general"]:
+        cells = []
+        for mode in ("standard@1", TWICE):
+            mine = general(runs, mode, task)
+            missed = ", ".join(r["last_line"].removeprefix("ANSWER: ").replace(", ", " ")
+                               for r in mine if not right(r))
+            cells += [f"{sum(map(right, mine))}/{len(mine)}", missed]
+        rows.append([task, *cells])
+    return table(["Question", "`standard`", "Its misses", "`ultra-twice`", "Its misses"], rows)
+
+
 def report() -> str:
     runs = load()
     parts = [
@@ -229,6 +288,9 @@ def report() -> str:
         ("What a vote would have given, from the saved answers of the hard set", estimate(runs)),
         ("Live vote on the questions `ultra` had missed", vote_effect(runs)),
         ("Every live vote", votes(runs)),
+        ("General set, by kind of question", by_kind(runs)),
+        ("General set, modes compared", general_gap(runs)),
+        ("General set, by question", general_questions(runs)),
     ]
     return "\n\n".join(f"### {title}\n\n{body}" for title, body in parts)
 

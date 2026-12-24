@@ -22,13 +22,19 @@ This joins two known ideas: self-consistency (several samples, the commonest ans
 arXiv 2305.14325). Unlike a vote, it does not need one of the answers to be right: each may hold a
 different mistake. Unlike a reviewer, it does not judge an answer by its looks.
 
-It is a pattern and not a change to `ultra` until a comparison shows that it is better than one
-agent. The tool catalogue says of each tool whether it is `repeatable`: it only reads, or runs in the
+It is a pattern of its own. Whether mode `ultra` should use it is a separate decision. The tool catalogue says of each tool whether it is `repeatable`: it only reads, or runs in the
 sandbox. An agent with any other tool solves the task once.
+
+## Result
+
+On 20 questions of five kinds, 3 runs each, `solve_twice` got 50 of 60 right and one agent 38: +20
+points, 95% interval +7 to +33, by a rule written down before the runs
+([report](../../bench/results/README.md)). No run of either failed.
 
 ## Consequences
 
-- It costs two to three times as much as mode `standard`, in tokens and in time.
+- It costs about twice the tokens of mode `standard` (2.0 times in the comparison; 2.5 times on
+  texts) and 1.7 times its time.
 - Both runs use the same model, so a mistake the model always makes passes. Another model for the
   `settler` role does not help there, because it is not asked when the two agree.
 - `ultra` and its data check stay as they are.
