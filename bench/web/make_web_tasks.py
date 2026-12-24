@@ -1,5 +1,5 @@
-"""Write the web and code task sets: tasks_web.yaml (20 questions) and tasks_pilot.yaml (5, of the
-same kinds). Needs the network, not a key:
+"""Write the web and code task sets: tasks_web.yaml (20 questions) and tasks_pilot.yaml (7, some of
+other kinds). Needs the network, not a key:
 
     uv run python bench/web/make_web_tasks.py CACHE_DIR
 
@@ -250,11 +250,18 @@ def goals(first: int, last: int, *clubs: str) -> tuple[str, str]:
     )
 
 
-CLUBS = {"Man United": "Manchester United", "Man City": "Manchester City",
-         "Tottenham": "Tottenham Hotspur", "Newcastle": "Newcastle United"}
+CLUBS = {
+    "Blackburn": "Blackburn Rovers", "Bolton": "Bolton Wanderers",
+    "Brighton": "Brighton & Hove Albion", "Charlton": "Charlton Athletic", "Leeds": "Leeds United",
+    "Leicester": "Leicester City", "Man City": "Manchester City",
+    "Man United": "Manchester United", "Newcastle": "Newcastle United", "Stoke": "Stoke City",
+    "Swansea": "Swansea City", "Tottenham": "Tottenham Hotspur",
+    "West Brom": "West Bromwich Albion", "West Ham": "West Ham United", "Wigan": "Wigan Athletic",
+    "Wolves": "Wolverhampton Wanderers",
+}
 
 D = {
-    key.rpartition("_")[2]: (key, name)
+    ("ralf" if key == "ralf_schumacher" else key.rpartition("_")[2]): (key, name)
     for key, name in (
         ("damon_hill", "Damon Hill"), ("michael_schumacher", "Michael Schumacher"),
         ("hakkinen", "Mika Häkkinen"), ("coulthard", "David Coulthard"),
@@ -265,21 +272,15 @@ D = {
         ("herbert", "Johnny Herbert"), ("villeneuve", "Jacques Villeneuve"),
         ("button", "Jenson Button"), ("trulli", "Jarno Trulli"),
         ("blundell", "Mark Blundell"), ("panis", "Olivier Panis"),
+        ("ralf_schumacher", "Ralf Schumacher"), ("salo", "Mika Salo"),
+        ("wendlinger", "Karl Wendlinger"), ("comas", "Érik Comas"),
     )
 }
 
 Case = tuple[Callable[..., tuple[str, str]], tuple]
+# Two kinds. In a pilot every mode was right on Nobel prizes, RFCs and league tables, so those
+# questions could not tell the modes apart.
 FINAL: dict[str, Case] = {
-    "nobel-1": (nobel, (("phy", "med"), 1995, 2001)),
-    "nobel-2": (nobel, (("che", "med"), 2010, 2016)),
-    "nobel-3": (nobel, (("phy", "che"), 1982, 1991)),
-    "nobel-4": (nobel, (("phy", "med"), 2003, 2009)),
-    "nobel-5": (nobel, (("phy", "che"), 2017, 2022)),
-    "rfcs-1": (rfcs, (2616, 2459)),
-    "rfcs-2": (rfcs, (1521,)),
-    "rfcs-3": (rfcs, (2543,)),
-    "rfcs-4": (rfcs, (1886, 2068)),
-    "rfcs-5": (rfcs, (2535,)),
     "formula1-1": (formula1, (1992, 1994, *(D[d] for d in (
         "patrese", "berger", "alesi", "brundle", "schumacher")))),
     "formula1-2": (formula1, (1993, 1995, *(D[d] for d in (
@@ -290,11 +291,36 @@ FINAL: dict[str, Case] = {
         "barrichello", "button", "trulli", "frentzen", "coulthard")))),
     "formula1-5": (formula1, (1994, 1996, *(D[d] for d in (
         "berger", "hakkinen", "barrichello", "panis", "coulthard")))),
-    "football-1": (football, (1997, 2000)),
-    "football-2": (football, (2001, 2004)),
-    "football-3": (football, (2010, 2013)),
-    "football-4": (football, (2014, 2017)),
-    "football-5": (football, (2018, 2021)),
+    "formula1-6": (formula1, (1992, 1994, *(D[d] for d in (
+        "hakkinen", "hill", "herbert", "wendlinger", "comas")))),
+    "formula1-7": (formula1, (1995, 1997, *(D[d] for d in (
+        "irvine", "alesi", "salo", "coulthard", "frentzen")))),
+    "formula1-8": (formula1, (1997, 1999, *(D[d] for d in (
+        "fisichella", "ralf", "trulli", "barrichello", "hill")))),
+    "formula1-9": (formula1, (1999, 2001, *(D[d] for d in (
+        "hakkinen", "irvine", "ralf", "trulli", "villeneuve")))),
+    "formula1-10": (formula1, (2000, 2002, *(D[d] for d in (
+        "fisichella", "irvine", "ralf", "villeneuve", "schumacher")))),
+    "goals-1": (goals, (1995, 1998, "Arsenal", "Aston Villa", "Chelsea",
+        "Everton", "Newcastle")),
+    "goals-2": (goals, (1997, 2000, "Leeds", "Leicester", "Liverpool",
+        "Tottenham", "West Ham")),
+    "goals-3": (goals, (1999, 2002, "Arsenal", "Everton", "Man United",
+        "Southampton", "Sunderland")),
+    "goals-4": (goals, (2001, 2004, "Blackburn", "Bolton", "Charlton",
+        "Fulham", "Middlesbrough")),
+    "goals-5": (goals, (2003, 2006, "Aston Villa", "Blackburn", "Man City",
+        "Newcastle", "Portsmouth")),
+    "goals-6": (goals, (2008, 2011, "Everton", "Fulham", "Stoke",
+        "Sunderland", "Wigan")),
+    "goals-7": (goals, (2010, 2013, "Aston Villa", "Liverpool", "Man City",
+        "Newcastle", "West Brom")),
+    "goals-8": (goals, (2012, 2015, "Chelsea", "Southampton", "Stoke",
+        "Swansea", "West Ham")),
+    "goals-9": (goals, (2015, 2018, "Bournemouth", "Crystal Palace", "Leicester",
+        "Southampton", "Watford")),
+    "goals-10": (goals, (2019, 2022, "Arsenal", "Brighton", "Leicester",
+        "Tottenham", "Wolves")),
 }
 PILOT: dict[str, Case] = {
     "nobel-p": (nobel, (("che", "med"), 1961, 1970)),
@@ -303,6 +329,10 @@ PILOT: dict[str, Case] = {
     "formula1-p": (formula1, (1996, 1998, *(D[d] for d in (
         "irvine", "frentzen", "alesi", "villeneuve", "herbert")))),
     "football-p": (football, (2005, 2008)),
+    "goals-p": (goals, (2005, 2007, "Arsenal", "Aston Villa", "Chelsea", "Everton", "Liverpool",
+                        "Man United", "Tottenham")),
+    "goalsb-p": (goals, (2005, 2008, "Arsenal", "Chelsea", "Liverpool", "Man United",
+                         "Tottenham")),
 }
 
 

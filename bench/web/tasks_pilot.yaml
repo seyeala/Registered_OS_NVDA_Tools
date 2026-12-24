@@ -55,3 +55,23 @@ cases:
       guess. End with one line: ANSWER: <value>'
   evaluators:
   - Matches: ANSWER:[\s*`$+]*(?:USD?)?[\s*`$]*28(?![\d,]|\.\d)[^\n]*\s*\Z
+- name: goals-p
+  inputs:
+    agent: bench.researcher
+    input: 'Take the 3 Premier League (England) seasons from 2005-06 to 2007-08, and in them only
+      the league matches that Arsenal, Aston Villa, Chelsea, Everton, Liverpool, Manchester United
+      and Tottenham Hotspur played against each other: each pair meets twice a season, once at each
+      ground. How many goals were scored in all these matches together, by both sides? Use the tools
+      for every fact and do the arithmetic with code; do not guess. End with one line: ANSWER: <value>'
+  evaluators:
+  - Matches: ANSWER:[\s*`$+]*(?:USD?)?[\s*`$]*305(?![\d,]|\.\d)[^\n]*\s*\Z
+- name: goalsb-p
+  inputs:
+    agent: bench.researcher
+    input: 'Take the 4 Premier League (England) seasons from 2005-06 to 2008-09, and in them only
+      the league matches that Arsenal, Chelsea, Liverpool, Manchester United and Tottenham Hotspur
+      played against each other: each pair meets twice a season, once at each ground. How many goals
+      were scored in all these matches together, by both sides? Use the tools for every fact and do
+      the arithmetic with code; do not guess. End with one line: ANSWER: <value>'
+  evaluators:
+  - Matches: ANSWER:[\s*`$+]*(?:USD?)?[\s*`$]*194(?![\d,]|\.\d)[^\n]*\s*\Z
