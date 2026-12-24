@@ -89,8 +89,9 @@ def serve(
                     pace.open -= 1
                     link.close()
                 if status == 429:
-                    print(f"{time.strftime('%H:%M:%S')} refused, {pace.open} others under way",
-                          flush=True)
+                    print(f"{time.strftime('%H:%M:%S')} refused, {pace.open} others under way, "
+                          f"retry-after={answer.getheader('Retry-After')}: "
+                          f"{text[:120].decode(errors='replace')}", flush=True)
                 if status != 429 or time.monotonic() - started > give_up:
                     break
                 pace.hold()
@@ -141,11 +142,14 @@ def main() -> None:
     parser.add_argument("--per-minute", type=float, default=25)
     parser.add_argument("--pause", type=float, default=75,
                         help="the longest wait after a refusal, in seconds")
+    parser.add_argument("--first-pause", type=float, default=15,
+                        help="the first wait after a refusal; it doubles up to --pause")
     parser.add_argument("--timeout", type=float, default=1150, help="seconds for one answer")
     parser.add_argument("--give-up", type=float, default=900, help="seconds of refusals")
     args = parser.parse_args()
     serve(
-        args.upstream, args.port, Pace(args.per_minute, args.pause), args.timeout, args.give_up
+        args.upstream, args.port, Pace(args.per_minute, args.pause, args.first_pause),
+        args.timeout, args.give_up
     ).serve_forever()
 
 
