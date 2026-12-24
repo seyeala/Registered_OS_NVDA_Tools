@@ -62,7 +62,8 @@ changed no answer. The two smaller sets are computed once (`bench/make_tasks.py`
 No model judges anything.
 
 **Fairness.** All modes had the same model, tools and budgets; with the vote, each of the up to
-three runs has that budget. The rule for keeping `ultra` was
+three runs has that budget. In the `general` set `ultra-twice` had three times the budget of `standard`
+for its two or three runs together. The rule for keeping `ultra` was
 written before the hard set was run (ADR-0012), and no mode was changed after seeing it. The vote
 was added later, because of what `ultra` missed.
 
@@ -242,6 +243,9 @@ per run; `before` and `after` refer to the reviewer fix, which does not touch `s
 - `general`: in practice, on other questions, `ultra-twice` got 11 of its 12 finished tries right and
   lost 4, three to a time limit of 2 hours and one to a fault. `standard` got 18 of 27. The faults were
   repaired and the limit raised to 6 hours for both modes before the final runs, in which no run failed.
+- `general`: the token budgets were 25 times those of `config/`: 5,000,000 tokens for `standard` and
+  15,000,000 for `ultra-twice`. 16 of the 60 runs of each used more than `config/` allows, almost all
+  on web tables. With those limits they would have been stopped, so the scores hold for the larger ones.
 - `general`: the questions of each kind come from one generator or one web page family. Five kinds are
   more than one, and still not every task.
 - One model. All sets but `general` are one kind of work: long lookups followed by arithmetic, which
@@ -301,6 +305,12 @@ Set `NVIDIA_API_KEY`, `NVIDIA_BASE_URL` (`https://integrate.api.nvidia.com/v1`) 
     PYTHONPATH=bench uv run python scripts/eval_modes.py --config bench/config \
         --tasks bench/tasks.yaml --modes standard@1 pro@1 --repeat 5 --timeout 900 --log multistep.jsonl
 
+    # the general set; the same with bench/web/tasks_web.yaml, of which the first three formula1 and
+    # the first two goals questions count (the others were not run). It needs a SearXNG server and
+    # Docker (docs/adr/0013-web-and-code-tools.md) and AGENT_RT_SEARCH_URL
+    uv run python scripts/eval_modes.py --config bench/web/config --tasks bench/mixed/tasks_mixed.yaml \
+        --modes standard@1 ultra-twice@1 --repeat 3 --timeout 21600 --log general.jsonl
+
     uv run python bench/hard/score.py ultra.jsonl vote.jsonl
 
 On Windows set `PYTHONPATH` as an environment variable first, and `BENCH_HARD_SEED=7` for the pilot
@@ -317,13 +327,14 @@ the same: the model's answers vary from run to run, and the hosted model may cha
 | `multistep-after`, `long-after` | `decc989`, with `bench/` of `6a21dc4` |
 | `pilot`, `hard` | `d2baa39` |
 | `vote` | `820cbfe`, with `vote: auto` added to `bench/hard/config/modes/ultra.v1.yaml`; the questions are those of `tasks_missed.yaml`, saved in a later commit |
+| `general` | `fb3bef3`, with all requests sent through `bench/pace.py --per-minute 18` |
 
 The vote therefore appears as `ultra@1` in the saved runs; `ultra-vote@1` is the same mode with
 that line in it. All ran on Python 3.12 on Windows with the versions in `uv.lock`.
 
 ## The saved runs
 
-`multistep.csv`, `hard.csv` and `vote.csv` have one row per run: `set`, `mode`, `task`, `run`,
+`multistep.csv`, `hard.csv`, `vote.csv` and `general.csv` have one row per run: `set`, `mode`, `task`, `run`,
 `state`, `last_line` (of the answer), `requests`, `tool_calls`, `input_tokens`, `output_tokens`,
 `seconds` and `error`. `vote.csv` adds `inner_answers`, the last line of each run behind the vote.
 Three second runs finished too late to be saved and are shown as `(not saved)`.

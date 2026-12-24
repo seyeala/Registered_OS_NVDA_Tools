@@ -1,0 +1,14 @@
+# One agent solves the task twice, separately. The same short answer twice is the result; otherwise a
+# third run gets both solutions and goes back to the source for the parts that differ (ADR-0017). An
+# agent with a tool that writes, or runs something outside the sandbox, solves the task once.
+# Proposed until a recorded evaluation run enables it (WP12); scores: bench/results/README.md.
+id: ultra-twice
+version: 1
+pattern: solve_twice
+# For all runs together: three times standard@1's. Its scores were measured with 25 times the tokens
+# (bench/web/config); raise them for long web research, which this would stop.
+budgets:
+  request_limit: 60
+  tool_calls_limit: 120
+  total_tokens_limit: 600000
+status: proposed

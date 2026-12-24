@@ -22,7 +22,8 @@ This joins two known ideas: self-consistency (several samples, the commonest ans
 arXiv 2305.14325). Unlike a vote, it does not need one of the answers to be right: each may hold a
 different mistake. Unlike a reviewer, it does not judge an answer by its looks.
 
-It is a pattern of its own. Whether mode `ultra` should use it is a separate decision. The tool catalogue says of each tool whether it is `repeatable`: it only reads, or runs in the
+It is a mode of its own, `ultra-twice`, beside `standard`, `pro` and `ultra`, which stay as they are.
+The tool catalogue says of each tool whether it is `repeatable`: it only reads, or runs in the
 sandbox. An agent with any other tool solves the task once.
 
 ## Result

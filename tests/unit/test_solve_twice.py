@@ -73,3 +73,12 @@ async def test_work_that_leaves_something_behind_is_done_once(
 ) -> None:
     out, asked = await solve(sample_config, monkeypatch, ["ANSWER: 1"], effects="write")
     assert out == "ANSWER: 1" and asked == ["Task T"]
+
+
+def test_the_mode_of_the_sample_config(sample_config: RuntimeConfig) -> None:
+    request = TaskRequest(agent="demo.assistant", input="T", mode="ultra-twice")
+    resolved = modes.resolve(request, sample_config)
+    patterns.check(resolved)
+    assert (modes.label(resolved), resolved.mode.pattern) == ("ultra-twice@1", "solve_twice")
+    single = sample_config.modes["standard@1"].budgets
+    assert resolved.mode.budgets == {name: 3 * limit for name, limit in single.items()}
