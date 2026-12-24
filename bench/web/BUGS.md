@@ -6,6 +6,7 @@ in the code or a prompt caused them.
 
 | Seen in | What went wrong | Status | Test in `tests/unit/test_data_check.py` |
 |---|---|---|---|
+| `dd4` | Two web tries of `ultra-twice` reached the 2-hour limit of a try, most of it spent waiting in the queue for the endpoint. | Setting changed: 6 hours for a try, for every mode compared. The two lost tries count as failed in `dd4`. | none, a run setting |
 | `dd3` | The endpoint ended every answer that took more than about 5 minutes (22 of 139), the cause behind the earlier timeouts too. | Fixed: `stream: true` for the provider. | `tests/unit/test_models.py` |
 | `dd3` | On questions without lookups `ultra` planned for 10 to 40 minutes, and nothing checked the answer. | Another flow is tried: ADR-0017. | `tests/unit/test_solve_twice.py` |
 | `dd2` | Ten processes that each repeated refused requests every 8 seconds kept the endpoint refusing all of them. | Fixed: `bench/pace.py`, one queue for all, which waits 75 seconds after a refusal. | `tests/unit/test_bench_pace.py` |
