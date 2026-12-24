@@ -108,9 +108,9 @@ async def tool_catalog(ref: str) -> list[dict[str, Any]]:
     return await tools.catalog(built[ref], config)
 
 
-async def page_texts(urls: list[str]) -> list[dict[str, str]]:
-    """``tools.page_texts``, for a pattern. Network I/O, so run it in a recorded step."""
-    return await tools.page_texts(urls)
+async def page_text(url: str) -> str | None:
+    """``tools.page_text``, for a pattern. Network I/O, so run it in a recorded step."""
+    return await tools.page_text(url)
 
 
 async def offered_tools(ref: str, settings: ContextSettings) -> list[dict[str, Any]]:

@@ -6,6 +6,8 @@ in the code or a prompt caused them.
 
 | Seen in | What went wrong | Status | Test in `tests/unit/test_data_check.py` |
 |---|---|---|---|
+| `dd1` | The endpoint refused requests ("429 Too Many Requests") for longer than the 6 retries waited, about 30 seconds, and the tries failed. | Fixed: 40 retries in `config/providers.yaml` here, and fewer runs at once. | none, a setting |
+| a review | An answer that crossed the hand-in mark was thrown away; rows a program printed twice with different values, or typed beside it, were lost; large pages could end a task. | Fixed before a measured run. | `tests/unit/test_hand_in.py`, `tests/unit/test_data_check.py` |
 | `dc2`, `dc3` | A model request that took over 300 seconds was dropped and begun again until the task failed (4 tries). | Fixed: `timeout_s: 1200` in `config/providers.yaml` here. | none, a setting |
 | `dc3` | A plan that was not valid JSON ended the task. | Fixed: a second try, then no plan and a review. | `test_a_plan_that_cannot_be_read_does_not_end_the_task` |
 | `dc3` | The second reader spent over an hour of a 2-hour try. | Eased: a table made by a program is checked by a sample of 30 rows. | `test_a_program_makes_the_table_and_a_sample_is_read_again` |

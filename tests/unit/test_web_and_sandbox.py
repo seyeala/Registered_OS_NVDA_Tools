@@ -367,6 +367,8 @@ async def test_a_program_gets_whole_pages(
     result = await tool("print([(len(p), p[:4], p[-9:]) for p in PAGES])", urls)
     assert result["stdout"] == f"{[(len(long + u), long[:4], u[-9:]) for u in urls]}\n"
     assert (await tool("print('PAGES' in globals())"))["stdout"] == "False\n"
+    lines = await tool("from __future__ import annotations\n\nboom", urls)
+    assert "line 3" in lines["stderr"] and "boom" in lines["stderr"]
     with pytest.raises(ToolFailed, match="gone"):
         await tool("print(1)", ["https://gone.example"])
 

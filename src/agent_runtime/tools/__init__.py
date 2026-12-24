@@ -74,7 +74,7 @@ __all__ = [
     "build_toolsets",
     "catalog",
     "kinds",
-    "page_texts",
+    "page_text",
     "register_kind",
     "requires_approval",
     "skills",
@@ -89,6 +89,7 @@ _KINDS: dict[str, Loader] = {}
 # Names the JSON Lines file that tool calls are traced to; unset, nothing is traced.
 TRACE_ENV = "AGENT_RT_TOOL_TRACE"
 PAGE_SECONDS = 40  # to load a page again for a second reading
+MAX_PAGE_BYTES = 1_500_000  # one recorded step may hold: Temporal refuses more than 2 MB
 _trace_lock = threading.Lock()
 
 # The checkpointed tool of each entry, per engine (the owner of the ``checkpoint`` given), so
@@ -153,20 +154,20 @@ async def catalog(agent: Any, config: RuntimeConfig) -> list[dict[str, Any]]:
                     "parameters": schema,
                     "effects": entry.effects,
                     "more": _more(entry, name, schema),
+                    # Whether its argument ``pages`` gives web pages to a program (ADR-0016).
+                    "pages": entry.kind == "python-sandbox" and entry.pages,
                 }
             )
     return out
 
 
-async def page_texts(urls: list[str]) -> list[dict[str, str]]:
-    """``url`` and whole ``text`` of the pages that can be had."""
-    out = []
-    for url in urls:
-        try:
-            out.append({"url": url, "text": (await web.load(url, PAGE_SECONDS))["text"]})
-        except ToolFailed:
-            continue
-    return out
+async def page_text(url: str) -> str | None:
+    """The whole text of a page, or ``None`` when it cannot be had or is too large to record."""
+    try:
+        text = (await web.load(url, PAGE_SECONDS))["text"]
+    except ToolFailed:
+        return None
+    return text if len(json.dumps(text)) <= MAX_PAGE_BYTES else None
 
 
 async def definitions(agent: Any) -> list[dict[str, Any]]:

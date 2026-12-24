@@ -5,7 +5,7 @@ providers:
     credential_ref: env://NVIDIA_API_KEY
     access_class: prototype
     timeout_s: 1200  # one long answer can take this model many minutes when it is busy
-    max_retries: 6  # the free endpoint limits requests per minute
+    max_retries: 40  # the free endpoint refuses requests for minutes at a time (8 s apart)
     models:
       - id_env: NVIDIA_CHAT_MODEL
         capabilities: [chat]

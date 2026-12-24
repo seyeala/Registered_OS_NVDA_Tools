@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import importlib
 import json
 import re
 import time
@@ -371,10 +372,8 @@ async def settle(answer: str, need: DataNeed = NEED) -> tuple[Collected, str]:
     async def read(prompt: str) -> str:
         return "1 | 1\n2 | 3\n3 | 12\n4 | 1"
 
-    async def calls() -> list[Call]:
-        return [_call("Monza Spa Hill Alesi")]
-
-    done = await collect("T", "P", need, work, read, calls, {"page"})
+    calls = [_call("Monza Spa Hill Alesi")]
+    done = await collect("T", "P", need, work, read, lambda: calls, {"page"})
     return done, asked[-1]
 
 
@@ -660,10 +659,7 @@ async def _program(
         truth = {row.rpartition(" | ")[0]: row.rpartition(" | ")[2] for row in ROWS}
         return "\n".join(f"{n} | {99 if name == wrong else truth[name]}" for n, name in listed)
 
-    async def calls() -> list[Call]:
-        return done
-
-    result = await collect("T", "P", BIG, work, read, calls, {"page"}, runs={"run"})
+    result = await collect("T", "P", BIG, work, read, lambda: done, {"page"}, runs={"run"})
     return result, asked, read_asked
 
 
@@ -692,6 +688,40 @@ async def test_a_row_the_program_and_the_reader_disagree_on_stays_open() -> None
 async def test_missing_rows_send_the_program_back() -> None:
     result, asked, _ = await _program([_ran(ROWS[:50]), _ran(ROWS)], [PROGRAM_SAYS] * 2)
     assert "50 rows; about 100 were expected" in asked[1] and len(result.table.rows) == 100
+
+
+async def test_a_row_printed_with_two_values_is_not_accepted() -> None:
+    twice = [*ROWS, "Race 4 | Hill | 77"]  # not one of the sampled rows
+    result, asked, _ = await _program([_ran(twice)] * 2, [PROGRAM_SAYS, "PROGRAM IS RIGHT"])
+    assert "4 and 77" in asked[1] and len(result.open) == 1
+    result, _, _ = await _program([_ran(twice), _ran(ROWS)], [PROGRAM_SAYS] * 2)
+    assert result.open == []
+    result, _, _ = await _program([_ran(ROWS[:50]), _ran(twice)], [PROGRAM_SAYS] * 2)
+    assert len(result.open) == 1 and "4 and 77" in result.open[0]
+
+
+async def test_rows_typed_beside_the_program_are_kept() -> None:
+    typed = "\n".join([PROGRAM_SAYS, *ROWS[95:]])
+    result, asked, read = await _program([_ran(ROWS[:95])], [typed])
+    assert len(result.table.rows) == 100 and result.open == [] and "Race 98 | Hill" in read[0]
+
+
+async def test_pages_that_programs_read_are_sources(monkeypatch: pytest.MonkeyPatch) -> None:
+    async def step(kind: str, spec: dict[str, Any], payload: dict[str, Any]) -> dict[str, Any]:
+        assert kind == "page"
+        return {"text": None if spec["url"] == "gone" else f"text of {spec['url']}"}
+
+    flow = importlib.import_module("agent_runtime.patterns.plan_cover_verify")
+    monkeypatch.setattr(flow, "gate_step", step)
+    calls = [
+        Call("open", {"url": ["u"]}, "", 0, "retried"),
+        Call("open", {"url": "u", "part": 2}, "", 0, "success", "a part", "a part"),
+        Call("run", {"pages": ["u", "gone"]}, "", 0, "success"),
+        Call("other", {"pages": 5}, "", 0, "success"),
+    ]
+    found = await flow._sources(calls, {"run"})
+    assert [call.args.get("url") for call in found] == [["u"], None, None, "u"]
+    assert found[-1].content["text"] == "text of u"
 
 
 @pytest.mark.parametrize("bad", [_ran(ROWS, note="...[output cut: 9 bytes in all]..."),

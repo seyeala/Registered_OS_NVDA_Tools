@@ -7,6 +7,14 @@ agents:
       - web.search
       - web.open
       - code.run_python
+  # For questions that hold all their text (bench/mixed).
+  - id: bench.reader
+    instructions: >-
+      You answer questions about a text you are given. Read all of it with care and use code for
+      the arithmetic.
+    model_profile: nvidia-catalog/chat
+    tools:
+      - code.run_python
   - id: demo.planner
     instructions: >-
       Write a short numbered plan for the task you are given. Do not carry out the task;

@@ -362,7 +362,10 @@ def _compute_prompt(task: str, plan: Sequence[Lookup], program: Call | None = No
     code = "copy every row of the table into it"
     shown = ""
     if program is not None:
-        code = "let it make the table again with the program below instead of typing the rows"
+        code = (
+            "let it make the table again with the program below instead of typing the rows, and "
+            "add a row of the table only if the program does not print it"
+        )
         others = {key: value for key, value in program.args.items() if key != "code"}
         shown = (
             f"\n\nThe program that made the table, a call of {program.tool} with "
@@ -483,22 +486,26 @@ async def _plan(
 PAGE = "web page"
 
 
-async def _sources(calls: list[Call], tools: Sequence[dict[str, Any]]) -> list[Call]:
-    """``calls``, and the pages that programs read without the executor seeing them whole."""
-    runs = {tool["name"] for tool in tools if tool["effects"] == "execute"}
-    urls = list(dict.fromkeys(
+async def _sources(calls: list[Call], runs: set[str]) -> list[Call]:
+    """``calls``, and the pages that the programs ``runs`` read without the executor seeing them
+    whole."""
+    urls = dict.fromkeys(
         url for call in calls if call.tool in runs and call.outcome == "success"
         for url in call.args.get("pages") or [] if isinstance(url, str)
-    ))[:MAX_PAGES]
-    if not urls:
-        return calls
-    pages = (await gate_step("pages", {"urls": urls}, {}))["pages"]
-    whole = {page["url"] for page in pages}
-    kept = [call for call in calls if call.args.get("url") not in whole]
+    )
+    whole: dict[str, str] = {}
+    for url in list(urls)[:MAX_PAGES]:
+        text = (await gate_step("page", {"url": url}, {}))["text"]
+        if text is not None:
+            whole[url] = text
+    kept = [
+        call for call in calls
+        if not (isinstance(url := call.args.get("url"), str) and url in whole)
+    ]
     return kept + [
-        Call(PAGE, {"url": page["url"]}, json.dumps({"url": page["url"]}), 0, "success",
-             page, json.dumps(page, ensure_ascii=False))
-        for page in pages
+        Call(PAGE, {"url": url}, json.dumps({"url": url}), 0, "success", {"url": url, "text": text},
+             json.dumps({"url": url, "text": text}, ensure_ascii=False))
+        for url, text in whole.items()
     ]
 
 
@@ -578,21 +585,23 @@ async def _attempt(
 
     reasons: dict[str, str] = {}  # why a gap is said not to matter, by id
     flagged = False
+    handed: list[bool] = []  # filled when the executor had to stop early
     # Without a plan there is nothing to cover, so the reviewer looks at the result.
     task, unsettled, plan = run.input, plan is None, plan or []
     prompt = _work_prompt(task, plan)
     if need is not None:
         reader = agent_for(role_agent(run, "reader"))
+        runs = {tool["name"] for tool in tools if tool.get("pages")}
         collected = await data_check.collect(
             task, _planned(plan), need,
             lambda text: run_agent_output(
-                executor, text, output_type=str, messages=work, hand_in=True
+                executor, text, output_type=str, messages=work, hand_in=True, handed=handed
             ),
             lambda text: try_agent(reader, text, role="reader"),
-            lambda: _sources(tool_calls(work), tools),
+            lambda: tool_calls(work),
             {PAGE, *(tool["name"] for tool in tools if tool["effects"] == "read")},
             lambda: budget_left(DATA_RESERVE_REQUESTS, DATA_RESERVE_SHARE),
-            {tool["name"] for tool in tools if tool["effects"] == "execute"},
+            runs, lambda: _sources(tool_calls(work), runs),
         )
         if collected.table is None:  # go on as without the check, with what was found
             prompt = _again_prompt(
@@ -605,7 +614,9 @@ async def _attempt(
             task = f"{task}\n\n{data_check.block(need, collected)}"
             prompt = _compute_prompt(task, plan, collected.program)
     for left in range(max_fills, -1, -1):
-        output = await run_agent_output(executor, prompt, messages=work, hand_in=True)
+        output = await run_agent_output(
+            executor, prompt, messages=work, hand_in=True, handed=handed
+        )
         structured = not isinstance(output, str)
         if structured:
             draft = json.dumps(output, ensure_ascii=False)
@@ -633,7 +644,7 @@ async def _attempt(
             c.outcome == "denied" or _uncertain(c, known) for c in calls
         )
         if reviewer is None or not (
-            review == "always" or flagged or doubtful or unsettled or was_cut(calls)
+            review == "always" or flagged or doubtful or unsettled or handed or was_cut(calls)
         ):
             return draft
         approved, feedback = parse_verdict(

@@ -39,6 +39,7 @@ MAX_CODE_CHARS = 100_000
 MAX_OUTPUT_CHARS = 20_000  # of stdout and of stderr, each
 MAX_PAGES = 20  # one program may read
 MAX_PAGES_CHARS = 10_000_000  # together
+PAGES_SECONDS = 240  # for loading them all
 START_SECONDS = 30  # allowed for Docker itself, on top of the program's time
 KILLED = 137  # exit status of a process ended by SIGKILL
 MAX_RUNNING = 4  # containers one worker runs at a time; further calls wait
@@ -107,13 +108,21 @@ def make_tool(entry: ToolEntry) -> Callable[..., Any]:
             pages: Full addresses, starting with https://.
         """
         if pages:
-            texts, size = [], 0
-            for url in pages:
-                texts.append((await web.load(url, entry.timeout_seconds))["text"])
-                size += len(texts[-1])
-                if size > MAX_PAGES_CHARS:
-                    raise ToolFailed(f"{entry.id}: these pages are too long for one program")
-            code = f"PAGES = {texts!a}\n{code}"
+            try:
+                async with asyncio.timeout(PAGES_SECONDS):
+                    found = await asyncio.gather(
+                        *(web.load(url, entry.timeout_seconds) for url in pages)
+                    )
+            except TimeoutError as exc:
+                raise ToolFailed(f"{entry.id}: these pages took too long to load") from exc
+            texts = [page["text"] for page in found]
+            if sum(map(len, texts)) > MAX_PAGES_CHARS:
+                raise ToolFailed(f"{entry.id}: these pages are too long for one program")
+            # The program is compiled by itself, so that its lines keep their numbers.
+            code = (
+                f"exec(compile({code!a}, '<program>', 'exec', dont_inherit=True), "
+                f"{{'__name__': '__main__', 'PAGES': {texts!a}}})"
+            )
         return await asyncio.get_running_loop().run_in_executor(
             _pool, _run, entry.id, image, code, entry.timeout_seconds
         )

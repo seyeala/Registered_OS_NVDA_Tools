@@ -23,7 +23,7 @@ from __future__ import annotations
 import json
 import re
 import unicodedata
-from collections.abc import Awaitable, Callable, Sequence
+from collections.abc import Awaitable, Callable, Collection, Sequence
 from dataclasses import dataclass, field
 from decimal import Decimal
 from typing import Annotated, Any
@@ -584,7 +584,9 @@ def _program_rule(need: DataNeed) -> str:
     )
 
 
-def _printed(need: DataNeed, calls: Sequence[Call], runs: set[str]) -> tuple[Table, Call] | None:
+def _printed(
+    need: DataNeed, calls: Sequence[Call], runs: Collection[str]
+) -> tuple[Table, Call] | None:
     """The table the last program that succeeded printed, with its call. A long output that was
     cut is no table."""
     for call in reversed(calls):
@@ -598,11 +600,24 @@ def _printed(need: DataNeed, calls: Sequence[Call], runs: set[str]) -> tuple[Tab
     return None
 
 
-def _sample(table: Table) -> Table:
-    """``SAMPLE_ROWS`` rows spread over the table."""
+def _with_typed(table: Table, typed: Table) -> Table:
+    """The table a program printed, with the notes and rows the executor typed beside it."""
+    table.notes, table.sources = typed.notes, typed.sources
+    for key, row in typed.rows.items():
+        if key not in table.rows:
+            table.rows[key] = row
+        elif not _same(table.rows[key].values, row.values):
+            table.conflicts.setdefault(key, []).append(row.values)
+    return table
+
+
+def _sample(table: Table, also: Collection[Key]) -> Table:
+    """``SAMPLE_ROWS`` rows spread over the table, the rows ``also`` and those it holds with two
+    values."""
     keys = list(table.rows)
     step = max(1.0, len(keys) / SAMPLE_ROWS)
-    picked = [keys[int(n * step)] for n in range(min(SAMPLE_ROWS, len(keys)))]
+    picked = {keys[int(n * step)]: None for n in range(min(SAMPLE_ROWS, len(keys)))}
+    picked |= {key: None for key in [*also, *table.conflicts] if key in table.rows}
     return Table(
         rows={key: table.rows[key] for key in picked},
         conflicts={key: table.conflicts[key] for key in picked if key in table.conflicts},
@@ -650,7 +665,8 @@ def _collect_prompt(task: str, planned: str, need: DataNeed, programs: bool) -> 
 def _form_prompt(need: DataNeed, reply: str, rule: str = "") -> str:
     if rule:
         return (
-            f"The last program you ran printed no table that can be read; a long output is cut.\n"
+            f"The last program you ran printed no table that can be read: it failed, printed no "
+            "row in the right form, or printed over 20,000 characters, which are cut.\n"
             f"Your reply was:\n{reply}\n\nGive the table now. {_form(need)}\n{rule}"
         )
     return (
@@ -678,10 +694,15 @@ def block(need: DataNeed, collected: Collected) -> str:
     if collected.open:
         shown = "\n".join(f"- {text}" for text in collected.open[:MAX_OPEN_SHOWN])
         more = len(collected.open) - MAX_OPEN_SHOWN
+        others = "the others were read twice with the same result"
+        if collected.program is not None:
+            others = "a program took them all from the sources, so others may be wrong too"
         left = (
-            "\n\nThese rows are not confirmed; the others were read twice with the same result:\n"
+            f"\n\nThese rows are not confirmed; {others}:\n"
             f"{shown}" + (f"\n- and {more} more rows" if more > 0 else "")
         )
+    elif collected.program is not None:
+        left = "\n\nA program took the rows from the sources; a sample was read again and agreed."
     return (
         f"Data already collected for this task ({need.rows_mean}; values: {need.value_format}). "
         f"Rows: {len(table.rows)}{_sums(need, table)}.\n"
@@ -691,27 +712,32 @@ def block(need: DataNeed, collected: Collected) -> str:
 
 async def collect(
     task: str, planned: str, need: DataNeed, work: Ask, read: Read,
-    calls: Callable[[], Awaitable[Sequence[Call]]], reads: set[str],
-    room: Callable[[], bool] = lambda: True, runs: set[str] = frozenset(),  # type: ignore[assignment]
+    calls: Callable[[], Sequence[Call]], reads: set[str],
+    room: Callable[[], bool] = lambda: True, runs: Collection[str] = (),
+    sources: Callable[[], Awaitable[Sequence[Call]]] | None = None,
 ) -> Collected:
     """Collect the table, have it read again and settle what differs. ``work`` and ``read`` ask
     the executor and the reader; ``calls`` gives the executor's calls so far, and ``reads`` names
-    the tools whose results are sources, ``runs`` those that run programs."""
+    the tools whose results are sources, ``runs`` those that run programs. ``sources`` gives the
+    calls with the pages the programs read, for the second reading."""
+
+    async def second_reading(part: Table, sample: bool = False) -> Readings:
+        given = calls() if sources is None else await sources()
+        return await readings(task, need, part, given, reads, read, room, sample)
+
     reply = await work(_collect_prompt(task, planned, need, bool(runs)))
     table = parse(need, reply)
     if runs and FROM_PROGRAM in reply.upper() and len(table.rows) < need.rows / 2:
-        printed = _printed(need, await calls(), runs)
+        printed = _printed(need, calls(), runs)
         if printed is None:
             again = await work(_form_prompt(need, reply, _program_rule(need)))
-            printed = _printed(need, await calls(), runs) if (
-                FROM_PROGRAM in again.upper()
-            ) else None
+            printed = _printed(need, calls(), runs) if FROM_PROGRAM in again.upper() else None
             if printed is None:
                 reply, table = again, parse(need, again)
         if printed:
-            printed[0].notes, printed[0].sources = table.notes, table.sources
             return await _check_program(
-                task, need, *printed, reply, work, read, calls, reads, room, runs
+                task, need, table, printed, reply, work, second_reading,
+                lambda: _printed(need, calls(), runs), room,
             )
     if not table.rows and "|" not in reply and len(reply.splitlines()) < need.rows / 2:
         return Collected(None, reply)  # not a table in another form
@@ -719,7 +745,7 @@ async def collect(
         table = parse(need, await work(_form_prompt(need, reply)))
         if not table.rows:
             return Collected(None, reply)
-    second = await readings(task, need, table, await calls(), reads, read, room)
+    second = await second_reading(table)
     found = points(table, second)
     short = len(table.rows) < need.rows
     # Without any second reading, looking every row up again would be the whole work once more.
@@ -737,24 +763,26 @@ async def collect(
 
 
 async def _check_program(
-    task: str, need: DataNeed, table: Table, program: Call, reply: str, work: Ask, read: Read,
-    calls: Callable[[], Awaitable[Sequence[Call]]], reads: set[str], room: Callable[[], bool],
-    runs: set[str],
+    task: str, need: DataNeed, typed: Table, printed: tuple[Table, Call], reply: str, work: Ask,
+    second_reading: Callable[[Table, bool], Awaitable[Readings]],
+    print_again: Callable[[], tuple[Table, Call] | None], room: Callable[[], bool],
 ) -> Collected:
     """Check a table that a program made. It makes no slips in single rows: when it is wrong, it
     is wrong in many, so a sample shows it, and the program is corrected instead of the rows."""
-    part = _sample(table)
-    second = await readings(task, need, part, await calls(), reads, read, room, sample=True)
+    table, program = _with_typed(printed[0], typed), printed[1]
+    part = _sample(table, typed.rows)
+    second = await second_reading(part, True)
     second.extra.clear()  # rows outside the sample are not missing
     found = points(part, second)
     if (found or len(table.rows) < need.rows) and room():
         answer = await work(_program_prompt(task, need, table, program, found))
-        printed = _printed(need, await calls(), runs) if FROM_PROGRAM in answer.upper() else None
-        if printed:
-            notes = (table.notes, table.sources)
-            table, program = printed
-            table.notes, table.sources = notes
-            gone = [point for point in found if point.key not in table.rows]
-            part.rows = {key: table.rows[key] for key in part.rows if key in table.rows}
-            found = points(part, second) + gone
+        new = print_again() if FROM_PROGRAM in answer.upper() else None
+        if new:
+            gone = [point for point in found if point.key not in new[0].rows]
+            table, program = new
+            table.notes, table.sources = typed.notes, typed.sources
+            # The same rows again, which have a second reading, and what is unclear now.
+            asked = {key: table.rows[key] for key in part.rows if key in table.rows}
+            asked |= {key: table.rows[key] for key in table.conflicts}
+            found = points(Table(rows=asked, conflicts=table.conflicts), second) + gone
     return Collected(table, reply, [point.text for point in found], program)

@@ -26,10 +26,11 @@ tries that answered, and no answer at all in 5 of 16. The causes were general:
    single rows: if it is wrong, it is wrong in many. So the reader reads only 30 rows spread over
    the table, and when one differs the executor corrects the program, not the row. The later prompt
    gets the program, so the answer is computed from the same rows. The pages the reader needs are
-   loaded in a recorded step.
+   loaded in recorded steps, one for each page; a page over 1.5 MB is left out.
 3. **An agent hands in before its budget ends.** `run_agent(hand_in=True)` keeps back a quarter of
    the tokens left and three requests. When the rest is used, the agent is asked once for the best
-   result it can give from what it has. The task's limits do not change. Used by the pattern
+   result it can give from what it has. The task's limits do not change, and an answer that arrives after that mark
+   counts. `plan_cover_verify` has the reviewer look at what was handed in. Used by the pattern
    `single` and by the executor of `plan_cover_verify`.
 4. **A plan is not required.** `plan_cover_verify` asks a second time for a plan that cannot be read,
    then goes on without one, and has the reviewer look at the result.
