@@ -587,5 +587,6 @@ from agent_runtime.patterns import (  # noqa: E402,F401
     plan_cover_verify,
     plan_execute_review,
     single,
+    solve_twice,
     workflow,
 )

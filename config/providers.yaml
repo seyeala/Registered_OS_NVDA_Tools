@@ -1,7 +1,8 @@
 # Model providers. Model IDs and base URLs come from env vars; never hard-code them.
 # A profile may set timeout_s (seconds per request attempt, default 300) and max_retries
 # (client retries of a failed request, default 2). A request cut off by timeout_s starts from
-# nothing, so allow for the longest answer.
+# nothing, so allow for the longest answer. stream: true receives answers piece by piece: needed
+# where the endpoint cuts a connection that is silent for some minutes.
 # An agent's model_profile is PROVIDER/CAPABILITY: the provider's first model with that
 # capability. Capabilities are free names, so a provider can offer several models, for example
 # one with [chat] and a smaller one with [chat-small].
@@ -18,6 +19,7 @@ providers:
     base_url_env: NVIDIA_BASE_URL
     credential_ref: env://NVIDIA_API_KEY
     access_class: prototype
+    stream: true
     models:
       - id_env: NVIDIA_CHAT_MODEL
         capabilities: [chat]

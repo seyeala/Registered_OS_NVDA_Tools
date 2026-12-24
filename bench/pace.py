@@ -63,6 +63,9 @@ def serve(
                     link.request("POST", to.path.rstrip("/") + self.path, body, headers)
                     answer = link.getresponse()
                     status, kind = answer.status, answer.getheader("Content-Type")
+                    if "event-stream" in (kind or ""):
+                        self.stream(answer, started)
+                        return
                     text = answer.read()
                 except (OSError, http.client.HTTPException) as exc:
                     status, kind = 504, "application/json"
@@ -83,6 +86,22 @@ def serve(
                 self.wfile.write(text)
             except OSError:  # the caller has gone
                 pass
+
+        def stream(self, answer: http.client.HTTPResponse, started: float) -> None:
+            """Pass on a streamed answer as it arrives. The end of the connection ends it; the
+            caller sees by the text itself whether it is whole."""
+            self.send_response(answer.status)
+            self.send_header("Content-Type", "text/event-stream")
+            self.end_headers()
+            end = "streamed"
+            try:
+                while piece := answer.read1(65536):
+                    self.wfile.write(piece)
+                    self.wfile.flush()
+            except (OSError, http.client.HTTPException) as exc:
+                end = type(exc).__name__
+            print(f"{time.strftime('%H:%M:%S')} {answer.status} {time.monotonic() - started:.0f}s "
+                  f"{end} sent={pace.sent} refused={pace.refused}", flush=True)
 
         def log_message(self, *args: object) -> None:
             pass

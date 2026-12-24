@@ -22,3 +22,4 @@ Each record has: **Status** (proposed, accepted, superseded), **Date**, **Contex
 | [0014](0014-recorded-pairs.md) | Mode `ultra` records pairs of runs as training data | Proposed |
 | [0015](0015-data-check.md) | Mode `ultra` checks the data copied from tool results | Proposed |
 | [0016](0016-programs-read-pages.md) | Programs read whole pages, and a task keeps what it has | Proposed |
+| [0017](0017-solve-twice.md) | Solve twice, settle what differs | Proposed |

@@ -156,6 +156,8 @@ async def catalog(agent: Any, config: RuntimeConfig) -> list[dict[str, Any]]:
                     "more": _more(entry, name, schema),
                     # Whether its argument ``pages`` gives web pages to a program (ADR-0016).
                     "pages": entry.kind == "python-sandbox" and entry.pages,
+                    # Whether it leaves nothing behind: it only reads, or runs in the sandbox.
+                    "repeatable": entry.effects == "read" or entry.kind == "python-sandbox",
                 }
             )
     return out

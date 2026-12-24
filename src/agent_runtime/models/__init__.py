@@ -9,10 +9,13 @@ import logging
 import os
 from collections.abc import Callable
 
-from pydantic_ai.models import Model
+from pydantic_ai.exceptions import ModelAPIError, ModelHTTPError
+from pydantic_ai.messages import ModelMessage, ModelResponse
+from pydantic_ai.models import Model, ModelRequestParameters
 from pydantic_ai.models.openai import OpenAIChatModel
 from pydantic_ai.models.test import TestModel
 from pydantic_ai.profiles.openai import SAMPLING_PARAMS as OPENAI_SAMPLING_PARAMS
+from pydantic_ai.profiles.openai import OpenAIModelProfile
 from pydantic_ai.providers.deepseek import DeepSeekProvider
 from pydantic_ai.providers.openai import OpenAIProvider
 from pydantic_ai.settings import ModelSettings
@@ -177,6 +180,47 @@ def _own_settings_only(provider: OpenAIProvider | DeepSeekProvider) -> None:
         setattr(provider.client, name, None)
 
 
+STREAM_TRIES = 3  # for an answer whose stream breaks off
+
+
+class _StreamedChatModel(OpenAIChatModel):
+    """Asks for each response as a stream and returns it whole."""
+
+    async def request(
+        self,
+        messages: list[ModelMessage],
+        model_settings: ModelSettings | None,
+        model_request_parameters: ModelRequestParameters,
+    ) -> ModelResponse:
+        for left in range(STREAM_TRIES - 1, -1, -1):
+            try:
+                async with self.request_stream(
+                    messages, model_settings, model_request_parameters
+                ) as stream:
+                    async for _ in stream:
+                        pass
+                    return stream.get()
+            except ModelHTTPError:  # the client has already repeated what can be repeated
+                raise
+            except ModelAPIError:  # the connection broke on the way
+                if not left:
+                    raise
+        raise AssertionError  # not reached
+
+
+def _chat_model(
+    profile: ProviderProfile, entry: ModelEntry, provider: OpenAIProvider | DeepSeekProvider
+) -> Model:
+    settings = request_settings(profile)
+    if not profile.stream:
+        return OpenAIChatModel(model_name(entry), provider=provider, settings=settings)
+    # Without a finish reason a stream was cut off: an error, not a short answer.
+    whole = OpenAIModelProfile(openai_chat_streaming_requires_finish_reason=True)
+    return _StreamedChatModel(
+        model_name(entry), provider=provider, settings=settings, profile=whole
+    )
+
+
 @register("openai-compatible")
 def _openai_compatible(provider: ProviderProfile, entry: ModelEntry) -> Model:
     """The base URL comes only from ``base_url_env`` and the key only from ``credential_ref``:
@@ -189,18 +233,14 @@ def _openai_compatible(provider: ProviderProfile, entry: ModelEntry) -> Model:
         api_key=_secret(provider) or NO_API_KEY,
     )
     _own_settings_only(openai_provider)
-    return OpenAIChatModel(
-        model_name(entry), provider=openai_provider, settings=request_settings(provider)
-    )
+    return _chat_model(provider, entry, openai_provider)
 
 
 @register("deepseek")
 def _deepseek(provider: ProviderProfile, entry: ModelEntry) -> Model:
     deepseek_provider = DeepSeekProvider(api_key=_secret(provider))
     _own_settings_only(deepseek_provider)
-    return OpenAIChatModel(
-        model_name(entry), provider=deepseek_provider, settings=request_settings(provider)
-    )
+    return _chat_model(provider, entry, deepseek_provider)
 
 
 @register("test")

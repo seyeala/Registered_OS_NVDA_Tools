@@ -6,6 +6,8 @@ in the code or a prompt caused them.
 
 | Seen in | What went wrong | Status | Test in `tests/unit/test_data_check.py` |
 |---|---|---|---|
+| `dd3` | The endpoint ended every answer that took more than about 5 minutes (22 of 139), the cause behind the earlier timeouts too. | Fixed: `stream: true` for the provider. | `tests/unit/test_models.py` |
+| `dd3` | On questions without lookups `ultra` planned for 10 to 40 minutes, and nothing checked the answer. | Another flow is tried: ADR-0017. | `tests/unit/test_solve_twice.py` |
 | `dd2` | Ten processes that each repeated refused requests every 8 seconds kept the endpoint refusing all of them. | Fixed: `bench/pace.py`, one queue for all, which waits 75 seconds after a refusal. | `tests/unit/test_bench_pace.py` |
 | `dd1` | The endpoint refused requests ("429 Too Many Requests") for longer than the 6 retries waited, about 30 seconds, and the tries failed. | Fixed: 40 retries in `config/providers.yaml` here, and fewer runs at once. | none, a setting |
 | a review | An answer that crossed the hand-in mark was thrown away; rows a program printed twice with different values, or typed beside it, were lost; large pages could end a task. | Fixed before a measured run. | `tests/unit/test_hand_in.py`, `tests/unit/test_data_check.py` |

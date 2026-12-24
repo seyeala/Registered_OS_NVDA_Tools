@@ -2,7 +2,12 @@
 
 from __future__ import annotations
 
+import json
+from typing import Any
+
+import httpx2
 import pytest
+from pydantic_ai import Agent, ModelAPIError
 from pydantic_ai.models.openai import OpenAIChatModel
 from pydantic_ai.models.test import TestModel
 
@@ -98,3 +103,39 @@ def test_no_other_openai_setting_reaches_the_profile_host(
     assert "OpenAI-Organization" not in sent
     assert "OpenAI-Project" not in sent
     assert "fake-ambient" not in repr(sent)
+
+
+def _piece(text: str | None, finish: str | None = None) -> str:
+    choice = {"index": 0, "delta": {"content": text} if text else {}, "finish_reason": finish}
+    data = {
+        "id": "1", "object": "chat.completion.chunk", "created": 1, "model": "x",
+        "choices": [choice],
+    }
+    return f"data: {json.dumps(data)}\n\n"
+
+
+async def test_a_streamed_answer_is_whole_or_asked_for_again(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    sent: list[dict[str, Any]] = []
+    whole = _piece("4") + _piece("2") + _piece(None, "stop") + "data: [DONE]\n\n"
+
+    def answer(request: httpx2.Request) -> httpx2.Response:
+        sent.append(json.loads(request.content))
+        body = _piece("4") if len(sent) < 3 else whole  # the first two break off
+        return httpx2.Response(200, headers={"content-type": "text/event-stream"}, text=body)
+
+    monkeypatch.setenv("LOCAL_BASE_URL", "http://127.0.0.1:9/v1")
+    provider = ProviderProfile.model_validate({
+        "id": "local", "adapter": "openai-compatible", "base_url_env": "LOCAL_BASE_URL",
+        "access_class": "local", "models": [{"id": "x", "capabilities": ["chat"]}], "stream": True,
+    })
+    cfg = RuntimeConfig(providers={"local": provider}, tools={}, agents={}, modes={})
+    model = models.build("local/chat", cfg)
+    model.client._client = httpx2.AsyncClient(transport=httpx2.MockTransport(answer))
+    assert (await Agent(model).run("T")).output == "42"
+    assert len(sent) == 3 and all(request["stream"] for request in sent)
+    monkeypatch.setattr(models, "STREAM_TRIES", 1)
+    sent.clear()
+    with pytest.raises(ModelAPIError, match="finish_reason"):
+        await Agent(model).run("T")

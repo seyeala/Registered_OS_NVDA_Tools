@@ -35,7 +35,10 @@ tries that answered, and no answer at all in 5 of 16. The causes were general:
 4. **A plan is not required.** `plan_cover_verify` asks a second time for a plan that cannot be read,
    then goes on without one, and has the reviewer look at the result.
 5. **Time for a request** is a setting of the provider (`timeout_s`). It has to be longer than the
-   longest answer takes, because a request that is cut off starts from nothing.
+   longest answer takes, because a request that is cut off starts from nothing. With `stream: true`
+   answers arrive piece by piece and are returned whole. The hosted endpoint we use cuts an answer
+   that takes more than about five minutes when it is not streamed. A stream that breaks off, or
+   ends without its last piece, is asked for again.
 
 ## Consequences
 
