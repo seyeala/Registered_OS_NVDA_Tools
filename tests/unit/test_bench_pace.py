@@ -45,6 +45,22 @@ def endpoint() -> Iterator[tuple[str, list[tuple[float, str, str]]]]:
     server.shutdown()
 
 
+def test_the_wait_doubles_until_an_answer(monkeypatch: pytest.MonkeyPatch) -> None:
+    now = [100.0]
+    monkeypatch.setattr(pace.time, "monotonic", lambda: now[0])
+    queue = pace.Pace(per_minute=60, pause=75)
+    waits = []
+    for _ in range(4):
+        queue.hold()
+        queue.hold()  # another request that was already under way
+        waits.append(queue.next - now[0])
+        now[0] = queue.next
+    assert waits == [15, 30, 60, 75] and queue.refused == 8
+    queue.answered()
+    queue.hold()
+    assert queue.next - now[0] == 15
+
+
 def test_requests_are_spaced_and_a_refusal_holds_all(
     endpoint: tuple[str, list[tuple[float, str, str]]], capsys: pytest.CaptureFixture[str]
 ) -> None:

@@ -108,6 +108,7 @@ tools:
     target: search
     endpoint_env: AGENT_RT_SEARCH_URL
     effects: read
+    max_retries: 5  # malformed calls in a row before the run fails
     approval: never
     status: tested
 
@@ -115,6 +116,7 @@ tools:
     kind: web
     target: open
     effects: read
+    max_retries: 5  # malformed calls in a row before the run fails
     approval: never
     status: tested
 
@@ -125,5 +127,6 @@ tools:
     pages: true  # a program may be given whole web pages, loaded as web.open does (ADR-0016)
     effects: execute
     timeout_seconds: 60
+    max_retries: 5  # malformed calls in a row before the run fails
     approval: never
     status: tested

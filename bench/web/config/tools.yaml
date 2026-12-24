@@ -1,5 +1,6 @@
-# The tools of config/tools.yaml (ADR-0013), switched on for this benchmark.
+# The tools of config/tools.yaml (ADR-0013), switched on for this benchmark. max_retries: a call
+# with a wrong argument is sent back with the reason; two in a row must not end hours of work.
 tools:
-  - {id: web.search, kind: web, target: search, endpoint_env: AGENT_RT_SEARCH_URL, effects: read, timeout_seconds: 40, approval: never, status: enabled}
-  - {id: web.open, kind: web, target: open, effects: read, timeout_seconds: 40, approval: never, status: enabled}
-  - {id: code.run_python, kind: python-sandbox, target: "python:3.12-slim", pages: true, effects: execute, timeout_seconds: 60, approval: never, status: enabled}
+  - {id: web.search, kind: web, target: search, endpoint_env: AGENT_RT_SEARCH_URL, effects: read, timeout_seconds: 40, max_retries: 5, approval: never, status: enabled}
+  - {id: web.open, kind: web, target: open, effects: read, timeout_seconds: 40, max_retries: 5, approval: never, status: enabled}
+  - {id: code.run_python, kind: python-sandbox, target: "python:3.12-slim", pages: true, effects: execute, timeout_seconds: 60, max_retries: 5, approval: never, status: enabled}

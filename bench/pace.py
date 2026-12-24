@@ -22,9 +22,10 @@ PASSED = ("authorization", "content-type", "accept")
 
 
 class Pace:
-    def __init__(self, per_minute: float, pause: float) -> None:
+    def __init__(self, per_minute: float, pause: float, first_pause: float = 15) -> None:
         self.gap, self.pause = 60 / per_minute, pause
-        self.lock, self.next = threading.Lock(), 0.0
+        self.first = self.wait = min(first_pause, pause)
+        self.lock, self.next, self.held = threading.Lock(), 0.0, 0.0
         self.sent = self.refused = 0
 
     def turn(self) -> None:
@@ -39,10 +40,20 @@ class Pace:
             time.sleep(min(wait, 1))
 
     def hold(self) -> None:
-        """The endpoint refused: nobody asks again for a while."""
+        """The endpoint refused: nobody asks again for a while, and for twice as long, up to
+        ``pause``, each time it refuses again."""
         with self.lock:
             self.refused += 1
-            self.next = max(self.next, time.monotonic() + self.pause)
+            if time.monotonic() < self.held:  # sent before the others stopped
+                return
+            self.held = time.monotonic() + self.wait
+            self.next = max(self.next, self.held)
+            self.wait = min(2 * self.wait, self.pause)
+
+    def answered(self) -> None:
+        with self.lock:
+            if time.monotonic() >= self.held:
+                self.wait = self.first
 
 
 def serve(
@@ -63,6 +74,8 @@ def serve(
                     link.request("POST", to.path.rstrip("/") + self.path, body, headers)
                     answer = link.getresponse()
                     status, kind = answer.status, answer.getheader("Content-Type")
+                    if status == 200:
+                        pace.answered()
                     if "event-stream" in (kind or ""):
                         self.stream(answer, started)
                         return
@@ -116,7 +129,8 @@ def main() -> None:
     parser.add_argument("upstream")
     parser.add_argument("--port", type=int, default=18900)
     parser.add_argument("--per-minute", type=float, default=25)
-    parser.add_argument("--pause", type=float, default=75, help="seconds to wait after a refusal")
+    parser.add_argument("--pause", type=float, default=75,
+                        help="the longest wait after a refusal, in seconds")
     parser.add_argument("--timeout", type=float, default=1150, help="seconds for one answer")
     parser.add_argument("--give-up", type=float, default=900, help="seconds of refusals")
     args = parser.parse_args()

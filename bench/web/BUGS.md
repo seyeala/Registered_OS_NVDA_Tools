@@ -6,6 +6,9 @@ in the code or a prompt caused them.
 
 | Seen in | What went wrong | Status | Test in `tests/unit/test_data_check.py` |
 |---|---|---|---|
+| `dd4` | A program call with an argument the tool does not have, twice in a row, ended the whole try. | Fixed: `max_retries: 5` for the web and code tools. | none, a setting |
+| `dd4` | `1,8,9` and `1, 8, 9` counted as different answers, which cost a third run. | Fixed. | `tests/unit/test_ultra.py` |
+| `dd4` | The queue stood still for 75 seconds after every refusal, most of the time in all. | Fixed: 15 seconds, doubled while refusals go on. | `tests/unit/test_bench_pace.py` |
 | `dd4` | Two web tries of `ultra-twice` reached the 2-hour limit of a try, most of it spent waiting in the queue for the endpoint. | Setting changed: 6 hours for a try, for every mode compared. The two lost tries count as failed in `dd4`. | none, a run setting |
 | `dd3` | The endpoint ended every answer that took more than about 5 minutes (22 of 139), the cause behind the earlier timeouts too. | Fixed: `stream: true` for the provider. | `tests/unit/test_models.py` |
 | `dd3` | On questions without lookups `ultra` planned for 10 to 40 minutes, and nothing checked the answer. | Another flow is tried: ADR-0017. | `tests/unit/test_solve_twice.py` |

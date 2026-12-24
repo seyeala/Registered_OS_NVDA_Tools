@@ -419,9 +419,20 @@ def _number(text: str) -> str:
     return format(Decimal(text.replace(",", "")).normalize(), "f")
 
 
+def _items(word: str) -> list[str]:
+    """The items of a list written without spaces, ``1,8,9`` as ``1, 8, 9``; a number with
+    thousands commas is one item."""
+    if "," not in word:
+        return [word]
+    body, end = (word[:-1], ",") if word.endswith(",") else (word, "")
+    items = [_number(body)] if _NUMBER.fullmatch(body) else body.split(",")
+    return [item + "," for item in items[:-1]] + [items[-1] + end]
+
+
 def ballot(answer: str) -> str | None:
     """What a vote compares: a JSON object or list, the value of a last line ``ANSWER: ...``, or
-    an answer of a few words. Case, Markdown marks and number format do not count. ``None`` for
+    an answer of a few words. Case, Markdown marks, number
+    format and the spaces of a list do not count. ``None`` for
     any other answer."""
     text = answer.strip()
     try:
@@ -437,7 +448,8 @@ def ballot(answer: str) -> str | None:
         return None
     value = re.sub(r"[*`]", "", marked[1] if marked else text).strip().rstrip(".").casefold()
     value = re.sub(r"^(?:us)?\$\s*", "", value)
-    key = " ".join(_number(word) for word in value.split())
+    words = [word for part in value.split() for word in _items(part)]
+    key = " ".join(_number(word) for word in words)
     return key if 0 < len(key) <= MAX_BALLOT_CHARS else None
 
 
