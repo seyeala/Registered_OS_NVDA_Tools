@@ -90,6 +90,16 @@ runs alone, and 10 of 15 without a vote the day before. A run took 102,331 token
 They were chosen because `ultra` missed them, and there are too few runs to prove that voting helps,
 so this is no score for `ultra` in general. Details are in the [report](results/README.md).
 
+### `ultra-twice` on the hard set: fixed before it ran
+
+- The 20 questions of `tasks_hard.yaml`, 5 runs each, as the other modes had. No prompt and no part of
+  the flow was changed for it, and its budgets are three times those of `standard` for its two or
+  three runs together. A run without an answer counts as wrong.
+- It is compared, question by question (paired sign-flip test), with the saved runs of `standard`
+  (68/100) and `ultra` (95/100). It is better or worse only if p is below 0.05. Those runs are from two
+  days earlier, so a change of the hosted model in between cannot be ruled out.
+- Reported beside it: tokens, time, and how often the first of its answers alone was right.
+
 ## General set
 
 `mixed/` and `web/` compare `standard@1` with `ultra-twice@1` on 20 questions of five kinds: long
