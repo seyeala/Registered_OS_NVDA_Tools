@@ -67,9 +67,9 @@ import re
 from collections import Counter
 from collections.abc import Sequence
 from decimal import Decimal
-from typing import Any, Literal
+from typing import Annotated, Any, Literal
 
-from pydantic import BaseModel, Field, create_model
+from pydantic import BaseModel, BeforeValidator, Field, create_model
 
 from agent_runtime.contracts import AgentFactory, ConfigError, ResolvedRun
 from agent_runtime.patterns import (
@@ -417,6 +417,16 @@ def ballot(answer: str) -> str | None:
 # -- the flow ------------------------------------------------------------------------------------
 
 
+def _loads(value: Any) -> Any:
+    """A list or object the model sent as JSON text, as itself."""
+    if isinstance(value, str):
+        try:
+            return json.loads(value)
+        except ValueError:
+            pass
+    return value
+
+
 async def _plan(
     planner: Any, task: str, tools: Sequence[dict[str, Any]], data_rows: int | None = None
 ) -> tuple[list[Lookup], data_check.DataNeed | None]:
@@ -424,9 +434,10 @@ async def _plan(
     has at least that many rows."""
     names = Literal[tuple(tool["name"] for tool in tools)]  # type: ignore[valid-type]
     lookup = create_model("Lookup", __base__=Lookup, tool=(names, ...))
-    fields: dict[str, Any] = {"lookups": (list[lookup], Field(max_length=MAX_LOOKUPS))}  # type: ignore[valid-type]
+    lookups = Annotated[list[lookup], BeforeValidator(_loads)]  # type: ignore[valid-type]
+    fields: dict[str, Any] = {"lookups": (lookups, Field(max_length=MAX_LOOKUPS))}
     if data_rows is not None:
-        fields["data"] = (data_check.MaybeNeed, None)
+        fields["data"] = (Annotated[data_check.MaybeNeed, BeforeValidator(_loads)], None)
     plan = create_model("Plan", **fields)
     output = await run_agent_output(
         planner, _plan_prompt(task, tools, data_rows), output_type=plan, role="planner"

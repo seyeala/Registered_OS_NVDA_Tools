@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import time
 from typing import Any
 
@@ -530,3 +531,62 @@ async def test_a_large_table_is_compared_quickly() -> None:
     start = time.perf_counter()
     await readings("T", need, parse(need, rows), calls, {"page"}, read)
     assert time.perf_counter() - start < 2
+
+
+def _open(text: str, **args: Any) -> Call:
+    content = {"url": args["url"], "text": text}
+    return Call("page", args, str(args), 0, "success", content, json.dumps(content))
+
+
+async def _prompts(calls: list[Call], notes: str = "", answer: str = "NONE") -> list[str]:
+    asked: list[str] = []
+
+    async def read(prompt: str) -> str:
+        asked.append(prompt)
+        return answer
+
+    await readings("T", NEED, parse(NEED, f"{GOOD}\n{notes}"), calls, {"page"}, read)
+    return asked
+
+
+async def test_the_named_sources_are_read_first_and_few_others() -> None:
+    names = "Monza Spa Hill Alesi "
+    calls = [_open(names * 3 + str(n), url="u.org/list", part=2 * n) for n in range(1, 12)]
+    calls += [_open("Monza Hill: here", url="u.org/race", part=7)]
+    asked = await _prompts(calls, "SOURCE: https://u.org/race, part 7")
+    assert "Monza Hill: here" in asked[0] and len(asked) == 7
+    assert len(await _prompts(calls)) == 12  # it named none, so any may be one
+
+
+async def test_parts_of_one_page_are_read_together() -> None:
+    calls = [
+        _open("or | 12 |\n| Spa | Alesi | 1 |\n", url="u", part=3),
+        _open("| Race | Driver | Place |\n|---|---|---|\n| Spa | Hill ", url="u"),
+        _open("elsewhere Monza Hill", url="u", part=9),
+        _open("juni", url="u", part=2),
+    ]
+    first, second = await _prompts(calls)
+    assert "| Spa | Hill junior | 12 |\n| Spa | Alesi | 1 |" in first
+    assert "elsewhere" in second and "elsewhere" not in first
+
+
+async def test_a_cut_table_keeps_its_header() -> None:
+    top = "| Race | Hill | Alesi |\n|---|---|---|\n"
+    rows = "".join(f"| Monza {n} | {n} | 2 |\n" for n in range(3000))
+    asked = await _prompts([_open("Spa\n" + top + rows + "\nafter the table", url="u")])
+    assert len(asked) > 1 and all(prompt.count(top) == 1 for prompt in asked)
+    assert all(sum(f"| {n} | 2 |\n" in prompt for prompt in asked) >= 1 for n in range(3000))
+
+
+async def test_a_plan_sent_as_text_is_read(cfg: RuntimeConfig, script: Script) -> None:
+    def planner(messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
+        script._ask("planner", messages)
+        lookups = json.dumps([{"tool": "page", "purpose": "each race"}])
+        args = {"lookups": lookups, "data": json.dumps(PLAN_DATA)}
+        return ModelResponse(parts=[ToolCallPart(info.output_tools[0].name, args)])
+
+    scripted_models.SCRIPTS["data_planner"] = planner  # the fixture restores it
+    script.turns = [["Monza", "Spa"], GOOD, "42"]
+    script.reads = ["1 | 1\n2 | 2", "3 | 12\n4 | 1"]
+    assert await run(cfg) == "42"
+    assert len(script.asked["planner"]) == 1 and len(script.asked["reader"]) == 2

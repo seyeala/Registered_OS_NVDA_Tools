@@ -28,8 +28,11 @@ A mode field `data_check` (`never`, the default, or `auto`) and `data_min_rows` 
 | Work | executor | Does the task from the table; then coverage, fills and review as before. |
 
 - The reader reads what was already fetched, so nothing is fetched twice.
-- Code picks the results that name the most rows without a second reading. It stops when every row
-  has one, when no result names an unread row, after 120 results, after 3 failed requests in a row,
+- The executor says which results it copied from. The reader gets those first, the ones that name
+  the most unread rows before the others, and at most 6 more. Parts of one page are joined, and a
+  table that is still cut keeps its header.
+- Reading stops when every row has a second reading, when no result names an unread row, after 120
+  results, after 3 failed requests in a row,
   or when less than 15 requests or a quarter of the tokens are left for the answer.
 - Only listed rows can change, and by number, so a retyped table or a name spelled differently
   cannot bring in new mistakes.

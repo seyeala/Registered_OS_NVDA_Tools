@@ -20,6 +20,7 @@ workflow code, so it must stay deterministic and quick.
 
 from __future__ import annotations
 
+import json
 import re
 import unicodedata
 from collections.abc import Awaitable, Callable, Sequence
@@ -44,6 +45,8 @@ __all__ = [
 ]
 
 MAX_READS = 120  # results the reader gets, best first
+MAX_OTHER_READS = 6  # of them, beside those the executor names as its sources
+TABLE_TOP_LINES = 3  # of a table that are repeated where a read starts inside it
 MAX_FAILED_READS = 3  # in a row, then the second reading ends
 READ_CHARS = 30_000  # of a result per read; a longer one is read in parts
 MAX_POINTS = 80  # rows looked up again
@@ -105,6 +108,7 @@ class Table:
     rows: dict[Key, Row] = field(default_factory=dict)
     conflicts: dict[Key, list[Key]] = field(default_factory=dict)  # other values given for a row
     notes: str = ""
+    sources: str = ""  # the notes in full: they name the calls the rows came from
 
 
 # -- cells ---------------------------------------------------------------------------------------
@@ -187,7 +191,8 @@ def parse(need: DataNeed, text: str) -> Table:
             table.rows[key] = row
         elif not _same(table.rows[key].values, row.values):
             table.conflicts.setdefault(key, []).append(row.values)
-    table.notes = "\n".join(notes)[:MAX_NOTES_CHARS]
+    table.sources = "\n".join(notes)
+    table.notes = table.sources[:MAX_NOTES_CHARS]
     return table
 
 
@@ -208,26 +213,99 @@ class Readings:
 class _Page:
     source: str
     text: str
+    named: bool = False  # the executor says it copied from here
 
 
-def _pages(calls: Sequence[Call], reads: set[str]) -> list[_Page]:
-    """The results to read: each different one of a read tool once, long ones in parts cut at
-    line ends. A structured result is JSON text, whose line breaks are written ``\\n``."""
-    pages: list[_Page] = []
+@dataclass
+class _Part:
+    call: Call
+    number: int | None  # which part of a longer whole, when the call asks for one
+    head: str  # the result's other fields
+    text: str
+
+
+def _part(call: Call) -> tuple[str, _Part]:
+    """What a call belongs to (the same for every part of one whole) and its part of it. A call
+    asks for a part when exactly one of its arguments is a whole number."""
+    numbers = [n for n, v in call.args.items() if isinstance(v, int) and not isinstance(v, bool)]
+    name = numbers[0] if len(numbers) == 1 else None
+    rest = {key: value for key, value in call.args.items() if key != name}
+    whole = json.dumps([call.tool, rest], sort_keys=True, default=str)
+    head, text = "", call.text
+    if not isinstance(call.content, str):  # JSON writes a line break as \\n
+        text = text.replace("\\n", "\n").replace("\\t", "\t")
+    if isinstance(call.content, dict):  # its long text as it is, not as JSON
+        longest = max(
+            (
+                key for key, value in call.content.items()
+                if isinstance(value, str) and value not in call.args.values()
+            ),
+            key=lambda key: len(call.content[key]), default=None,
+        )
+        # A last part may be short; any other result is taken apart only for one long text.
+        if longest and (name or len(call.content[longest]) > len(call.text) / 3):
+            others = {key: value for key, value in call.content.items() if key != longest}
+            head, text = json.dumps(others, ensure_ascii=False, default=str), call.content[longest]
+    return whole, _Part(call, call.args[name] if name else None, head, text)
+
+
+def _named(call: Call, notes: Sequence[str]) -> bool:
+    """Whether a line of the executor's sources names every argument of this call."""
+    values = [" ".join(re.findall(r"\w+", str(value).casefold())) for value in call.args.values()]
+    return any(
+        all(re.search(rf"(?<!\w){re.escape(value)}(?!\w)", note) for value in values if value)
+        for note in notes
+    )
+
+
+def _windows(text: str) -> list[str]:
+    """``text`` in pieces of ``READ_CHARS``, cut at line ends. A piece that starts inside a
+    Markdown table gets the table's first lines again, which name its columns."""
+    lines, pieces = text.splitlines(keepends=True), []
+    lines = [line[n : n + READ_CHARS] for line in lines for n in range(0, len(line), READ_CHARS)]
+    piece, size, top = [], 0, 0  # top: where the table around the current line starts
+    for n, line in enumerate(lines):
+        if not line.startswith("|") or not lines[n - 1].startswith("|"):
+            top = n
+        if piece and size + len(line) > READ_CHARS:
+            pieces.append("".join(piece))
+            piece = lines[top : min(top + TABLE_TOP_LINES, n)]
+            size = sum(map(len, piece))
+        piece.append(line)
+        size += len(line)
+    return [*pieces, "".join(piece)] if piece else pieces
+
+
+def _pages(calls: Sequence[Call], reads: set[str], sources: str = "") -> list[_Page]:
+    """The results to read: each different one of a read tool once. Parts of one whole that
+    follow each other are joined, because a table may run over from one to the next."""
+    wholes: dict[str, list[_Part]] = {}
     seen: set[str] = set()
     for call in calls:
-        if call.tool not in reads or call.outcome != "success" or call.text in seen:
-            continue
-        seen.add(call.text)
-        rest, source = call.text, f"{call.tool}({call.args_text})"
-        if not isinstance(call.content, str):
-            rest = rest.replace("\\n", "\n").replace("\\t", "\t")
-        while rest:
-            cut = len(rest)
-            if cut > READ_CHARS:
-                cut = rest.rfind("\n", READ_CHARS // 2, READ_CHARS) + 1 or READ_CHARS
-            pages.append(_Page(source, rest[:cut]))
-            rest = rest[cut:]
+        if call.tool in reads and call.outcome == "success" and call.text not in seen:
+            seen.add(call.text)
+            whole, part = _part(call)
+            wholes.setdefault(whole, []).append(part)
+    notes = [" ".join(re.findall(r"\w+", line.casefold())) for line in sources.splitlines()]
+    pages: list[_Page] = []
+    for parts in wholes.values():
+        if any(part.number is not None for part in parts):
+            for part in parts:  # a call that names no part got the first
+                part.number = 1 if part.number is None else part.number
+        parts.sort(key=lambda part: part.number or 0)
+        runs: list[list[_Part]] = []
+        for part in parts:
+            last = runs[-1][-1] if runs else None
+            if last and None not in (last.number, part.number) and last.number + 1 == part.number:
+                runs[-1].append(part)
+            else:
+                runs.append([part])
+        for run in runs:
+            source = " and ".join(f"{p.call.tool}({p.call.args_text})" for p in run)
+            named = any(_named(part.call, notes) for part in run)
+            head = f"{run[0].head}\n" if run[0].head else ""
+            for piece in _windows("".join(part.text for part in run)):
+                pages.append(_Page(source, head + piece, named))
     return pages
 
 
@@ -295,17 +373,29 @@ async def readings(
     result, failed = Readings(), 0
     keys = list(table.rows)
     labels = [_words(" ".join(table.rows[key].keys)) for key in keys]
-    left = [(page, _shares(page, labels)) for page in _pages(calls, reads)]
+    pages = _pages(calls, reads, table.sources)
+    if not any(page.named for page in pages):  # it named none, so any may be one
+        for page in pages:
+            page.named = True
+    left, others = [(page, _shares(page, labels)) for page in pages], 0
     for done in range(MAX_READS + 1):
         unread = [n for n, key in enumerate(keys) if key not in result.found]
-        scores = [sum(shares[n] for n in unread) for _, shares in left]
+        scores = [
+            (page.named, score) if (score := sum(shares[n] for n in unread)) else (False, 0)
+            for page, shares in left
+        ]
         best = max(range(len(scores)), key=scores.__getitem__, default=None)
-        if best is None or not scores[best]:
+        if best is None or not scores[best][1]:
             break
-        if done == MAX_READS or failed == MAX_FAILED_READS or not room():
+        page, _ = left[best]
+        others += not page.named
+        if (
+            done == MAX_READS or others > MAX_OTHER_READS or failed == MAX_FAILED_READS
+            or not room()
+        ):
             result.stopped = True
             break
-        page, _ = left.pop(best)
+        left.pop(best)
         reply = await read(_read_prompt(task, need, table, page))
         if reply is None:
             failed += 1
@@ -472,13 +562,16 @@ def _collect_prompt(task: str, planned: str, need: DataNeed) -> str:
     return (
         f"Task:\n{task}\n\nPlanned tool calls:\n{planned}\n\n"
         "Do only the first part of this task now: collect its data. You will compute the answer "
-        "later, after the data has been checked, so do not compute it now. Make the calls the "
-        "data needs. Make calls that do not depend on each other in the same turn. When a result "
-        "says there is more, get the rest before you use it.\n\n"
+        "later, after the data has been checked, so do not compute it now, and do not type the "
+        "data into code. Make the calls the data needs. Make calls that do not depend on each "
+        "other in the same turn. When a result says there is more, get the rest before you use "
+        "it.\n\n"
         f"The data is a table. Its rows: {need.rows_mean}. About {need.rows} rows are expected. "
         f"{_form(need)}\n"
-        "Below the table, state any other fact the task needs that you found. Copy every value "
-        "from a tool result; never from memory."
+        "Below the table write one line for each tool result you copied rows from, with the "
+        "arguments of its call, such as: SOURCE: https://example.org/results, part 2. Then state "
+        "any other fact the task needs that you found. Copy every value from a tool result; "
+        "never from memory."
     )
 
 
