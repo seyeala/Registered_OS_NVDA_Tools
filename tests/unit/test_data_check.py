@@ -241,7 +241,7 @@ def test_parse_reads_markdown_and_keeps_notes() -> None:
     table = parse(
         NEED,
         "Here it is:\n```\n| Race | Driver | Place |\n|---|:-:|---|\n| Monza | **Hill** | 1 |\n"
-        "monza | hill | 1\nMonza | Alesi | 2\nMonza | Alesi | 3\n```\nBoth raced.",
+        "monza | hill | 1\nMonza | Alesi | 2\nMonza | Alesi | 3\n```\nBoth raced.\n**ANSWER:** 7",
     )
     assert list(table.rows) == [("monza", "hill"), ("monza", "alesi")]
     assert table.conflicts == {("monza", "alesi"): [("3",)]}  # the same value twice is no conflict
@@ -414,6 +414,7 @@ async def test_rows_can_be_removed_and_missing_ones_added() -> None:
     need = NEED.model_copy(update={"rows": 5})
     done, asked = await settle("1 | REMOVE\nNEW | Hill | Monza | 1\nNEW | Imola | Hill | 3", need)
     assert "The table has 4 rows; about 5 were expected" in asked
+    assert "Rows the worker left out on purpose" in asked
     # The second NEW line is a row the table has, with its name turned around.
     assert list(values(done.table)) == [*(k for k in BEFORE if k != ("monza", "alesi")),
                                         ("imola", "hill")]

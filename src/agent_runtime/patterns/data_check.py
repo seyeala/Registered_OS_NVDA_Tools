@@ -180,7 +180,8 @@ def parse(need: DataNeed, text: str) -> Table:
         if _is_rule(cells):
             continue
         if len(cells) != width:
-            if line.strip().strip("`"):
+            # An answer given too early must not steer the work that follows.
+            if line.strip().strip("`") and not re.match(r"\W*answer\W*:", line, re.IGNORECASE):
                 notes.append(line.strip())
             continue
         row = Row(tuple(cells[: len(need.keys)]), tuple(cells[len(need.keys) :]))
@@ -466,13 +467,15 @@ def _settle_prompt(
         missing = (
             f"The table has {len(table.rows)} rows; about {need.rows} were expected. Look for the "
             f"missing ones. For each you find write: NEW | {' | '.join(need.keys)} | {values}, "
-            "with names spelled as in the table.\n"
+            "with names spelled as in the table. Rows the worker left out on purpose, because "
+            "they count for nothing, are not missing.\n"
         )
+    notes = f"The worker's notes:\n{table.notes}\n\n" if table.notes else ""
     return (
         "A worker collected data for the task below, and its values were read a second time from "
         f"the same tool results. Do not do the task; settle the open points.\n\nTask:\n{task}\n\n"
         f"The table ({need.rows_mean}; values: {need.value_format}):\n"
-        f"{_line(*need.keys, *need.values)}\n{_show(list(table.rows.values()))}\n\n"
+        f"{_line(*need.keys, *need.values)}\n{_show(list(table.rows.values()))}\n\n{notes}"
         f"Open points:\n{asked or '(none)'}\n\n"
         "For each point make the tool call that shows the row, look, and decide what the source "
         "says. Either reading may be wrong. Then reply with one line for each point, by its "
