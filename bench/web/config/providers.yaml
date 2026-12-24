@@ -4,6 +4,7 @@ providers:
     base_url_env: NVIDIA_BASE_URL
     credential_ref: env://NVIDIA_API_KEY
     access_class: prototype
+    timeout_s: 1200  # one long answer can take this model many minutes when it is busy
     max_retries: 6  # the free endpoint limits requests per minute
     models:
       - id_env: NVIDIA_CHAT_MODEL

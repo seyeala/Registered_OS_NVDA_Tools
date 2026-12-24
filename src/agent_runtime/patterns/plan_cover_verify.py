@@ -91,6 +91,8 @@ from agent_runtime.patterns.tool_calls import Call, evidence, tool_calls, was_cu
 __all__ = ["NotVerified", "ballot", "check", "gaps", "plan_cover_verify"]
 
 DATA_CHECKS = ("never", "auto")
+PLAN_TRIES = 2  # for a plan that can be read
+MAX_PAGES = 40  # that programs read, loaded again for the second reading
 REVIEWS = ("flagged", "always", "never")
 VOTES = ("never", "auto", "always")
 MAX_RUNS = 3  # of a voted task
@@ -356,14 +358,23 @@ def _work_prompt(task: str, plan: Sequence[Lookup]) -> str:
     )
 
 
-def _compute_prompt(task: str, plan: Sequence[Lookup]) -> str:
+def _compute_prompt(task: str, plan: Sequence[Lookup], program: Call | None = None) -> str:
+    code = "copy every row of the table into it"
+    shown = ""
+    if program is not None:
+        code = "let it make the table again with the program below instead of typing the rows"
+        others = {key: value for key, value in program.args.items() if key != "code"}
+        shown = (
+            f"\n\nThe program that made the table, a call of {program.tool} with "
+            f"{json.dumps(others, ensure_ascii=False)}:\n{program.args.get('code', '')}"
+        )
     return (
         f"Task:\n{task}\n\nPlanned tool calls:\n{_planned(plan)}\n\n"
         "Do the task from the data already collected above; do not collect it again. The planned "
-        "calls for that data are done; make the others. When you use code, copy every row of the "
-        "table into it, and first let the code check the number of rows and the sums given with "
-        "the table, so that a slip in copying shows. Look up only what is still missing. Then "
-        "reply with the result only."
+        f"calls for that data are done; make the others. When you use code, {code}, and first let "
+        "the code check the number of rows and the sums given with the table, so that a slip "
+        "shows. Look up only what is still missing. Then reply with the result only."
+        f"{shown}"
     )
 
 
@@ -442,10 +453,11 @@ def _loads(value: Any) -> Any:
 
 async def _plan(
     planner: Any, task: str, tools: Sequence[dict[str, Any]], data_rows: int | None = None
-) -> tuple[list[Lookup], data_check.DataNeed | None]:
+) -> tuple[list[Lookup] | None, data_check.DataNeed | None]:
     """The planned lookups and, when asked for with ``data_rows``, the table the task needs if it
     has at least that many rows. A plan without a table is asked about it once more, by itself:
-    planners left it out for tasks that needed one."""
+    planners left it out for tasks that needed one. The lookups are ``None`` when the planner
+    gave no plan that can be read: the task goes on without one."""
     names = Literal[tuple(tool["name"] for tool in tools)]  # type: ignore[valid-type]
     lookup = create_model("Lookup", __base__=Lookup, tool=(names, ...))
     lookups = Annotated[list[lookup], BeforeValidator(_loads)]  # type: ignore[valid-type]
@@ -454,16 +466,40 @@ async def _plan(
         table = (Annotated[data_check.MaybeNeed, BeforeValidator(_loads)], None)
         fields["data"] = table
     plan = create_model("Plan", **fields)
-    output = await run_agent_output(
-        planner, _plan_prompt(task, tools, data_rows), output_type=plan, role="planner"
-    )
+    prompt = _plan_prompt(task, tools, data_rows)
+    output = None
+    for _ in range(PLAN_TRIES):
+        output = output or await try_agent(planner, prompt, role="planner", output_type=plan)
+    found = output.lookups if output is not None else None
     need = getattr(output, "data", None)
     if data_rows is not None and need is None:
         ask = create_model("Table", rows_to_copy=(data_check.RowCount, ...), data=table)
-        prompt = _need_prompt(task, output.lookups, data_rows)
+        prompt = _need_prompt(task, found or [], data_rows)
         second = await try_agent(planner, prompt, role="planner", output_type=ask)
         need = getattr(second, "data", None)
-    return output.lookups, need if need is not None and need.rows >= (data_rows or 0) else None
+    return found, need if need is not None and need.rows >= (data_rows or 0) else None
+
+
+PAGE = "web page"
+
+
+async def _sources(calls: list[Call], tools: Sequence[dict[str, Any]]) -> list[Call]:
+    """``calls``, and the pages that programs read without the executor seeing them whole."""
+    runs = {tool["name"] for tool in tools if tool["effects"] == "execute"}
+    urls = list(dict.fromkeys(
+        url for call in calls if call.tool in runs and call.outcome == "success"
+        for url in call.args.get("pages") or [] if isinstance(url, str)
+    ))[:MAX_PAGES]
+    if not urls:
+        return calls
+    pages = (await gate_step("pages", {"urls": urls}, {}))["pages"]
+    whole = {page["url"] for page in pages}
+    kept = [call for call in calls if call.args.get("url") not in whole]
+    return kept + [
+        Call(PAGE, {"url": page["url"]}, json.dumps({"url": page["url"]}), 0, "success",
+             page, json.dumps(page, ensure_ascii=False))
+        for page in pages
+    ]
 
 
 @register("plan_cover_verify", check=check)
@@ -542,17 +578,21 @@ async def _attempt(
 
     reasons: dict[str, str] = {}  # why a gap is said not to matter, by id
     flagged = False
-    task, unsettled = run.input, False
+    # Without a plan there is nothing to cover, so the reviewer looks at the result.
+    task, unsettled, plan = run.input, plan is None, plan or []
     prompt = _work_prompt(task, plan)
     if need is not None:
         reader = agent_for(role_agent(run, "reader"))
         collected = await data_check.collect(
             task, _planned(plan), need,
-            lambda text: run_agent_output(executor, text, output_type=str, messages=work),
+            lambda text: run_agent_output(
+                executor, text, output_type=str, messages=work, hand_in=True
+            ),
             lambda text: try_agent(reader, text, role="reader"),
-            lambda: tool_calls(work),
-            {tool["name"] for tool in tools if tool["effects"] == "read"},
+            lambda: _sources(tool_calls(work), tools),
+            {PAGE, *(tool["name"] for tool in tools if tool["effects"] == "read")},
             lambda: budget_left(DATA_RESERVE_REQUESTS, DATA_RESERVE_SHARE),
+            {tool["name"] for tool in tools if tool["effects"] == "execute"},
         )
         if collected.table is None:  # go on as without the check, with what was found
             prompt = _again_prompt(
@@ -561,11 +601,11 @@ async def _attempt(
                 "those calls again where you need the rest.",
             )
         else:
-            unsettled = bool(collected.open)
+            unsettled = unsettled or bool(collected.open)
             task = f"{task}\n\n{data_check.block(need, collected)}"
-            prompt = _compute_prompt(task, plan)
+            prompt = _compute_prompt(task, plan, collected.program)
     for left in range(max_fills, -1, -1):
-        output = await run_agent_output(executor, prompt, messages=work)
+        output = await run_agent_output(executor, prompt, messages=work, hand_in=True)
         structured = not isinstance(output, str)
         if structured:
             draft = json.dumps(output, ensure_ascii=False)

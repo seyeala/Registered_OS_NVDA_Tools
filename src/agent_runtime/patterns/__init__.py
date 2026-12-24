@@ -42,7 +42,7 @@ from typing import Any
 
 from pydantic import ValidationError
 from pydantic_ai import RunUsage, UsageLimits, capture_run_messages
-from pydantic_ai.exceptions import AgentRunError, OutputRetriesExceeded
+from pydantic_ai.exceptions import AgentRunError, OutputRetriesExceeded, UsageLimitExceeded
 
 from agent_runtime import agents
 from agent_runtime.agents import context
@@ -238,6 +238,7 @@ async def run_agent(
     usage_limits: UsageLimits | None = None,
     messages: list[Any] | None = None,
     role: str = "executor",
+    hand_in: bool = False,
 ) -> str:
     """Run ``agent`` once on ``prompt`` and return its output as text: a structured output
     (an agent with ``output_schema``) as JSON.
@@ -251,7 +252,7 @@ async def run_agent(
     workflow's steps in the order they started.
     """
     output = await run_agent_output(
-        agent, prompt, usage_limits=usage_limits, messages=messages, role=role
+        agent, prompt, usage_limits=usage_limits, messages=messages, role=role, hand_in=hand_in
     )
     return output if isinstance(output, str) else json.dumps(output, ensure_ascii=False)
 
@@ -290,17 +291,84 @@ async def run_agent_output(
     output_type: Any = None,
     messages: list[Any] | None = None,
     role: str = "executor",
+    hand_in: bool = False,
 ) -> Any:
     """``run_agent``, but return the output as it is; ``output_type`` replaces the agent's
-    output type for this run (the gate's typed verdict)."""
-    kwargs = {} if output_type is None else {"output_type": output_type}
+    output type for this run (the gate's typed verdict). With ``hand_in`` the run stops looking
+    when it has used most of what is left of the task's limits, and gives the best result it can
+    from what it found, instead of failing with nothing."""
+    limits = usage_limits if usage_limits is not None else _limits.get()
+    first = _with_reserve(limits, _usage.get()) if hand_in else None
+    if first is None:
+        return await _run_once(agent, prompt, limits, output_type, messages, role, None)
+    seen: list[Any] = []
+    try:
+        return await _run_once(agent, prompt, first, output_type, messages, role, None, seen)
+    except UsageLimitExceeded:
+        history = _answered(seen)
+        if not history:
+            raise
+    if messages is not None:
+        messages.extend(history)
+    return await _run_once(agent, HAND_IN, limits, output_type, messages, role, history)
+
+
+HAND_IN = (
+    "You have used most of the budget for this task. Do not call any more tools. Give the best "
+    "result you can now from what you have found, in the form you were asked for."
+)
+HAND_IN_SHARE = 0.25  # of the tokens left, kept for handing in
+HAND_IN_REQUESTS = 3  # and requests
+
+
+def _with_reserve(limits: UsageLimits | None, usage: RunUsage | None) -> UsageLimits | None:
+    """``limits`` less what handing in may need, or ``None`` when there is nothing to keep."""
+    if limits is None or usage is None:
+        return None
+    kept: dict[str, Any] = {}
+    if limits.total_tokens_limit is not None:
+        left = limits.total_tokens_limit - usage.total_tokens
+        if left > 0:
+            kept["total_tokens_limit"] = usage.total_tokens + int(left * (1 - HAND_IN_SHARE))
+    if limits.request_limit is not None:
+        if limits.request_limit - usage.requests > HAND_IN_REQUESTS:
+            kept["request_limit"] = limits.request_limit - HAND_IN_REQUESTS
+    return dataclasses.replace(limits, **kept) if kept else None
+
+
+def _answered(messages: list[Any]) -> list[Any]:
+    """``messages`` up to the last one that leaves no tool call without a result; none when the
+    model has not answered yet."""
+    end = len(messages)
+    while end and messages[end - 1].kind == "response" and any(
+        part.part_kind == "tool-call" for part in messages[end - 1].parts
+    ):
+        end -= 1
+    kept = messages[:end]
+    return kept if any(message.kind == "response" for message in kept) else []
+
+
+async def _run_once(
+    agent: Any,
+    prompt: str,
+    limits: UsageLimits | None,
+    output_type: Any,
+    messages: list[Any] | None,
+    role: str,
+    history: list[Any] | None,
+    seen: list[Any] | None = None,
+) -> Any:
+    """One run of ``agent``; ``seen`` gets its messages even when it fails."""
+    kwargs: dict[str, Any] = {} if output_type is None else {"output_type": output_type}
+    if history is not None:
+        kwargs["message_history"] = history
     used = _note_agent(agent)
     with capture_run_messages() as captured:
         try:
             result = await agent.run(
                 prompt,
                 usage=_usage.get(),
-                usage_limits=usage_limits if usage_limits is not None else _limits.get(),
+                usage_limits=limits,
                 **kwargs,
             )
         except OutputRetriesExceeded as exc:
@@ -312,9 +380,11 @@ async def run_agent_output(
             # A failed run still names the models that answered it (WP25).
             if used is not None:
                 _note_reported(used, captured)
-            history = _history.get()
-            if history is not None:
-                history.add(role, str(agent.name), captured)
+            recorded = _history.get()
+            if recorded is not None:
+                recorded.add(role, str(agent.name), captured)
+            if seen is not None:
+                seen.extend(captured)
     if messages is not None:
         messages.extend(result.new_messages())
     return result.output

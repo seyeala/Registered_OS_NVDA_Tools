@@ -14,6 +14,7 @@ arguments and result are JSON values.
   payload; returns ``{}``.
 - ``run_step("tools", {"agent": ref}, payload)``: no part of the gate; lists an agent's tools for
   pattern ``plan_cover_verify`` (``agents.tool_catalog``). Returns ``{"tools": [...]}``.
+- ``run_step("pages", {"urls": [...]}, payload)``: for the same pattern, the text of web pages.
 - ``run_step("pair", {"id", "side"}, {"packed": ...})``: no part of the gate either; saves the
   history of one side of a recorded pair (``patterns.pairs``).
 
@@ -63,6 +64,8 @@ async def run_step(kind: str, spec: dict[str, Any], payload: dict[str, Any]) -> 
         return {}
     if kind == "tools":  # not a gate's: pattern plan_cover_verify lists the executor's tools
         return {"tools": await agents.tool_catalog(spec["agent"])}
+    if kind == "pages":  # not a gate's either: the pages a program read, for a second reading
+        return {"pages": await agents.page_texts(spec["urls"])}
     if kind == "pair":
         return await pairs.save(spec, payload["packed"])
     raise ValueError(f"unknown gate step {kind!r}")

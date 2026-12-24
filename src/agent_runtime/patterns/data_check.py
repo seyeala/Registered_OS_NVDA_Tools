@@ -45,6 +45,7 @@ __all__ = [
 ]
 
 MAX_READS = 120  # results the reader gets, best first
+SAMPLE_ROWS = 30  # of a table a program made that are read a second time
 MAX_OTHER_READS = 6  # of them, beside those the executor names as its sources
 TABLE_TOP_LINES = 3  # of a table that are repeated where a read starts inside it
 MAX_FAILED_READS = 3  # in a row, then the second reading ends
@@ -320,11 +321,19 @@ def _shares(page: _Page, labels: Sequence[set[str]]) -> list[float]:
     return [share if share >= 0.5 else 0 for share in shares]
 
 
-def _read_prompt(task: str, need: DataNeed, table: Table, page: _Page) -> str:
+def _read_prompt(
+    task: str, need: DataNeed, table: Table, page: _Page, sample: bool = False
+) -> str:
     labels = "\n".join(
         f"{n} | {' | '.join(row.keys)}" for n, row in enumerate(table.rows.values(), 1)
     )
     values = " | ".join(need.values)
+    other = (
+        "The list is a part of a longer table: leave out every other row." if sample else
+        "Then check whether this result states a row that belongs in the table "
+        f"({need.rows_mean}) but is not in the list. For each such row write: "
+        f"NEW | {' | '.join(need.keys)} | {values}, with names spelled as in the list."
+    )
     return (
         "Copy values out of one tool result. They are for the task below, which another worker "
         f"does; you only copy.\n\nTask:\n{task}\n\nRows ({need.rows_mean}), as number | "
@@ -332,9 +341,7 @@ def _read_prompt(task: str, need: DataNeed, table: Table, page: _Page) -> str:
         f"The tool call was {page.source} and its result, or a part of it, is:\n{page.text}\n\n"
         f"Reply with lines only, following these rules:\n"
         f"1. For each row of the list that this result states, write: number | {values}\n"
-        "2. Then check whether this result states a row that belongs in the table "
-        f"({need.rows_mean}) but is not in the list. For each such row write: "
-        f"NEW | {' | '.join(need.keys)} | {values}, with names spelled as in the list.\n"
+        f"2. {other}\n"
         f"3. Write values like this: {need.value_format}. Count the columns of a table with "
         "care.\n"
         "4. Write nothing for a row this result does not state. Never guess and never use what "
@@ -369,11 +376,11 @@ def _take(need: DataNeed, table: Table, page: _Page, reply: str, into: Readings)
 
 async def readings(
     task: str, need: DataNeed, table: Table, calls: Sequence[Call], reads: set[str], read: Read,
-    room: Callable[[], bool] = lambda: True,
+    room: Callable[[], bool] = lambda: True, sample: bool = False,
 ) -> Readings:
     """Have the results read again, those that name the most unread rows first, until every row
     has a second reading or no result names an unread one. ``room`` says whether the task's
-    budget allows another read."""
+    budget allows another read. ``sample``: the table is a part of a longer one."""
     result, failed = Readings(), 0
     keys = list(table.rows)
     labels = [_words(" ".join(table.rows[key].keys)) for key in keys]
@@ -400,7 +407,7 @@ async def readings(
             result.stopped = True
             break
         left.pop(best)
-        reply = await read(_read_prompt(task, need, table, page))
+        reply = await read(_read_prompt(task, need, table, page, sample))
         if reply is None:
             failed += 1
             result.stopped = True
@@ -550,11 +557,12 @@ def _settle(
 @dataclass
 class Collected:
     """``table`` is ``None`` when the executor gave none; ``reply`` is its reply; ``open`` says
-    which rows were not settled."""
+    which rows were not settled; ``program`` is the call that printed the table, if one did."""
 
     table: Table | None
     reply: str
     open: list[str] = field(default_factory=list)
+    program: Call | None = None
 
 
 def _form(need: DataNeed) -> str:
@@ -564,16 +572,74 @@ def _form(need: DataNeed) -> str:
     )
 
 
-def _collect_prompt(task: str, planned: str, need: DataNeed) -> str:
+FROM_PROGRAM = "TABLE FROM PROGRAM"
+
+
+def _program_rule(need: DataNeed) -> str:
+    return (
+        "When a program can take these rows out of the results, let it do so instead of typing "
+        "them: it prints one line for each row, in the form above and with nothing else on the "
+        f"line, and checks that no row is missing. Then write {FROM_PROGRAM} in place of the "
+        "rows: the lines your last program printed are the table."
+    )
+
+
+def _printed(need: DataNeed, calls: Sequence[Call], runs: set[str]) -> tuple[Table, Call] | None:
+    """The table the last program that succeeded printed, with its call. A long output that was
+    cut is no table."""
+    for call in reversed(calls):
+        if call.tool not in runs or call.outcome != "success" or not isinstance(call.content, dict):
+            continue
+        out = call.content.get("stdout")
+        if call.content.get("exit_code") != 0 or not isinstance(out, str) or "[output cut" in out:
+            return None
+        table = parse(need, out)
+        return (table, call) if table.rows else None
+    return None
+
+
+def _sample(table: Table) -> Table:
+    """``SAMPLE_ROWS`` rows spread over the table."""
+    keys = list(table.rows)
+    step = max(1.0, len(keys) / SAMPLE_ROWS)
+    picked = [keys[int(n * step)] for n in range(min(SAMPLE_ROWS, len(keys)))]
+    return Table(
+        rows={key: table.rows[key] for key in picked},
+        conflicts={key: table.conflicts[key] for key in picked if key in table.conflicts},
+        notes=table.notes, sources=table.sources,
+    )
+
+
+def _program_prompt(
+    task: str, need: DataNeed, table: Table, program: Call, found: Sequence[Point]
+) -> str:
+    listed = "\n".join(f"- {point.text}" for point in found) or "(none)"
+    short = ""
+    if len(table.rows) < need.rows:
+        short = f"The table has {len(table.rows)} rows; about {need.rows} were expected. "
+    return (
+        f"A program collected the data for the task below ({need.rows_mean}), and some of its "
+        "rows were read a second time from the same sources. Do not do the task; check the "
+        f"program.\n\nTask:\n{task}\n\nThe program, as {program.tool}({program.args_text})\n\n"
+        f"{short}Rows where the second reading differs or found nothing:\n{listed}\n\n"
+        "Look at the source for these rows. Either may be wrong. A mistake in a program is often "
+        "in many rows, also in those not listed. If the program is wrong or leaves rows out, "
+        f"correct it, let it print the whole table again and reply {FROM_PROGRAM}. {_form(need)} "
+        "If it is right, reply only: PROGRAM IS RIGHT."
+    )
+
+
+def _collect_prompt(task: str, planned: str, need: DataNeed, programs: bool) -> str:
+    rule = f"{_program_rule(need)}\n" if programs else ""
     return (
         f"Task:\n{task}\n\nPlanned tool calls:\n{planned}\n\n"
         "Do only the first part of this task now: collect its data. You will compute the answer "
-        "later, after the data has been checked, so do not compute it now, and do not type the "
+        "later, after the data has been checked, so do not compute it now, and never type the "
         "data into code. Make the calls the data needs. Make calls that do not depend on each "
         "other in the same turn. When a result says there is more, get the rest before you use "
         "it.\n\n"
         f"The data is a table. Its rows: {need.rows_mean}. About {need.rows} rows are expected. "
-        f"{_form(need)}\n"
+        f"{_form(need)}\n{rule}"
         "Below the table write one line for each tool result you copied rows from, with the "
         "arguments of its call, such as: SOURCE: https://example.org/results, part 2. Then state "
         "any other fact the task needs that you found. Copy every value from a tool result; "
@@ -581,7 +647,12 @@ def _collect_prompt(task: str, planned: str, need: DataNeed) -> str:
     )
 
 
-def _form_prompt(need: DataNeed, reply: str) -> str:
+def _form_prompt(need: DataNeed, reply: str, rule: str = "") -> str:
+    if rule:
+        return (
+            f"The last program you ran printed no table that can be read; a long output is cut.\n"
+            f"Your reply was:\n{reply}\n\nGive the table now. {_form(need)}\n{rule}"
+        )
     return (
         f"This reply should have been a table, but its form cannot be read:\n{reply}\n\n"
         f"Write the same data again, changing no value. {_form(need)}"
@@ -620,21 +691,35 @@ def block(need: DataNeed, collected: Collected) -> str:
 
 async def collect(
     task: str, planned: str, need: DataNeed, work: Ask, read: Read,
-    calls: Callable[[], Sequence[Call]], reads: set[str],
-    room: Callable[[], bool] = lambda: True,
+    calls: Callable[[], Awaitable[Sequence[Call]]], reads: set[str],
+    room: Callable[[], bool] = lambda: True, runs: set[str] = frozenset(),  # type: ignore[assignment]
 ) -> Collected:
     """Collect the table, have it read again and settle what differs. ``work`` and ``read`` ask
     the executor and the reader; ``calls`` gives the executor's calls so far, and ``reads`` names
-    the tools whose results are sources."""
-    reply = await work(_collect_prompt(task, planned, need))
+    the tools whose results are sources, ``runs`` those that run programs."""
+    reply = await work(_collect_prompt(task, planned, need, bool(runs)))
     table = parse(need, reply)
+    if runs and FROM_PROGRAM in reply.upper() and len(table.rows) < need.rows / 2:
+        printed = _printed(need, await calls(), runs)
+        if printed is None:
+            again = await work(_form_prompt(need, reply, _program_rule(need)))
+            printed = _printed(need, await calls(), runs) if (
+                FROM_PROGRAM in again.upper()
+            ) else None
+            if printed is None:
+                reply, table = again, parse(need, again)
+        if printed:
+            printed[0].notes, printed[0].sources = table.notes, table.sources
+            return await _check_program(
+                task, need, *printed, reply, work, read, calls, reads, room, runs
+            )
     if not table.rows and "|" not in reply and len(reply.splitlines()) < need.rows / 2:
         return Collected(None, reply)  # not a table in another form
     if not table.rows:
         table = parse(need, await work(_form_prompt(need, reply)))
         if not table.rows:
             return Collected(None, reply)
-    second = await readings(task, need, table, calls(), reads, read, room)
+    second = await readings(task, need, table, await calls(), reads, read, room)
     found = points(table, second)
     short = len(table.rows) < need.rows
     # Without any second reading, looking every row up again would be the whole work once more.
@@ -649,3 +734,27 @@ async def collect(
     else:
         still = [point.text for point in found]
     return Collected(table, reply, still)
+
+
+async def _check_program(
+    task: str, need: DataNeed, table: Table, program: Call, reply: str, work: Ask, read: Read,
+    calls: Callable[[], Awaitable[Sequence[Call]]], reads: set[str], room: Callable[[], bool],
+    runs: set[str],
+) -> Collected:
+    """Check a table that a program made. It makes no slips in single rows: when it is wrong, it
+    is wrong in many, so a sample shows it, and the program is corrected instead of the rows."""
+    part = _sample(table)
+    second = await readings(task, need, part, await calls(), reads, read, room, sample=True)
+    second.extra.clear()  # rows outside the sample are not missing
+    found = points(part, second)
+    if (found or len(table.rows) < need.rows) and room():
+        answer = await work(_program_prompt(task, need, table, program, found))
+        printed = _printed(need, await calls(), runs) if FROM_PROGRAM in answer.upper() else None
+        if printed:
+            notes = (table.notes, table.sources)
+            table, program = printed
+            table.notes, table.sources = notes
+            gone = [point for point in found if point.key not in table.rows]
+            part.rows = {key: table.rows[key] for key in part.rows if key in table.rows}
+            found = points(part, second) + gone
+    return Collected(table, reply, [point.text for point in found], program)

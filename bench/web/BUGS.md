@@ -6,6 +6,9 @@ in the code or a prompt caused them.
 
 | Seen in | What went wrong | Status | Test in `tests/unit/test_data_check.py` |
 |---|---|---|---|
+| `dc2`, `dc3` | A model request that took over 300 seconds was dropped and begun again until the task failed (4 tries). | Fixed: `timeout_s: 1200` in `config/providers.yaml` here. | none, a setting |
+| `dc3` | A plan that was not valid JSON ended the task. | Fixed: a second try, then no plan and a review. | `test_a_plan_that_cannot_be_read_does_not_end_the_task` |
+| `dc3` | The second reader spent over an hour of a 2-hour try. | Eased: a table made by a program is checked by a sample of 30 rows. | `test_a_program_makes_the_table_and_a_sample_is_read_again` |
 | `dc2` | The planner left out the table for tasks that needed one, so nothing was checked. | Fixed: it is asked about the table once more, by itself. | `test_a_table_the_plan_left_out_is_asked_for_again` |
 | replay of `dc1` | An answer given while collecting was shown to the later steps. | Fixed in `bb02c75` | `test_parse_reads_markdown_and_keeps_notes` |
 | replay of `dc1` | Rows left out on purpose counted as missing. | Fixed in `bb02c75`, prompt only | `test_rows_can_be_removed_and_missing_ones_added` |
@@ -13,4 +16,4 @@ in the code or a prompt caused them.
 | `dc1` | The reader got pages without the data first. | Fixed in `591b845` | `test_the_named_sources_are_read_first_and_few_others` |
 | `dc1` | A table cut over two parts of a page lost its header. | Fixed in `591b845` | `test_parts_of_one_page_are_read_together`, `test_a_cut_table_keeps_its_header` |
 | `dc1` | The worker typed the data into code while collecting it. | Fixed in `591b845`, prompt only | none |
-| `dc1` | The worker opened so many pages that the task ran out of its 5 million tokens. | **Open** | none |
+| `dc1` | The worker opened so many pages that the task ran out of its 5 million tokens. | Eased: programs read whole pages, and the agent hands in what it has first. | `tests/unit/test_hand_in.py` |

@@ -351,6 +351,26 @@ def test_the_limits_that_make_it_safe() -> None:
             "--security-opt=no-new-privileges", "--pids-limit=64"} <= set(sandbox.LIMITS)
 
 
+async def test_a_program_gets_whole_pages(
+    docker: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    long = "é'\"\\\n" * 20_000
+
+    async def load(url: str, seconds: float) -> dict[str, str]:
+        if url == "https://gone.example":
+            raise ToolFailed(f"{url}: gone")
+        return {"title": "T", "text": long + url}
+
+    monkeypatch.setattr(web, "load", load)
+    tool = sandbox.make_tool(entry("python:test", kind="python-sandbox", pages=True))
+    urls = ["https://a.example", "https://b.example"]
+    result = await tool("print([(len(p), p[:4], p[-9:]) for p in PAGES])", urls)
+    assert result["stdout"] == f"{[(len(long + u), long[:4], u[-9:]) for u in urls]}\n"
+    assert (await tool("print('PAGES' in globals())"))["stdout"] == "False\n"
+    with pytest.raises(ToolFailed, match="gone"):
+        await tool("print(1)", ["https://gone.example"])
+
+
 async def test_an_error_in_the_code_is_a_result(docker: Any) -> None:
     result = await sandbox.make_tool(BOX)("import sys\nprint('a')\nsys.exit(3)")
     assert (result["exit_code"], result["stdout"]) == (3, "a\n")

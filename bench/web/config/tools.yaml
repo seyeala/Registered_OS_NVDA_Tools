@@ -2,4 +2,4 @@
 tools:
   - {id: web.search, kind: web, target: search, endpoint_env: AGENT_RT_SEARCH_URL, effects: read, timeout_seconds: 40, approval: never, status: enabled}
   - {id: web.open, kind: web, target: open, effects: read, timeout_seconds: 40, approval: never, status: enabled}
-  - {id: code.run_python, kind: python-sandbox, target: "python:3.12-slim", effects: execute, timeout_seconds: 60, approval: never, status: enabled}
+  - {id: code.run_python, kind: python-sandbox, target: "python:3.12-slim", pages: true, effects: execute, timeout_seconds: 60, approval: never, status: enabled}

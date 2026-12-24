@@ -87,6 +87,8 @@ class ToolEntry(BaseModel):
     # How a result says there is more to fetch, checked by pattern ``plan_cover_verify``. For an
     # MCP server, one rule for every tool that takes the argument, or a mapping by tool name.
     more: MoreRule | dict[str, MoreRule] | None = None
+    # A ``python-sandbox`` tool: whether a program may be given whole web pages (ADR-0016).
+    pages: bool = False
     status: Literal[
         "proposed", "installed", "tested", "approved", "enabled", "disabled", "deprecated"
     ] = "proposed"

@@ -57,7 +57,7 @@ from datetime import UTC, datetime
 from typing import Any
 
 from fastmcp.client.transports import SSETransport, StdioTransport, StreamableHttpTransport
-from pydantic_ai import RunContext, RunUsage
+from pydantic_ai import RunContext, RunUsage, ToolFailed
 from pydantic_ai._run_context import get_current_run_context
 from pydantic_ai.mcp import MCPToolset
 from pydantic_ai.toolsets import AbstractToolset, FunctionToolset
@@ -74,6 +74,7 @@ __all__ = [
     "build_toolsets",
     "catalog",
     "kinds",
+    "page_texts",
     "register_kind",
     "requires_approval",
     "skills",
@@ -87,6 +88,7 @@ _KINDS: dict[str, Loader] = {}
 
 # Names the JSON Lines file that tool calls are traced to; unset, nothing is traced.
 TRACE_ENV = "AGENT_RT_TOOL_TRACE"
+PAGE_SECONDS = 40  # to load a page again for a second reading
 _trace_lock = threading.Lock()
 
 # The checkpointed tool of each entry, per engine (the owner of the ``checkpoint`` given), so
@@ -153,6 +155,17 @@ async def catalog(agent: Any, config: RuntimeConfig) -> list[dict[str, Any]]:
                     "more": _more(entry, name, schema),
                 }
             )
+    return out
+
+
+async def page_texts(urls: list[str]) -> list[dict[str, str]]:
+    """``url`` and whole ``text`` of the pages that can be had."""
+    out = []
+    for url in urls:
+        try:
+            out.append({"url": url, "text": (await web.load(url, PAGE_SECONDS))["text"]})
+        except ToolFailed:
+            continue
     return out
 
 

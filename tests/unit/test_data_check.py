@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import re
 import time
 from typing import Any
 
@@ -370,8 +371,10 @@ async def settle(answer: str, need: DataNeed = NEED) -> tuple[Collected, str]:
     async def read(prompt: str) -> str:
         return "1 | 1\n2 | 3\n3 | 12\n4 | 1"
 
-    calls = [_call("Monza Spa Hill Alesi")]
-    done = await collect("T", "P", need, work, read, lambda: calls, {"page"})
+    async def calls() -> list[Call]:
+        return [_call("Monza Spa Hill Alesi")]
+
+    done = await collect("T", "P", need, work, read, calls, {"page"})
     return done, asked[-1]
 
 
@@ -622,3 +625,93 @@ async def test_a_plan_sent_as_text_is_read(cfg: RuntimeConfig, script: Script) -
     script.reads = ["1 | 1\n2 | 2", "3 | 12\n4 | 1"]
     assert await run(cfg) == "42"
     assert len(script.asked["planner"]) == 1 and len(script.asked["reader"]) == 2
+
+
+# -- a table made by a program (ADR-0016) --------------------------------------------------------
+
+ROWS = [f"Race {n} | Hill | {n % 20}" for n in range(1, 101)]
+BIG = NEED.model_copy(update={"rows": 100})
+PROGRAM_SAYS = "TABLE FROM PROGRAM\nSOURCE: page Race"
+
+
+def _ran(rows: list[str], exit_code: int = 0, note: str = "") -> Call:
+    out = {"exit_code": exit_code, "stdout": "\n".join(rows) + note, "stderr": ""}
+    args = {"code": "print(PAGES)", "pages": ["u"]}
+    return Call("run", args, json.dumps(args), 0, "success", out, json.dumps(out))
+
+
+async def _program(
+    outputs: list[Call], replies: list[str], wrong: str = ""
+) -> tuple[Any, list[str], list[str]]:
+    """``collect`` with a worker that runs ``outputs[n]`` before it gives ``replies[n]``, and a
+    reader that knows the truth, but for the row ``wrong``."""
+    done: list[Call] = [_call("\n".join(ROWS))]
+    asked: list[str] = []
+    read_asked: list[str] = []
+
+    async def work(prompt: str) -> str:
+        asked.append(prompt)
+        done.append(outputs[len(asked) - 1])
+        return replies[len(asked) - 1]
+
+    async def read(prompt: str) -> str:
+        read_asked.append(prompt)
+        listed = re.findall(r"^(\d+) \| (Race \d+ \| Hill)$", prompt, re.MULTILINE)
+        truth = {row.rpartition(" | ")[0]: row.rpartition(" | ")[2] for row in ROWS}
+        return "\n".join(f"{n} | {99 if name == wrong else truth[name]}" for n, name in listed)
+
+    async def calls() -> list[Call]:
+        return done
+
+    result = await collect("T", "P", BIG, work, read, calls, {"page"}, runs={"run"})
+    return result, asked, read_asked
+
+
+async def test_a_program_makes_the_table_and_a_sample_is_read_again() -> None:
+    result, asked, read = await _program([_ran(ROWS)], [PROGRAM_SAYS])
+    assert len(result.table.rows) == 100 and result.open == [] and result.program is not None
+    assert len(asked) == 1 and "TABLE FROM PROGRAM" in asked[0]
+    assert len(read) == 1 and len(re.findall(r"^\d+ \| Race", read[0], re.MULTILINE)) == 30
+    assert "leave out every other row" in read[0]
+
+
+async def test_a_wrong_program_is_corrected_not_its_rows() -> None:
+    shifted = [f"Race {n} | Hill | {n % 20 + 1}" for n in range(1, 101)]
+    result, asked, _ = await _program([_ran(shifted), _ran(ROWS)], [PROGRAM_SAYS] * 2)
+    assert "often in many rows" in asked[1] and "print(PAGES)" in asked[1]
+    assert result.open == [] and values(result.table)[("race 2", "hill")] == "2"
+
+
+async def test_a_row_the_program_and_the_reader_disagree_on_stays_open() -> None:
+    result, _, _ = await _program(
+        [_ran(ROWS)] * 2, [PROGRAM_SAYS, "PROGRAM IS RIGHT"], wrong="Race 1 | Hill"
+    )
+    assert len(result.open) == 1 and "Race 1 | Hill" in result.open[0]
+
+
+async def test_missing_rows_send_the_program_back() -> None:
+    result, asked, _ = await _program([_ran(ROWS[:50]), _ran(ROWS)], [PROGRAM_SAYS] * 2)
+    assert "50 rows; about 100 were expected" in asked[1] and len(result.table.rows) == 100
+
+
+@pytest.mark.parametrize("bad", [_ran(ROWS, note="...[output cut: 9 bytes in all]..."),
+                                 _ran(ROWS, exit_code=1), _ran(["hello"])])
+async def test_output_that_is_no_table_is_asked_for_again(bad: Call) -> None:
+    result, asked, _ = await _program([bad, _ran(ROWS)], [PROGRAM_SAYS] * 2)
+    assert "printed no table that can be read" in asked[1] and len(result.table.rows) == 100
+
+
+async def test_a_plan_that_cannot_be_read_does_not_end_the_task(
+    cfg: RuntimeConfig, script: Script, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def planner(messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
+        script._ask("planner", messages)
+        return ModelResponse(
+            parts=[ToolCallPart(info.output_tools[0].name, {"lookups": "[{broken"})]
+        )
+
+    monkeypatch.setitem(scripted_models.SCRIPTS, "data_planner", planner)
+    script.turns = [["Monza"], "42"]
+    script.verdicts = ["APPROVE"]
+    assert await run(cfg) == "42"
+    assert len(script.asked["reviewer"]) == 1  # nothing was covered, so it is looked at
