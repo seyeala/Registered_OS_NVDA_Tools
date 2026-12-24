@@ -20,7 +20,7 @@ A mode field `data_check` (`never`, the default, or `auto`) and `data_min_rows` 
 
 | Step | Who | What |
 |---|---|---|
-| Plan | planner | Also describes the table the task needs: what a row is, its key and value columns, how to write a value, how many rows. Only when the answer needs `data_min_rows` or more. |
+| Plan | planner | Also describes the table the task needs: what a row is, its key and value columns, how to write a value, how many rows. Only when the answer needs `data_min_rows` or more. A plan without a table is asked about it once more, by itself. |
 | Collect | executor | Makes the lookups and replies with the table only. |
 | Read again | reader (model, no tools) | Gets the stored results one at a time, with the row labels but **not** the values, and copies the values itself. It names rows the table lacks. |
 | Compare | code | Lists rows whose readings differ, rows only one reading has, and says when the table is shorter than planned. |

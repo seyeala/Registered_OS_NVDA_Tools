@@ -66,6 +66,9 @@ def _count(value: Any) -> Any:
     return int(found[0]) if found else value
 
 
+RowCount = Annotated[int, BeforeValidator(_count)]
+
+
 class DataNeed(BaseModel):
     """The table of values a task needs."""
 
@@ -79,7 +82,7 @@ class DataNeed(BaseModel):
     value_format: str = Field(
         description="How to write a value, and what to write when a row has none, such as 0"
     )
-    rows: Annotated[int, BeforeValidator(_count)] = Field(
+    rows: RowCount = Field(
         description="How many rows the complete table has, as well as you can tell"
     )
 

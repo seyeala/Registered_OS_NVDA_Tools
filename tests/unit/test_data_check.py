@@ -57,7 +57,8 @@ class Script:
     """Scripted planner, worker, reviewer and reader, with what each was asked."""
 
     def __init__(self, monkeypatch: pytest.MonkeyPatch) -> None:
-        self.data: dict[str, Any] | None = PLAN_DATA
+        self.data: Any = PLAN_DATA
+        self.second: Any = None  # when asked about the table by itself
         self.turns: list[Any] = []
         self.reads: list[str] = []
         self.verdicts: list[str] = []
@@ -73,8 +74,11 @@ class Script:
     def planner(self, messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
         self._ask("planner", messages)
         args: dict[str, Any] = {"lookups": [{"tool": "page", "purpose": "each race"}]}
-        if self.data is not None:
-            args["data"] = self.data
+        data = self.data
+        if "rows_to_copy" in info.output_tools[0].parameters_json_schema["properties"]:
+            args, data = {"rows_to_copy": 4}, self.second
+        if data is not None:
+            args["data"] = data
         return ModelResponse(parts=[ToolCallPart(info.output_tools[0].name, args)])
 
     def worker(self, messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
@@ -452,7 +456,34 @@ async def test_an_invalid_table_description_counts_as_none(
     script.data = data
     script.turns = [["Monza"], "42"]
     assert await run(cfg) == "42"
-    assert len(script.asked["planner"]) == 1
+    assert len(script.asked["planner"]) == 2  # it is asked once more, not until it is valid
+
+
+@pytest.mark.parametrize("first", [None, "none"])
+async def test_a_table_the_plan_left_out_is_asked_for_again(
+    cfg: RuntimeConfig, script: Script, first: Any
+) -> None:
+    script.data, script.second = first, PLAN_DATA
+    script.turns = [["Monza", "Spa"], GOOD, "42"]
+    script.reads = ["1 | 1\n2 | 2", "3 | 12\n4 | 1"]
+    assert await run(cfg) == "42"
+    assert "First count in rows_to_copy" in script.asked["planner"][1]
+    assert len(script.asked["reader"]) == 2
+
+
+async def test_a_failed_second_question_does_not_lose_the_plan(
+    cfg: RuntimeConfig, script: Script, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    script.data = None
+    script.turns = [["Monza"], "42"]
+
+    def planner(messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
+        if "rows_to_copy" in info.output_tools[0].parameters_json_schema["properties"]:
+            raise ModelHTTPError(400, "planner")
+        return script.planner(messages, info)
+
+    monkeypatch.setitem(scripted_models.SCRIPTS, "data_planner", planner)
+    assert await run(cfg) == "42"
 
 
 async def test_a_failing_reader_does_not_lose_the_answer(

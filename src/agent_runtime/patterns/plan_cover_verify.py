@@ -312,7 +312,8 @@ def _plan_prompt(task: str, tools: Sequence[dict[str, Any]], data_rows: int | No
             "results, such as the numbers of long tables, also describe in data the table to "
             "collect: one row for each thing that has values of its own, at the level the sources "
             "state them, before anything is added up or converted. Leave data out when fewer "
-            "values are needed, or when code can produce them."
+            "values are needed. A value that is read in a result counts, even when code adds it "
+            "up later."
         )
     return (
         f"Task:\n{task}\n\nTools the worker has:\n{_catalog(tools)}\n\n"
@@ -321,6 +322,18 @@ def _plan_prompt(task: str, tools: Sequence[dict[str, Any]], data_rows: int | No
         "made for each item of a list that is not known yet, list it once and say so in its "
         "purpose; the pages of one list are one entry too. In depends_on give the numbers "
         f"(from 1) of the entries whose results a call needs.{data}"
+    )
+
+
+def _need_prompt(task: str, plan: Sequence[Lookup], data_rows: int) -> str:
+    return (
+        f"Task:\n{task}\n\nPlanned tool calls:\n{_planned(plan)}\n\n"
+        "The plan has no valid description of a table to collect. First count in rows_to_copy how "
+        "many rows of values the worker must copy out of the tool results: one row for each "
+        "thing that has values of its own, at the level the sources state them, before anything "
+        "is added up or converted. A value that is read in a result counts, even when code adds "
+        f"it up later. If that is {data_rows} or more, describe the table of these rows in data. "
+        "If not, leave data out."
     )
 
 
@@ -431,18 +444,25 @@ async def _plan(
     planner: Any, task: str, tools: Sequence[dict[str, Any]], data_rows: int | None = None
 ) -> tuple[list[Lookup], data_check.DataNeed | None]:
     """The planned lookups and, when asked for with ``data_rows``, the table the task needs if it
-    has at least that many rows."""
+    has at least that many rows. A plan without a table is asked about it once more, by itself:
+    planners left it out for tasks that needed one."""
     names = Literal[tuple(tool["name"] for tool in tools)]  # type: ignore[valid-type]
     lookup = create_model("Lookup", __base__=Lookup, tool=(names, ...))
     lookups = Annotated[list[lookup], BeforeValidator(_loads)]  # type: ignore[valid-type]
     fields: dict[str, Any] = {"lookups": (lookups, Field(max_length=MAX_LOOKUPS))}
     if data_rows is not None:
-        fields["data"] = (Annotated[data_check.MaybeNeed, BeforeValidator(_loads)], None)
+        table = (Annotated[data_check.MaybeNeed, BeforeValidator(_loads)], None)
+        fields["data"] = table
     plan = create_model("Plan", **fields)
     output = await run_agent_output(
         planner, _plan_prompt(task, tools, data_rows), output_type=plan, role="planner"
     )
     need = getattr(output, "data", None)
+    if data_rows is not None and need is None:
+        ask = create_model("Table", rows_to_copy=(data_check.RowCount, ...), data=table)
+        prompt = _need_prompt(task, output.lookups, data_rows)
+        second = await try_agent(planner, prompt, role="planner", output_type=ask)
+        need = getattr(second, "data", None)
     return output.lookups, need if need is not None and need.rows >= (data_rows or 0) else None
 
 

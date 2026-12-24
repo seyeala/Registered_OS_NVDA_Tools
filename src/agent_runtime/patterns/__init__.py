@@ -268,11 +268,11 @@ def budget_left(requests: int, share: float) -> bool:
     return tokens is None or tokens - usage.total_tokens >= share * tokens
 
 
-async def try_agent(agent: Any, prompt: str, *, role: str) -> str | None:
-    """``run_agent`` for a step the task can do without: ``None`` when the model or its endpoint
-    failed. Anything else, a cancelled task above all, is raised."""
+async def try_agent(agent: Any, prompt: str, *, role: str, output_type: Any = str) -> Any:
+    """``run_agent_output`` for a step the task can do without: ``None`` when the model or its
+    endpoint failed. Anything else, a cancelled task above all, is raised."""
     try:
-        return await run_agent(agent, prompt, role=role)
+        return await run_agent_output(agent, prompt, role=role, output_type=output_type)
     except AgentRunError:
         return None
     except Exception as exc:

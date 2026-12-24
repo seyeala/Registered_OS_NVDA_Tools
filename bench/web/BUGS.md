@@ -1,0 +1,16 @@
+# Bugs found by the live runs
+
+One line for each fault that a live run of the web benchmark showed, newest first. Add a line when a
+fault is seen, and the commit and test when it is fixed. Wrong answers are not listed unless a fault
+in the code or a prompt caused them.
+
+| Seen in | What went wrong | Status | Test in `tests/unit/test_data_check.py` |
+|---|---|---|---|
+| `dc2` | The planner left out the table for tasks that needed one, so nothing was checked. | Fixed: it is asked about the table once more, by itself. | `test_a_table_the_plan_left_out_is_asked_for_again` |
+| replay of `dc1` | An answer given while collecting was shown to the later steps. | Fixed in `bb02c75` | `test_parse_reads_markdown_and_keeps_notes` |
+| replay of `dc1` | Rows left out on purpose counted as missing. | Fixed in `bb02c75`, prompt only | `test_rows_can_be_removed_and_missing_ones_added` |
+| `dc1` | A plan sent as JSON text failed the task. | Fixed in `591b845` | `test_a_plan_sent_as_text_is_read` |
+| `dc1` | The reader got pages without the data first. | Fixed in `591b845` | `test_the_named_sources_are_read_first_and_few_others` |
+| `dc1` | A table cut over two parts of a page lost its header. | Fixed in `591b845` | `test_parts_of_one_page_are_read_together`, `test_a_cut_table_keeps_its_header` |
+| `dc1` | The worker typed the data into code while collecting it. | Fixed in `591b845`, prompt only | none |
+| `dc1` | The worker opened so many pages that the task ran out of its 5 million tokens. | **Open** | none |
