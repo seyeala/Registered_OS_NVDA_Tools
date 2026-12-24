@@ -23,3 +23,9 @@ agents:
       You plan the tool calls another agent will make for a task. Think about which facts the
       task needs and which call gives each one. Do not do the task yourself.
     model_profile: nvidia-catalog/chat
+  # Copies the data a second time in mode "ultra-data" (ADR-0015).
+  - id: demo.reader
+    instructions: >-
+      You copy values out of a text exactly as it states them. You never guess, compute or use
+      what you remember.
+    model_profile: nvidia-catalog/chat

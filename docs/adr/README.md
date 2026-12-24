@@ -20,3 +20,4 @@ Each record has: **Status** (proposed, accepted, superseded), **Date**, **Contex
 | [0012](0012-ultra-mode.md) | Mode `ultra`: a planned, coverage-checked flow, with an endpoint per role and skills | Proposed |
 | [0013](0013-web-and-code-tools.md) | Web search, web pages and running code | Proposed |
 | [0014](0014-recorded-pairs.md) | Mode `ultra` records pairs of runs as training data | Proposed |
+| [0015](0015-data-check.md) | Mode `ultra` checks the data copied from tool results | Proposed |

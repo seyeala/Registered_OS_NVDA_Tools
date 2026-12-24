@@ -1,0 +1,22 @@
+# Mode ultra with the data check on (ADR-0015); otherwise the same as ultra.v1.yaml here.
+id: ultra-data
+version: 1
+pattern: plan_cover_verify
+# A role may set model_profile to run on another endpoint; see pro.v1.yaml.
+roles:
+  planner:
+    agent: demo.lookup_planner
+  reviewer:
+    agent: demo.reviewer
+  reader:
+    agent: demo.reader
+review: flagged  # or always, or never
+max_fills: 2  # times the executor may go back to finish or correct the work
+data_check: auto
+data_min_rows: 20
+budgets:
+  request_limit: 200
+  tool_calls_limit: 400
+  total_tokens_limit: 5000000
+overridable: [review, max_fills, roles.reviewer.agent]
+status: proposed

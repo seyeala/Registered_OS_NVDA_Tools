@@ -265,6 +265,7 @@ def scripted_config(base: RuntimeConfig) -> RuntimeConfig:
         agent("demo.assistant", "writer"),
         agent("demo.planner", "planner"),
         agent("demo.reviewer", "picky"),
+        agent("demo.reader", "approver"),  # of mode ultra's data check, off by default
         agent("test.approver", "approver"),
     ]
     return RuntimeConfig(
