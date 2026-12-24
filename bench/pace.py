@@ -26,7 +26,7 @@ class Pace:
         self.gap, self.pause = 60 / per_minute, pause
         self.first = self.wait = min(first_pause, pause)
         self.lock, self.next, self.held = threading.Lock(), 0.0, 0.0
-        self.sent = self.refused = 0
+        self.sent = self.refused = self.open = 0  # open: under way at the endpoint
 
     def turn(self) -> None:
         """Wait for this request's turn."""
@@ -69,6 +69,8 @@ def serve(
             started = time.monotonic()
             while True:
                 pace.turn()
+                pace.open += 1
+                asked = time.monotonic()
                 link = connect(to.netloc, timeout=timeout)
                 try:
                     link.request("POST", to.path.rstrip("/") + self.path, body, headers)
@@ -77,14 +79,18 @@ def serve(
                     if status == 200:
                         pace.answered()
                     if "event-stream" in (kind or ""):
-                        self.stream(answer, started)
+                        self.stream(answer, started, asked)
                         return
                     text = answer.read()
                 except (OSError, http.client.HTTPException) as exc:
                     status, kind = 504, "application/json"
                     text = f'{{"error": "{type(exc).__name__}"}}'.encode()
                 finally:
+                    pace.open -= 1
                     link.close()
+                if status == 429:
+                    print(f"{time.strftime('%H:%M:%S')} refused, {pace.open} others under way",
+                          flush=True)
                 if status != 429 or time.monotonic() - started > give_up:
                     break
                 pace.hold()
@@ -100,7 +106,9 @@ def serve(
             except OSError:  # the caller has gone
                 pass
 
-        def stream(self, answer: http.client.HTTPResponse, started: float) -> None:
+        def stream(
+            self, answer: http.client.HTTPResponse, started: float, asked: float
+        ) -> None:
             """Pass on a streamed answer as it arrives. The end of the connection ends it; the
             caller sees by the text itself whether it is whole."""
             self.send_response(answer.status)
@@ -113,8 +121,10 @@ def serve(
                     self.wfile.flush()
             except (OSError, http.client.HTTPException) as exc:
                 end = type(exc).__name__
-            print(f"{time.strftime('%H:%M:%S')} {answer.status} {time.monotonic() - started:.0f}s "
-                  f"{end} sent={pace.sent} refused={pace.refused}", flush=True)
+            now = time.monotonic()
+            print(f"{time.strftime('%H:%M:%S')} {answer.status} {now - started:.0f}s {end} "
+                  f"sent={pace.sent} refused={pace.refused} "
+                  f"answered in {now - asked:.0f}s, {pace.open - 1} others under way", flush=True)
 
         def log_message(self, *args: object) -> None:
             pass
