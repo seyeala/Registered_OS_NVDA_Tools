@@ -10,6 +10,7 @@ import urllib.request
 from collections.abc import Iterator
 from concurrent.futures import ThreadPoolExecutor
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from itertools import pairwise
 from pathlib import Path
 
 import pytest
@@ -64,6 +65,7 @@ def test_requests_are_spaced_and_a_refusal_holds_all(
     server.shutdown()
     times = [when for when, _, _ in seen]
     assert len(seen) == 6 and {row[1:] for row in seen} == {("/v1/chat/completions", "Bearer key")}
-    assert times[1] - times[0] >= 0.04 and max(b - a for a, b in zip(times, times[1:])) >= 0.3
+    waits = [b - a for a, b in pairwise(times)]
+    assert min(waits) >= 0.04 and max(waits) >= 0.3
     printed = capsys.readouterr().out
     assert "secret" not in printed and "key" not in printed and "refused=1" in printed
