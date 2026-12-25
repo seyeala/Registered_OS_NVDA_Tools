@@ -1,6 +1,6 @@
 # Benchmark report: `standard`, `pro`, `ultra` and `ultra-twice`
 
-What was tested from 2026-12-22 to 24, what came out, and how to do it again. The answers of the 715
+What was tested from 2026-12-22 to 25, what came out, and how to do it again. The answers of the 815
 runs reported here are saved, so every table can be rebuilt without a model or a key. Runs that were
 left out are listed under [Limits](#limits).
 
@@ -8,6 +8,8 @@ left out are listed under [Limits](#limits).
 
 - On 20 hard lookup questions, 5 runs each, `ultra` got 95 of 100 right, `pro` 73 and `standard`
   68, and `ultra` used the fewest tokens.
+- `ultra-twice` (below) got 85 on the same questions: better than `standard` (p = 0.004) and worse than
+  `ultra` (p = 0.03), for four times `ultra`'s tokens. It was not shown to be better than `pro` (p = 0.09).
 - `pro` was not shown to be better than `standard`: its 5 points are within chance.
 - With its vote on, `ultra` got 14 of 15 right on the three questions it had missed before. The first
   run alone got 11 of those 15, so the vote added 3, for about twice the tokens. That is promising,
@@ -16,6 +18,8 @@ left out are listed under [Limits](#limits).
 - On 20 questions of five other kinds, 3 runs each, solving twice and settling what differs
   (`ultra-twice`) got 50 of 60 right and `standard` 38. By the rule written down before the runs it is
   better: +20 points, 95% interval +7 to +33. It used twice the tokens and 1.7 times the time.
+- So `ultra` is the best mode measured for long lookups. On the general set `ultra-twice` beat `standard`,
+  but `ultra` has not run there, so which of the two is better on such tasks is not known.
 - All of this is one model.
 
 ## What was tested
@@ -62,7 +66,7 @@ changed no answer. The two smaller sets are computed once (`bench/make_tasks.py`
 No model judges anything.
 
 **Fairness.** All modes had the same model, tools and budgets; with the vote, each of the up to
-three runs has that budget. In the `general` set `ultra-twice` had three times the budget of `standard`
+three runs has that budget. In the `hard` and `general` sets `ultra-twice` had three times the budget of `standard`
 for its two or three runs together. The rule for keeping `ultra` was
 written before the hard set was run (ADR-0012), and no mode was changed after seeing it. The vote
 was added later, because of what `ultra` missed.
@@ -91,34 +95,35 @@ per run; `before` and `after` refer to the reviewer fix, which does not touch `s
 | hard | `standard@1` | 68/100 | 58 to 76% | 32 | 0 | 96,672 | 23.1 | 34.5 | 85 s |
 | hard | `pro@1` | 73/100 | 64 to 81% | 27 | 0 | 82,904 | 20.3 | 40.1 | 198 s |
 | hard | `ultra@1` | 95/100 | 89 to 98% | 4 | 1 | 50,814 | 11.5 | 38.5 | 165 s |
+| hard | `ultra-twice@1` | 85/100 | 77 to 91% | 14 | 1 | 209,581 | 46.6 | 81.3 | 6860 s |
 | vote | `ultra@1` | 14/15 | 70 to 99% | 1 | 0 | 102,331 | 24.3 | 82.9 | 428 s |
 | general | `standard@1` | 38/60 | 51 to 74% | 22 | 0 | 401,094 | 7.5 | 10.1 | 1871 s |
 | general | `ultra-twice@1` | 50/60 | 72 to 91% | 10 | 0 | 799,790 | 17.0 | 18.9 | 3232 s |
 
 ### Hard set, by question
 
-| Question | Right answer | `standard@1` | `pro@1` | `ultra@1` | `ultra`'s misses |
-| --- | --- | --- | --- | --- | --- |
-| net-cost-1 | 3,733.45 | 3/5 | 4/5 | 5/5 |  |
-| weight-1 | 70.20 | 2/5 | 5/5 | 5/5 |  |
-| dearest-1 | W-5652 | 3/5 | 5/5 | 5/5 |  |
-| net-cost-2 | 4,896.02 | 1/5 | 3/5 | 5/5 |  |
-| weight-2 | 53.65 | 3/5 | 1/5 | 3/5 | 37.35, 54.85 |
-| dearest-2 | W-2348 | 3/5 | 5/5 | 5/5 |  |
-| net-cost-3 | 5,686.38 | 2/5 | 4/5 | 3/5 | 5686.32, 5686.98 |
-| weight-3 | 76.80 | 2/5 | 2/5 | 5/5 |  |
-| dearest-3 | W-6155 | 5/5 | 5/5 | 5/5 |  |
-| net-cost-4 | 3,043.90 | 5/5 | 3/5 | 5/5 |  |
-| weight-4 | 47.75 | 5/5 | 4/5 | 5/5 |  |
-| dearest-4 | W-6064 | 5/5 | 4/5 | 5/5 |  |
-| net-cost-5 | 2,977.28 | 3/5 | 5/5 | 5/5 |  |
-| weight-5 | 33.15 | 4/5 | 5/5 | 4/5 | failed |
-| dearest-5 | W-8578 | 5/5 | 5/5 | 5/5 |  |
-| net-cost-6 | 4,612.84 | 1/5 | 3/5 | 5/5 |  |
-| weight-6 | 36.45 | 3/5 | 2/5 | 5/5 |  |
-| dearest-6 | W-6961 | 4/5 | 4/5 | 5/5 |  |
-| hours-harbour | 84 | 5/5 | 2/5 | 5/5 |  |
-| hours-mill | 84.50 | 4/5 | 2/5 | 5/5 |  |
+| Question | Right answer | `standard@1` | `pro@1` | `ultra@1` | `ultra-twice@1` | `ultra`'s misses | `ultra-twice`'s misses |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| net-cost-1 | 3,733.45 | 3/5 | 4/5 | 5/5 | 5/5 |  |  |
+| weight-1 | 70.20 | 2/5 | 5/5 | 5/5 | 5/5 |  |  |
+| dearest-1 | W-5652 | 3/5 | 5/5 | 5/5 | 5/5 |  |  |
+| net-cost-2 | 4,896.02 | 1/5 | 3/5 | 5/5 | 1/5 |  | 3035.54 |
+| weight-2 | 53.65 | 3/5 | 1/5 | 3/5 | 3/5 | 37.35, 54.85 | 37.35 |
+| dearest-2 | W-2348 | 3/5 | 5/5 | 5/5 | 5/5 |  |  |
+| net-cost-3 | 5,686.38 | 2/5 | 4/5 | 3/5 | 2/5 | 5686.32, 5686.98 | 5044.48, 3447.64, failed |
+| weight-3 | 76.80 | 2/5 | 2/5 | 5/5 | 4/5 |  | 60.70 |
+| dearest-3 | W-6155 | 5/5 | 5/5 | 5/5 | 5/5 |  |  |
+| net-cost-4 | 3,043.90 | 5/5 | 3/5 | 5/5 | 5/5 |  |  |
+| weight-4 | 47.75 | 5/5 | 4/5 | 5/5 | 5/5 |  |  |
+| dearest-4 | W-6064 | 5/5 | 4/5 | 5/5 | 5/5 |  |  |
+| net-cost-5 | 2,977.28 | 3/5 | 5/5 | 5/5 | 5/5 |  |  |
+| weight-5 | 33.15 | 4/5 | 5/5 | 4/5 | 4/5 | failed | 32.55 |
+| dearest-5 | W-8578 | 5/5 | 5/5 | 5/5 | 5/5 |  |  |
+| net-cost-6 | 4,612.84 | 1/5 | 3/5 | 5/5 | 3/5 |  | 1850.98, 2309.64 |
+| weight-6 | 36.45 | 3/5 | 2/5 | 5/5 | 4/5 |  | 7.00 |
+| dearest-6 | W-6961 | 4/5 | 4/5 | 5/5 | 5/5 |  |  |
+| hours-harbour | 84 | 5/5 | 2/5 | 5/5 | 5/5 |  |  |
+| hours-mill | 84.50 | 4/5 | 2/5 | 5/5 | 4/5 |  | 66.50 |
 
 ### Hard set, modes compared
 
@@ -127,6 +132,17 @@ per run; `before` and `after` refer to the reviewer fix, which does not touch `s
 | `ultra@1` against `standard@1` | +27 points | 12 / 8 / 0 | 0.0005 |
 | `ultra@1` against `pro@1` | +22 points | 12 / 6 / 2 | 0.0032 |
 | `pro@1` against `standard@1` | +5 points | 9 / 4 / 7 | 0.6092 |
+| `ultra-twice@1` against `standard@1` | +17 points | 9 / 11 / 0 | 0.0039 |
+| `ultra-twice@1` against `pro@1` | +12 points | 10 / 7 / 3 | 0.0886 |
+| `ultra-twice@1` against `ultra@1` | -10 points | 0 / 14 / 6 | 0.0312 |
+
+### Hard set, what solving twice added
+
+| `ultra-twice` on the hard set | Runs | First answer right | Returned answer right |
+| --- | --- | --- | --- |
+| The two agreed | 63 | 55 | 55 |
+| They differed, a third run settled it | 36 | 20 | 30 |
+| **All that finished** | 99 | 75 | 85 |
 
 ### What a vote would have given, from the saved answers of the hard set
 
@@ -229,6 +245,11 @@ per run; `before` and `after` refer to the reviewer fix, which does not touch `s
 - **The general set.** The interval draws the 20 questions again 20,000 times (bootstrap), so it allows
   for the three runs of a question being alike. Most of the gain is on `records` and `formula1`,
   where `standard` was weakest. On `goals`, which `standard` always got right, `ultra-twice` lost one.
+- **`ultra-twice` on the hard set.** In 63 of 99 finished runs the two solutions agreed, and 8 of those
+  agreed on a wrong answer, which nothing then catches: in 3 of the 5 runs of `net-cost-2` both
+  gave 3035.54. In the other 36 the third run brought the right answers from 20 to 30. Five times it found
+  an answer that neither solution had, and twice it lost a right one. `ultra` made fewer of
+  these mistakes; its check that every lookup was made may be why, but its parts were not tested alone.
 - **Settling against voting.** A vote of the three saved `standard` runs would have been right on 12 of
   the 20 questions and not sure on 7. `ultra-twice` was right in 50 of 60 runs with two or three runs
   each. So reading the source again where two solutions differ seems to give more than counting
@@ -236,6 +257,15 @@ per run; `before` and `after` refer to the reviewer fix, which does not touch `s
 
 ## Limits
 
+- `hard`: `ultra-twice` ran on 2026-12-24 and 25, two to three days after the other modes, so a change
+  of the hosted model in between cannot be ruled out. Its time is mostly waiting for the endpoint,
+  which let 3 to 7 requests a minute through, and says nothing about the mode. Its one open failure
+  (`net-cost-3`) reached the limit of 6 hours in that queue; it counts as wrong, and its tokens as 0.
+- `hard`: the budgets were larger than those of `config/`: 1,500,000 tokens, and 4,500,000 for
+  `ultra-twice`. 68 of the 100 runs of `standard`, 4 of `pro`, none of `ultra` and 29 of `ultra-twice`
+  used more tokens, requests or calls than `config/` allows.
+- `hard`: the last answer of the last run of some processes was not copied in time. It is taken to be
+  the answer that was returned (10 of the 100 runs).
 - `general`: `ultra-twice` also asks each run to list the parts of its answer, which `standard` does
   not. How much of the gain that alone gives was not measured. Its inner answers were not saved.
 - `general`: `ultra` and its data check (ADR-0015) were not run on this set, so nothing here compares
@@ -285,9 +315,11 @@ per run; `before` and `after` refer to the reviewer fix, which does not touch `s
 Set `NVIDIA_API_KEY`, `NVIDIA_BASE_URL` (`https://integrate.api.nvidia.com/v1`) and
 `NVIDIA_CHAT_MODEL` (the model above) in the environment. Then, one command per mode:
 
-    # the hard set: standard@1, pro@1 and ultra@1
+    # the hard set: standard@1, pro@1, ultra@1 and ultra-twice@1
     PYTHONPATH=bench/hard uv run python scripts/eval_modes.py --config bench/hard/config \
         --tasks bench/hard/tasks_hard.yaml --modes ultra@1 --repeat 5 --timeout 1800 --log ultra.jsonl
+
+    # (ultra-twice@1 ran with --timeout 21600, because the endpoint was slow)
 
     # the live vote
     PYTHONPATH=bench/hard uv run python scripts/eval_modes.py --config bench/hard/config \
@@ -327,6 +359,7 @@ the same: the model's answers vary from run to run, and the hosted model may cha
 | `multistep-after`, `long-after` | `decc989`, with `bench/` of `6a21dc4` |
 | `pilot`, `hard` | `d2baa39` |
 | `vote` | `820cbfe`, with `vote: auto` added to `bench/hard/config/modes/ultra.v1.yaml`; the questions are those of `tasks_missed.yaml`, saved in a later commit |
+| `hard`, `ultra-twice` | `b271015`, with the requests sent through a later `bench/pace.py` |
 | `general` | `fb3bef3`, with all requests sent through `bench/pace.py --per-minute 18` |
 
 The vote therefore appears as `ultra@1` in the saved runs; `ultra-vote@1` is the same mode with
@@ -334,7 +367,7 @@ that line in it. All ran on Python 3.12 on Windows with the versions in `uv.lock
 
 ## The saved runs
 
-`multistep.csv`, `hard.csv`, `vote.csv` and `general.csv` have one row per run: `set`, `mode`, `task`, `run`,
+`multistep.csv`, `hard.csv`, `hard-twice.csv`, `vote.csv` and `general.csv` have one row per run: `set`, `mode`, `task`, `run`,
 `state`, `last_line` (of the answer), `requests`, `tool_calls`, `input_tokens`, `output_tokens`,
-`seconds` and `error`. `vote.csv` adds `inner_answers`, the last line of each run behind the vote.
+`seconds` and `error`. `vote.csv` and `hard-twice.csv` add `inner_answers`, the last line of each run behind the vote.
 Three second runs finished too late to be saved and are shown as `(not saved)`.

@@ -32,10 +32,14 @@ On 20 questions of five kinds, 3 runs each, `solve_twice` got 50 of 60 right and
 points, 95% interval +7 to +33, by a rule written down before the runs
 ([report](../../bench/results/README.md)). No run of either failed.
 
+On the 20 hard lookup questions of ADR-0012, 5 runs each, it got 85 of 100: better than one agent (68,
+p = 0.004) and worse than `ultra` (95, p = 0.03), for four times the tokens of `ultra`. In 8 runs both
+solutions gave the same wrong answer. So `ultra` stays the mode for long lookups.
+
 ## Consequences
 
 - It costs about twice the tokens of mode `standard` (2.0 times in the comparison; 2.5 times on
   texts) and 1.7 times its time.
-- Both runs use the same model, so a mistake the model always makes passes. Another model for the
+- Both runs use the same model, so a mistake the model often makes passes. Another model for the
   `settler` role does not help there, because it is not asked when the two agree.
 - `ultra` and its data check stay as they are.

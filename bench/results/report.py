@@ -56,7 +56,7 @@ PATTERNS["general"] = patterns("mixed/tasks_mixed.yaml") | {  # as fixed in benc
 
 def load() -> list[Run]:
     runs: list[Run] = []
-    for file in ("multistep.csv", "hard.csv", "vote.csv", "general.csv"):
+    for file in ("multistep.csv", "hard.csv", "vote.csv", "general.csv", "hard-twice.csv"):
         with (HERE / file).open(encoding="utf-8", newline="") as f:
             runs += csv.DictReader(f)
     return runs
@@ -117,7 +117,8 @@ def summary(runs: list[Run]) -> str:
 
 
 def by_question(runs: list[Run]) -> dict[str, dict[str, list[Run]]]:
-    found: dict[str, dict[str, list[Run]]] = {t: {m: [] for m in MODES} for t in PATTERNS["hard"]}
+    found: dict[str, dict[str, list[Run]]] = {
+        t: {m: [] for m in (*MODES, TWICE)} for t in PATTERNS["hard"]}
     for run in runs:
         if run["set"] == "hard":
             found[run["task"]][run["mode"]].append(run)
@@ -135,15 +136,17 @@ def expected(task: str) -> str:
 def questions(runs: list[Run]) -> str:
     rows = []
     for task, modes in by_question(runs).items():
-        wrong = Counter(
+        missed = [", ".join(Counter(
             r["last_line"].removeprefix("ANSWER: ") if r["state"] == "completed" else "failed"
-            for r in modes["ultra@1"] if not right(r)
-        )
+            for r in modes[mode] if not right(r)
+        )) for mode in ("ultra@1", TWICE)]
         rows.append([
-            task, expected(task), *(f"{sum(map(right, modes[m]))}/{len(modes[m])}" for m in MODES),
-            ", ".join(wrong) or "",
+            task, expected(task),
+            *(f"{sum(map(right, modes[m]))}/{len(modes[m])}" for m in (*MODES, TWICE)),
+            *missed,
         ])
-    return table(["Question", "Right answer", *(f"`{m}`" for m in MODES), "`ultra`'s misses"], rows)
+    return table(["Question", "Right answer", *(f"`{m}`" for m in (*MODES, TWICE)),
+                  "`ultra`'s misses", "`ultra-twice`'s misses"], rows)
 
 
 def sign_flip(gaps: list[int]) -> float:
@@ -161,7 +164,10 @@ def sign_flip(gaps: list[int]) -> float:
 
 def comparison(runs: list[Run]) -> str:
     found, rows = by_question(runs), []
-    for one, other in (("ultra@1", "standard@1"), ("ultra@1", "pro@1"), ("pro@1", "standard@1")):
+    for one, other in (
+        ("ultra@1", "standard@1"), ("ultra@1", "pro@1"), ("pro@1", "standard@1"),
+        (TWICE, "standard@1"), (TWICE, "pro@1"), (TWICE, "ultra@1"),
+    ):
         gaps = [sum(map(right, m[one])) - sum(map(right, m[other])) for m in found.values()]
         rows.append([
             f"`{one}` against `{other}`", f"{sum(gaps):+d} points",
@@ -197,6 +203,20 @@ def estimate(runs: list[Run]) -> str:
             *(f"{float(100 * share[k]):.1f}%" for k in (True, False, None)),
         ])
     return table(["Mode", "One run right", "Vote right", "Vote wrong", "Vote not sure"], rows)
+
+
+def settling(runs: list[Run]) -> str:
+    """What the second and third run of `ultra-twice` did on the hard set."""
+    mine = [r for r in runs if (r["set"], r["mode"], r["state"]) == ("hard", TWICE, "completed")]
+    rows = []
+    for name, wanted in (("The two agreed", 2), ("They differed, a third run settled it", 3)):
+        some = [(r, json.loads(r["inner_answers"])) for r in mine]
+        some = [(r, inner) for r, inner in some if len(inner) == wanted]
+        rows.append([name, len(some), sum(right(r, inner[0]) for r, inner in some),
+                     sum(right(r) for r, _ in some)])
+    rows.append(["**All that finished**", *(sum(row[i] for row in rows) for i in (1, 2, 3))])
+    return table(["`ultra-twice` on the hard set", "Runs", "First answer right",
+                  "Returned answer right"], rows)
 
 
 def votes(runs: list[Run]) -> str:
@@ -290,6 +310,7 @@ def report() -> str:
         ("All sets", summary(runs)),
         ("Hard set, by question", questions(runs)),
         ("Hard set, modes compared", comparison(runs)),
+        ("Hard set, what solving twice added", settling(runs)),
         ("What a vote would have given, from the saved answers of the hard set", estimate(runs)),
         ("Live vote on the questions `ultra` had missed", vote_effect(runs)),
         ("Every live vote", votes(runs)),

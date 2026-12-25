@@ -99,7 +99,16 @@ so this is no score for `ultra` in general. Details are in the [report](results/
   (68/100) and `ultra` (95/100). It is better or worse only if p is below 0.05. Those runs are from two
   days earlier, so a change of the hosted model in between cannot be ruled out.
 - Reported beside it: tokens, time, and how often the first of its answers alone was right.
-- Started on 2026-12-24 and still running; the result will be added here.
+
+Result, 2026-12-24 to 25:
+
+| Mode | Correct | 95% interval | Wrong, returned as done | Failed openly | Tokens | Model requests |
+|---|---|---|---|---|---|---|
+| `ultra-twice@1` | 85/100 | 77 to 91% | 14 | 1 | 209,581 | 46.6 |
+
+By these rules it is better than `standard` (+17 points, p = 0.004) and worse than `ultra` (-10
+points, p = 0.03). The first of its answers alone was right in 75 of the 99 runs that finished. Time
+was mostly waiting for the endpoint. The failed run reached the limit of 6 hours in that queue.
 
 ## General set
 
@@ -113,5 +122,5 @@ records, rules, logic, and two kinds of tables on the open web. The rules were f
 | `ultra-twice@1` | 50/60 | 72 to 91% | 10 | 0 | 799,790 | 3,232 s |
 
 `ultra-twice` is better by those rules: +20 points, 95% interval +7 to +33. `pro` and `ultra` have
-not run on this set, and the test of `ultra-twice` on the hard set is not finished. Scores by kind and by question are in
+not run on this set. Scores by kind and by question are in
 the [report](results/README.md).

@@ -10,7 +10,7 @@ Public planning and capability catalog for a modular, endpoint-agnostic and tool
 
 ### Benchmark results
 
-![Share of right answers. Hard set: Single 68%, Pro 73%, Ultra 95%, Ultra-twice still being tested. General set: Single 63%, Ultra-twice 83%.](docs/figures/benchmark-scores.svg)
+![Share of right answers. Hard set: Single 68%, Pro 73%, Ultra 95%, Ultra-twice 85%. General set: Single 63%, Ultra-twice 83%.](docs/figures/benchmark-scores.svg)
 
 Each question ran five times, or three times in the general set, on NVIDIA Nemotron 3.5 Super VL 120B A12B. Tokens and elapsed time are averages per task, including all attempts for a vote. Times are approximate because runs shared a rate-limited endpoint.
 
@@ -19,15 +19,17 @@ Each question ran five times, or three times in the general set, on NVIDIA Nemot
 | Single (`standard`) | 20 hard questions | 68% (68/100) | 96,672 | 85 s |
 | Pro | 20 hard questions | 73% (73/100) | 82,904 | 198 s |
 | Ultra | 20 hard questions | 95% (95/100) | 50,814 | 165 s |
+| Ultra-twice | 20 hard questions | 85% (85/100) | 209,581 | mostly waiting |
 | Ultra | 3-question subset | 66.7% (10/15) | 50,868 | 181 s |
 | Ultra with voting (`vote=auto`) | 3-question subset | 93.3% (14/15) | 102,331 | 428 s |
-| Ultra-twice | 20 hard questions | being tested | | |
 | Single (`standard`) | 20 general questions | 63% (38/60) | 401,094 | 1,871 s |
 | Ultra-twice | 20 general questions | 83% (50/60) | 799,790 | 3,232 s |
 
-**Compare modes only within one test set.** The hard questions are long lookups in one made-up database. The general questions are of five kinds: records, rules, logic, and two kinds of tables on the open web. The test of Ultra-twice on the hard questions was still running on 2026-12-24, so it has no score yet. Pro and Ultra have not run on the general ones. On the general set Ultra-twice was 20 points better than Single (95% interval 7 to 33).
+**Compare modes only within one test set.** The hard questions are long lookups in one made-up database. The general questions are of five kinds: records, rules, logic, and two kinds of tables on the open web. Pro and Ultra have not run on the general ones.
 
-**The general set ran with 25 times the token budgets in `config/`** (5,000,000 tokens for Single, 15,000,000 for Ultra-twice). Of each mode's 60 runs, 16 used more than `config/` allows, almost all on web tables. For such tasks, raise the mode's budgets first.
+**Which mode for what.** For long lookups Ultra is best: 10 points above Ultra-twice (p = 0.03) for a quarter of the tokens. Ultra-twice beat Single on both sets: by 17 points on the hard one (p = 0.004) and by 20 on the general one (95% interval 7 to 33).
+
+**The scores were measured with larger budgets than those in `config/`.** On the hard set 68 of Single's 100 runs, 4 of Pro's, none of Ultra's and 29 of Ultra-twice's used more than `config/` allows and would have been stopped there. The general set ran with 25 times the token budgets (5,000,000 tokens for Single, 15,000,000 for Ultra-twice). Of each mode's 60 runs, 16 used more than `config/` allows, almost all on web tables. For such tasks, raise the mode's budgets first.
 
 **On web questions alone the evidence is thin.** Ultra-twice got 14 of 15 right and Single 11 of 15, on five questions. Pro and Ultra have no fair web score.
 
@@ -46,7 +48,7 @@ All work packages of the [build plan](docs/BUILD_PLAN.md), WP0–WP17, are built
 - **Web and code tools.** `web.search`, `web.open` and `code.run_python`, which runs an agent's code in a container without network or host files. Off until an operator enables them ([ADR-0013](docs/adr/0013-web-and-code-tools.md)).
 - **Endpoints per role, and skills.** A mode can run each role on its own model endpoint, or let a task choose one from a list (`--set roles.reviewer.model_profile=PROVIDER/chat`). An agent can list skills, folders of instructions under `config/skills/` that it reads when needed. Both work in every mode ([ADR-0012](docs/adr/0012-ultra-mode.md)).
 - **Mode `ultra`.** `ultra@1` (proposed) plans the tool calls, lets code check that each was made and that paged lists were read to the end, sends the work back for what is missing, and calls a reviewer only when something was flagged. An answer that stays incomplete fails the task instead of being returned. In a benchmark of long lookup questions on one model it got 95 of 100 right, against 68 for `standard` and 73 for `pro`. Voting requires read-only tools and comparable answers. With `--set vote=auto`, Ultra starts a second run if the first made at least `vote_min_calls` tool calls (default 10). If the first two answers differ, Ultra runs the full workflow a third time. If no two answers agree, the task fails ([report](bench/results/README.md), [ADR-0012](docs/adr/0012-ultra-mode.md)).
-- **Mode `ultra-twice`.** `ultra-twice@1` (proposed) lets one agent solve a task twice, separately, and sends a third run back to the source for the parts that differ. On 20 questions of five kinds it got 50 of 60 right, against 38 for one agent, for twice the tokens ([report](bench/results/README.md), [ADR-0017](docs/adr/0017-solve-twice.md)).
+- **Mode `ultra-twice`.** `ultra-twice@1` (proposed) lets one agent solve a task twice, separately, and sends a third run back to the source for the parts that differ. On 20 questions of five kinds it got 50 of 60 right, against 38 for one agent, for twice the tokens. On the 20 hard lookup questions it got 85 of 100, against 68 for `standard` and 95 for `ultra` ([report](bench/results/README.md), [ADR-0017](docs/adr/0017-solve-twice.md)).
 - **Training data from `ultra`.** Beside each `ultra` task, one plain run of the same agent does the same question, and both are saved in full: tool calls, results and answers. `scripts/export_pairs.py` turns them into fine-tuning sets, keeping only pairs where a known answer or a vote says `ultra` is right. On by default; `--set pair=false` turns it off for a task ([ADR-0014](docs/adr/0014-recorded-pairs.md)).
 - **MCP server.** `agent-rt-mcp` offers the CLI's task operations as MCP tools: `agent_task.create`, `status`, `cancel`, `result` and `approve`.
 
