@@ -27,6 +27,11 @@ def test_the_tables_come_from_the_saved_runs(report: ModuleType) -> None:
     assert shown == report.report(), "run: uv run python bench/results/report.py --write"
 
 
+def test_the_chart_comes_from_the_saved_runs(report: ModuleType) -> None:
+    drawn = report.CHART.read_text(encoding="utf-8")
+    assert drawn == report.chart(report.load()), "run: python bench/results/report.py --write"
+
+
 def test_every_planned_run_is_saved_once(report: ModuleType) -> None:
     runs = report.load()
     keys = [(r["set"], r["mode"], r["task"], r["run"]) for r in runs]

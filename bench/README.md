@@ -99,6 +99,7 @@ so this is no score for `ultra` in general. Details are in the [report](results/
   (68/100) and `ultra` (95/100). It is better or worse only if p is below 0.05. Those runs are from two
   days earlier, so a change of the hosted model in between cannot be ruled out.
 - Reported beside it: tokens, time, and how often the first of its answers alone was right.
+- Started on 2026-12-24 and still running; the result will be added here.
 
 ## General set
 
@@ -112,5 +113,5 @@ records, rules, logic, and two kinds of tables on the open web. The rules were f
 | `ultra-twice@1` | 50/60 | 72 to 91% | 10 | 0 | 799,790 | 3,232 s |
 
 `ultra-twice` is better by those rules: +20 points, 95% interval +7 to +33. `pro` and `ultra` have
-not run on this set, and `ultra-twice` has not run on the others. Scores by kind and by question are in
+not run on this set, and the test of `ultra-twice` on the hard set is not finished. Scores by kind and by question are in
 the [report](results/README.md).

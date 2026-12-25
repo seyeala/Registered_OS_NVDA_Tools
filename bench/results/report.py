@@ -1,7 +1,7 @@
 """Rebuild every table of bench/results/README.md from the saved runs, without a model or network:
 
     uv run python bench/results/report.py            # print the tables
-    uv run python bench/results/report.py --write    # put them into README.md
+    uv run python bench/results/report.py --write    # put them into README.md, and draw the chart
 
 Every saved answer is scored again with the pattern of its question in the task sets."""
 
@@ -75,12 +75,17 @@ def tokens(run: Run) -> int:
     return int(run["input_tokens"]) + int(run["output_tokens"])
 
 
-def interval(passed: int, runs: int) -> str:
+def bounds(passed: int, runs: int) -> tuple[float, float]:
     """The 95% Wilson interval of a share, in percent."""
     z, p = 1.96, passed / runs
     middle = (p + z * z / (2 * runs)) / (1 + z * z / runs)
     half = z / (1 + z * z / runs) * math.sqrt(p * (1 - p) / runs + z * z / (4 * runs * runs))
-    return f"{100 * (middle - half):.0f} to {100 * (middle + half):.0f}%"
+    return 100 * (middle - half), 100 * (middle + half)
+
+
+def interval(passed: int, runs: int) -> str:
+    low, high = bounds(passed, runs)
+    return f"{low:.0f} to {high:.0f}%"
 
 
 def table(head: list[str], rows: list[list[object]]) -> str:
@@ -295,6 +300,73 @@ def report() -> str:
     return "\n\n".join(f"### {title}\n\n{body}" for title, body in parts)
 
 
+COLORS = {"standard@1": "#257de0", "pro@1": "#8c8c8c", "ultra@1": "#00b894", TWICE: "#f47230"}
+NAMES = {"standard@1": "Single", "pro@1": "Pro", "ultra@1": "Ultra", TWICE: "Ultra-twice"}
+KIND_NAMES = {"records": "Records", "policy": "Rules", "proof": "Logic",
+              "formula1": "Web: Formula 1", "goals": "Web: football goals"}
+
+
+def chart(runs: list[Run]) -> str:
+    """docs/figures/benchmark-scores.svg: the share of right answers by test set and kind."""
+    out: list[str] = []
+
+    def text(x: float, y: float, words: str, size: int = 14, ink: str = "#191919",
+             anchor: str = "start", weight: int = 400) -> None:
+        out.append(f'<text x="{x:g}" y="{y:g}" font-size="{size}" fill="{ink}" '
+                   f'text-anchor="{anchor}" font-weight="{weight}">{words}</text>')
+
+    def grid(left: float, top: float, bottom: float) -> None:
+        for share in (0, 25, 50, 75, 100):
+            x = left + 3 * share
+            ink = "#8c8c8c" if share == 0 else "#e4e4e4"
+            out.append(f'<path d="M{x:g} {top:g}V{bottom:g}" stroke="{ink}" stroke-width="1"/>')
+            text(x, bottom + 18, f"{share}%", 12, "#666666", "middle")
+
+    def bar(left: float, y: float, tall: float, mode: str, mine: list[Run], whisker: bool) -> None:
+        good, end = sum(map(right, mine)), left + 300 * sum(map(right, mine)) / len(mine)
+        out.append(f'<path d="M{left:g} {y:g}H{end - 4:.1f}q4 0 4 4v{tall - 8:g}q0 4 -4 4'
+                   f'H{left:g}z" fill="{COLORS[mode]}"/>')
+        if whisker:
+            low, high = (left + 3 * edge for edge in bounds(good, len(mine)))
+            middle = y + tall / 2
+            out.append(f'<path d="M{low:.1f} {middle:g}H{high:.1f}M{low:.1f} {middle - 4:g}v8'
+                       f'M{high:.1f} {middle - 4:g}v8" stroke="#191919" stroke-width="1.5"/>')
+        text(left + 312, y + tall / 2 + 5, f"{100 * good / len(mine):.0f}%", 14, weight=600)
+        text(left + 358, y + tall / 2 + 5, f"{good}/{len(mine)}", 12, "#666666")
+
+    text(24, 36, "Share of right answers", 20, weight=700)
+    text(24, 58, "One model for every mode. Compare modes only within a panel. "
+         "Black lines: 95% intervals.", 13, "#666666")
+    text(24, 96, "Hard set: long lookups", 16, weight=700)
+    grid(130, 112, 352)
+    for row, mode in enumerate(m for m in (*MODES, TWICE)):
+        mine = [r for r in runs if (r["set"], r["mode"]) == ("hard", mode)]
+        y = 130 + 56 * row
+        text(118, y + 16, NAMES[mode], anchor="end")
+        if mine:
+            bar(130, y, 22, mode, mine, True)
+        else:
+            text(142, y + 16, "test still running", 13, "#666666")
+    text(560, 96, "General set: five kinds of task", 16, weight=700)
+    for x, mode in ((830, "standard@1"), (905, TWICE)):
+        out.append(f'<rect x="{x}" y="84" width="12" height="12" rx="3" fill="{COLORS[mode]}"/>')
+        text(x + 18, 95, NAMES[mode], 13)
+    grid(710, 112, 440)
+    for row, kind in enumerate(("", *KINDS)):
+        y = 122 + 53 * row
+        text(698, y + 24, KIND_NAMES.get(kind, "All five kinds"), anchor="end",
+             weight=400 if kind else 700)
+        for step, mode in enumerate(("standard@1", TWICE)):
+            bar(710, y + 20 * step, 18, mode, general(runs, mode, kind), not kind)
+    return ('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1110 476" width="1110" '
+            'height="476" font-family="Inter, Segoe UI, Helvetica, Arial, sans-serif" '
+            'role="img" aria-label="Share of right answers by mode and test set">\n'
+            '<rect width="1110" height="476" fill="#ffffff"/>\n' + "\n".join(out) + "\n</svg>\n")
+
+
+CHART = BENCH.parent / "docs/figures/benchmark-scores.svg"
+
+
 def main() -> None:
     text = report()
     if "--write" not in sys.argv[1:]:
@@ -303,6 +375,7 @@ def main() -> None:
     readme = HERE / "README.md"
     before, rest = readme.read_text(encoding="utf-8").split(START)
     after = rest.split(END)[1]
+    CHART.write_text(chart(load()), encoding="utf-8", newline="\n")
     readme.write_text(f"{before}{START}\n\n{text}\n\n{END}{after}", encoding="utf-8", newline="\n")
 
 

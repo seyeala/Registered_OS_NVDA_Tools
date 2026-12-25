@@ -10,6 +10,8 @@ Public planning and capability catalog for a modular, endpoint-agnostic and tool
 
 ### Benchmark results
 
+![Share of right answers. Hard set: Single 68%, Pro 73%, Ultra 95%, Ultra-twice still being tested. General set: Single 63%, Ultra-twice 83%.](docs/figures/benchmark-scores.svg)
+
 Each question ran five times, or three times in the general set, on NVIDIA Nemotron 3.5 Super VL 120B A12B. Tokens and elapsed time are averages per task, including all attempts for a vote. Times are approximate because runs shared a rate-limited endpoint.
 
 | Mode | Test set | Accuracy | Mean tokens | Mean time |
@@ -19,12 +21,15 @@ Each question ran five times, or three times in the general set, on NVIDIA Nemot
 | Ultra | 20 hard questions | 95% (95/100) | 50,814 | 165 s |
 | Ultra | 3-question subset | 66.7% (10/15) | 50,868 | 181 s |
 | Ultra with voting (`vote=auto`) | 3-question subset | 93.3% (14/15) | 102,331 | 428 s |
+| Ultra-twice | 20 hard questions | being tested | | |
 | Single (`standard`) | 20 general questions | 63% (38/60) | 401,094 | 1,871 s |
 | Ultra-twice | 20 general questions | 83% (50/60) | 799,790 | 3,232 s |
 
-**Compare modes only within one test set.** The hard questions are long lookups in one made-up database. The general questions are of five kinds: records, rules, logic, and two kinds of tables on the open web. Ultra-twice has not run on the hard questions, and Pro and Ultra have not run on the general ones. On the general set Ultra-twice was 20 points better than Single (95% interval 7 to 33).
+**Compare modes only within one test set.** The hard questions are long lookups in one made-up database. The general questions are of five kinds: records, rules, logic, and two kinds of tables on the open web. The test of Ultra-twice on the hard questions was still running on 2026-12-24, so it has no score yet. Pro and Ultra have not run on the general ones. On the general set Ultra-twice was 20 points better than Single (95% interval 7 to 33).
 
 **The general set ran with 25 times the token budgets in `config/`** (5,000,000 tokens for Single, 15,000,000 for Ultra-twice). Of each mode's 60 runs, 16 used more than `config/` allows, almost all on web tables. For such tasks, raise the mode's budgets first.
+
+**On web questions alone the evidence is thin.** Ultra-twice got 14 of 15 right and Single 11 of 15, on five questions. Pro and Ultra have no fair web score.
 
 **Voting was tested only on the three questions Ultra missed at least once.** The two rows of the 3-question subset compare the original runs on those questions with a later voting test. In that test, the first attempt alone got 11/15 right, and voting raised the score to 14/15. See the [benchmark report and limitations](bench/results/README.md).
 
