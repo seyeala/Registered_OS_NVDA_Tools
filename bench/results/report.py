@@ -1,7 +1,7 @@
 """Rebuild every table of bench/results/README.md from the saved runs, without a model or network:
 
     uv run python bench/results/report.py            # print the tables
-    uv run python bench/results/report.py --write    # put them into README.md
+    uv run python bench/results/report.py --write    # put them into README.md, and draw the chart
 
 Every saved answer is scored again with the pattern of its question in the task sets."""
 
@@ -10,6 +10,7 @@ from __future__ import annotations
 import csv
 import json
 import math
+import random
 import re
 import sys
 from collections import Counter, defaultdict
@@ -26,6 +27,8 @@ HERE = Path(__file__).parent
 BENCH = HERE.parent
 START, END = "<!-- report.py: start -->", "<!-- report.py: end -->"
 MODES = ("standard@1", "pro@1", "ultra@1")
+TWICE = "ultra-twice@1"
+KINDS = ("records", "policy", "proof", "formula1", "goals")  # of the set "general"
 SETS = {  # set in the CSV files -> its questions
     "multistep-before": "tasks.yaml",
     "multistep-after": "tasks.yaml",
@@ -45,11 +48,15 @@ def patterns(file: str) -> dict[str, str]:
 
 
 PATTERNS = {name: patterns(file) for name, file in SETS.items()}
+_web = patterns("web/tasks_web.yaml")
+PATTERNS["general"] = patterns("mixed/tasks_mixed.yaml") | {  # as fixed in bench/mixed/FINAL.md
+    name: _web[name] for name in ("formula1-1", "formula1-2", "formula1-3", "goals-1", "goals-2")
+}
 
 
 def load() -> list[Run]:
     runs: list[Run] = []
-    for file in ("multistep.csv", "hard.csv", "vote.csv"):
+    for file in ("multistep.csv", "hard.csv", "vote.csv", "general.csv"):
         with (HERE / file).open(encoding="utf-8", newline="") as f:
             runs += csv.DictReader(f)
     return runs
@@ -68,12 +75,17 @@ def tokens(run: Run) -> int:
     return int(run["input_tokens"]) + int(run["output_tokens"])
 
 
-def interval(passed: int, runs: int) -> str:
+def bounds(passed: int, runs: int) -> tuple[float, float]:
     """The 95% Wilson interval of a share, in percent."""
     z, p = 1.96, passed / runs
     middle = (p + z * z / (2 * runs)) / (1 + z * z / runs)
     half = z / (1 + z * z / runs) * math.sqrt(p * (1 - p) / runs + z * z / (4 * runs * runs))
-    return f"{100 * (middle - half):.0f} to {100 * (middle + half):.0f}%"
+    return 100 * (middle - half), 100 * (middle + half)
+
+
+def interval(passed: int, runs: int) -> str:
+    low, high = bounds(passed, runs)
+    return f"{low:.0f} to {high:.0f}%"
 
 
 def table(head: list[str], rows: list[list[object]]) -> str:
@@ -87,7 +99,8 @@ def summary(runs: list[Run]) -> str:
         groups[run["set"], run["mode"]].append(run)
     rows = []
     for (name, mode), mine in sorted(
-        groups.items(), key=lambda g: (list(SETS).index(g[0][0]), MODES.index(g[0][1]))
+        groups.items(),
+        key=lambda g: (list(PATTERNS).index(g[0][0]), (*MODES, TWICE).index(g[0][1])),
     ):
         good = sum(right(r) for r in mine)
         done = sum(r["state"] == "completed" for r in mine)
@@ -220,6 +233,57 @@ def vote_effect(runs: list[Run]) -> str:
                   "With the vote, 2026-12-23", "Tokens without", "Tokens with"], rows)
 
 
+def general(runs: list[Run], mode: str, task: str = "") -> list[Run]:
+    return [r for r in runs if (r["set"], r["mode"]) == ("general", mode)
+            and r["task"].startswith(task)]
+
+
+def by_kind(runs: list[Run]) -> str:
+    rows = []
+    for kind in (*KINDS, ""):
+        one, two = (general(runs, mode, kind) for mode in ("standard@1", TWICE))
+        rows.append([
+            kind or "**all**", *(f"{sum(map(right, x))}/{len(x)}" for x in (one, two)),
+            *(f"{fmean(map(tokens, x)):,.0f}" for x in (one, two)),
+            *(f"{fmean(float(r['seconds']) for r in x) / 60:.0f} min" for x in (one, two)),
+        ])
+    return table(["Kind", "`standard`", "`ultra-twice`", "Tokens `standard`",
+                  "Tokens `ultra-twice`", "Time `standard`", "Time `ultra-twice`"], rows)
+
+
+def general_gap(runs: list[Run]) -> str:
+    """The comparison fixed in bench/mixed/FINAL.md, and what a vote of `standard` would give."""
+    trios = {t: [[r for r in general(runs, m) if r["task"] == t] for m in ("standard@1", TWICE)]
+             for t in PATTERNS["general"]}
+    gaps = [sum(map(right, two)) - sum(map(right, one)) for one, two in trios.values()]
+    draw = random.Random(1)
+    means = sorted(fmean(draw.choices(gaps, k=len(gaps))) / 3 for _ in range(20_000))
+    low, high = (100 * means[round(q * (len(means) - 1))] for q in (0.025, 0.975))
+    voted = Counter(vote_of(tuple(one)) for one, _ in trios.values())
+    return table(["What", "Value"], [
+        ["Difference", f"{100 * fmean(gaps) / 3:+.0f} points"],
+        ["95% interval, drawn by question", f"{low:+.0f} to {high:+.0f} points"],
+        ["Questions better / equal / worse",
+         f"{sum(g > 0 for g in gaps)} / {gaps.count(0)} / {sum(g < 0 for g in gaps)}"],
+        ["p (sign flip by question)", f"{sign_flip(gaps):.4f}"],
+        ["A vote of the three `standard` runs: right / wrong / not sure",
+         f"{voted[True]} / {voted[False]} / {voted[None]} of {len(trios)}"],
+    ])
+
+
+def general_questions(runs: list[Run]) -> str:
+    rows = []
+    for task in PATTERNS["general"]:
+        cells = []
+        for mode in ("standard@1", TWICE):
+            mine = general(runs, mode, task)
+            missed = ", ".join(r["last_line"].removeprefix("ANSWER: ").replace(", ", " ")
+                               for r in mine if not right(r))
+            cells += [f"{sum(map(right, mine))}/{len(mine)}", missed]
+        rows.append([task, *cells])
+    return table(["Question", "`standard`", "Its misses", "`ultra-twice`", "Its misses"], rows)
+
+
 def report() -> str:
     runs = load()
     parts = [
@@ -229,8 +293,78 @@ def report() -> str:
         ("What a vote would have given, from the saved answers of the hard set", estimate(runs)),
         ("Live vote on the questions `ultra` had missed", vote_effect(runs)),
         ("Every live vote", votes(runs)),
+        ("General set, by kind of question", by_kind(runs)),
+        ("General set, modes compared", general_gap(runs)),
+        ("General set, by question", general_questions(runs)),
     ]
     return "\n\n".join(f"### {title}\n\n{body}" for title, body in parts)
+
+
+COLORS = {"standard@1": "#257de0", "pro@1": "#8c8c8c", "ultra@1": "#00b894", TWICE: "#f47230"}
+NAMES = {"standard@1": "Single", "pro@1": "Pro", "ultra@1": "Ultra", TWICE: "Ultra-twice"}
+KIND_NAMES = {"records": "Records", "policy": "Rules", "proof": "Logic",
+              "formula1": "Web: Formula 1", "goals": "Web: football goals"}
+
+
+def chart(runs: list[Run]) -> str:
+    """docs/figures/benchmark-scores.svg: the share of right answers by test set and kind."""
+    out: list[str] = []
+
+    def text(x: float, y: float, words: str, size: int = 14, ink: str = "#191919",
+             anchor: str = "start", weight: int = 400) -> None:
+        out.append(f'<text x="{x:g}" y="{y:g}" font-size="{size}" fill="{ink}" '
+                   f'text-anchor="{anchor}" font-weight="{weight}">{words}</text>')
+
+    def grid(left: float, top: float, bottom: float) -> None:
+        for share in (0, 25, 50, 75, 100):
+            x = left + 3 * share
+            ink = "#8c8c8c" if share == 0 else "#e4e4e4"
+            out.append(f'<path d="M{x:g} {top:g}V{bottom:g}" stroke="{ink}" stroke-width="1"/>')
+            text(x, bottom + 18, f"{share}%", 12, "#666666", "middle")
+
+    def bar(left: float, y: float, tall: float, mode: str, mine: list[Run], whisker: bool) -> None:
+        good, end = sum(map(right, mine)), left + 300 * sum(map(right, mine)) / len(mine)
+        out.append(f'<path d="M{left:g} {y:g}H{end - 4:.1f}q4 0 4 4v{tall - 8:g}q0 4 -4 4'
+                   f'H{left:g}z" fill="{COLORS[mode]}"/>')
+        if whisker:
+            low, high = (left + 3 * edge for edge in bounds(good, len(mine)))
+            middle = y + tall / 2
+            out.append(f'<path d="M{low:.1f} {middle:g}H{high:.1f}M{low:.1f} {middle - 4:g}v8'
+                       f'M{high:.1f} {middle - 4:g}v8" stroke="#191919" stroke-width="1.5"/>')
+        text(left + 312, y + tall / 2 + 5, f"{100 * good / len(mine):.0f}%", 14, weight=600)
+        text(left + 358, y + tall / 2 + 5, f"{good}/{len(mine)}", 12, "#666666")
+
+    text(24, 36, "Share of right answers", 20, weight=700)
+    text(24, 58, "One model for every mode. Compare modes only within a panel. "
+         "Black lines: 95% intervals.", 13, "#666666")
+    text(24, 96, "Hard set: long lookups", 16, weight=700)
+    grid(130, 112, 352)
+    for row, mode in enumerate(m for m in (*MODES, TWICE)):
+        mine = [r for r in runs if (r["set"], r["mode"]) == ("hard", mode)]
+        y = 130 + 56 * row
+        text(118, y + 16, NAMES[mode], anchor="end")
+        if mine:
+            bar(130, y, 22, mode, mine, True)
+        else:
+            text(142, y + 16, "test still running", 13, "#666666")
+    text(560, 96, "General set: five kinds of task", 16, weight=700)
+    for x, mode in ((830, "standard@1"), (905, TWICE)):
+        out.append(f'<rect x="{x}" y="84" width="12" height="12" rx="3" fill="{COLORS[mode]}"/>')
+        text(x + 18, 95, NAMES[mode], 13)
+    grid(710, 112, 440)
+    for row, kind in enumerate(("", *KINDS)):
+        y = 122 + 53 * row
+        text(698, y + 24, KIND_NAMES.get(kind, "All five kinds"), anchor="end",
+             weight=400 if kind else 700)
+        for step, mode in enumerate(("standard@1", TWICE)):
+            bar(710, y + 20 * step, 18, mode, general(runs, mode, kind), not kind)
+    return ('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1110 476" width="1110" '
+            'height="476" font-family="Inter, Segoe UI, Helvetica, Arial, sans-serif" '
+            'role="img" aria-label="Share of right answers by mode and test set">\n'
+            '<rect width="1110" height="476" fill="#ffffff"/>\n' + "\n".join(out) + "\n</svg>\n")
+
+
+CHART = BENCH.parent / "docs/figures/benchmark-scores.svg"
 
 
 def main() -> None:
@@ -241,6 +375,7 @@ def main() -> None:
     readme = HERE / "README.md"
     before, rest = readme.read_text(encoding="utf-8").split(START)
     after = rest.split(END)[1]
+    CHART.write_text(chart(load()), encoding="utf-8", newline="\n")
     readme.write_text(f"{before}{START}\n\n{text}\n\n{END}{after}", encoding="utf-8", newline="\n")
 
 

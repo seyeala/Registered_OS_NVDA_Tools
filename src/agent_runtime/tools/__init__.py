@@ -57,7 +57,7 @@ from datetime import UTC, datetime
 from typing import Any
 
 from fastmcp.client.transports import SSETransport, StdioTransport, StreamableHttpTransport
-from pydantic_ai import RunContext, RunUsage
+from pydantic_ai import RunContext, RunUsage, ToolFailed
 from pydantic_ai._run_context import get_current_run_context
 from pydantic_ai.mcp import MCPToolset
 from pydantic_ai.toolsets import AbstractToolset, FunctionToolset
@@ -74,6 +74,7 @@ __all__ = [
     "build_toolsets",
     "catalog",
     "kinds",
+    "page_text",
     "register_kind",
     "requires_approval",
     "skills",
@@ -87,6 +88,8 @@ _KINDS: dict[str, Loader] = {}
 
 # Names the JSON Lines file that tool calls are traced to; unset, nothing is traced.
 TRACE_ENV = "AGENT_RT_TOOL_TRACE"
+PAGE_SECONDS = 40  # to load a page again for a second reading
+MAX_PAGE_BYTES = 1_500_000  # one recorded step may hold: Temporal refuses more than 2 MB
 _trace_lock = threading.Lock()
 
 # The checkpointed tool of each entry, per engine (the owner of the ``checkpoint`` given), so
@@ -151,9 +154,22 @@ async def catalog(agent: Any, config: RuntimeConfig) -> list[dict[str, Any]]:
                     "parameters": schema,
                     "effects": entry.effects,
                     "more": _more(entry, name, schema),
+                    # Whether its argument ``pages`` gives web pages to a program (ADR-0016).
+                    "pages": entry.kind == "python-sandbox" and entry.pages,
+                    # Whether it leaves nothing behind: it only reads, or runs in the sandbox.
+                    "repeatable": entry.effects == "read" or entry.kind == "python-sandbox",
                 }
             )
     return out
+
+
+async def page_text(url: str) -> str | None:
+    """The whole text of a page, or ``None`` when it cannot be had or is too large to record."""
+    try:
+        text = (await web.load(url, PAGE_SECONDS))["text"]
+    except ToolFailed:
+        return None
+    return text if len(json.dumps(text)) <= MAX_PAGE_BYTES else None
 
 
 async def definitions(agent: Any) -> list[dict[str, Any]]:

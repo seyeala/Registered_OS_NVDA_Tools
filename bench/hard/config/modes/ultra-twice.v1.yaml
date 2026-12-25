@@ -1,0 +1,10 @@
+# Two independent solutions, and a third look where they differ (ADR-0017).
+id: ultra-twice
+version: 1
+pattern: solve_twice
+# For the two or three runs together: three times standard@1's.
+budgets:
+  request_limit: 300
+  tool_calls_limit: 600
+  total_tokens_limit: 4500000
+status: proposed

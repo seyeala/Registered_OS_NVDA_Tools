@@ -1,6 +1,6 @@
-# Benchmark report: `standard`, `pro` and `ultra`
+# Benchmark report: `standard`, `pro`, `ultra` and `ultra-twice`
 
-What was tested on 2026-12-22 and 23, what came out, and how to do it again. The answers of the 595
+What was tested from 2026-12-22 to 24, what came out, and how to do it again. The answers of the 715
 runs reported here are saved, so every table can be rebuilt without a model or a key. Runs that were
 left out are listed under [Limits](#limits).
 
@@ -12,7 +12,11 @@ left out are listed under [Limits](#limits).
 - With its vote on, `ultra` got 14 of 15 right on the three questions it had missed before. The first
   run alone got 11 of those 15, so the vote added 3, for about twice the tokens. That is promising,
   but too few runs to prove that voting helps.
-- This is one model, made-up data and one kind of work. It says nothing about general tasks.
+- Those sets are made-up data and one kind of work. They say nothing about general tasks.
+- On 20 questions of five other kinds, 3 runs each, solving twice and settling what differs
+  (`ultra-twice`) got 50 of 60 right and `standard` 38. By the rule written down before the runs it is
+  better: +20 points, 95% interval +7 to +33. It used twice the tokens and 1.7 times the time.
+- All of this is one model.
 
 ## What was tested
 
@@ -25,6 +29,7 @@ the same model and tools?
 | `pro@1` | A planner, the same agent, then a reviewer that may send the work back. |
 | `ultra@1` | A planner lists the lookups, the agent works, code checks that each planned kind of lookup was made often enough and that lists which declare more pages were read to the end, and a reviewer runs only when something was flagged ([ADR-0012](../../docs/adr/0012-ultra-mode.md)). |
 | `ultra` with its vote | All of `ultra` again from the start until two runs agree, three runs at most. |
+| `ultra-twice@1` | One agent solves the task twice, separately. The same answer twice is the result; otherwise a third run gets both solutions and goes back to the source for the parts that differ ([ADR-0017](../../docs/adr/0017-solve-twice.md)). |
 
 | Set | Questions | Runs of each | Purpose |
 |---|---|---|---|
@@ -33,6 +38,12 @@ the same model and tools?
 | `pilot` | 20, `bench/hard/tasks_pilot.yaml` | 2 | Is the hard set hard enough? `standard` should get 60 to 85% |
 | `hard` | 20, `bench/hard/tasks_hard.yaml` | 5 | The main comparison |
 | `vote` | 3, `bench/hard/tasks_missed.yaml` | 5 | The questions `ultra` missed at least once in `hard`, with its vote on |
+| `general` | 20: `bench/mixed/tasks_mixed.yaml` and 5 of `bench/web/tasks_web.yaml` | 3 | `ultra-twice` against `standard` on different kinds of work |
+
+The `general` set has long texts that hold every fact (`records`, `policy`), logic (`proof`), and
+tables to be found on the open web (`formula1`, `goals`). Its rules were fixed before it ran, in
+[`FINAL.md`](../mixed/FINAL.md). Its agent has web search, opening pages and a Python sandbox
+(`bench/web/config`).
 
 A hard question looks like this (`weight-2`, right answer 53.65):
 
@@ -51,7 +62,8 @@ changed no answer. The two smaller sets are computed once (`bench/make_tasks.py`
 No model judges anything.
 
 **Fairness.** All modes had the same model, tools and budgets; with the vote, each of the up to
-three runs has that budget. The rule for keeping `ultra` was
+three runs has that budget. In the `general` set `ultra-twice` had three times the budget of `standard`
+for its two or three runs together. The rule for keeping `ultra` was
 written before the hard set was run (ADR-0012), and no mode was changed after seeing it. The vote
 was added later, because of what `ultra` missed.
 
@@ -80,6 +92,8 @@ per run; `before` and `after` refer to the reviewer fix, which does not touch `s
 | hard | `pro@1` | 73/100 | 64 to 81% | 27 | 0 | 82,904 | 20.3 | 40.1 | 198 s |
 | hard | `ultra@1` | 95/100 | 89 to 98% | 4 | 1 | 50,814 | 11.5 | 38.5 | 165 s |
 | vote | `ultra@1` | 14/15 | 70 to 99% | 1 | 0 | 102,331 | 24.3 | 82.9 | 428 s |
+| general | `standard@1` | 38/60 | 51 to 74% | 22 | 0 | 401,094 | 7.5 | 10.1 | 1871 s |
+| general | `ultra-twice@1` | 50/60 | 72 to 91% | 10 | 0 | 799,790 | 17.0 | 18.9 | 3232 s |
 
 ### Hard set, by question
 
@@ -151,6 +165,52 @@ per run; `before` and `after` refer to the reviewer fix, which does not touch `s
 | weight-5 | 4 | 33.15 / 33.15 | 33.15 | yes | 80,279 | 408 s |
 | weight-5 | 5 | 33.15 / (not saved) | 33.15 | yes | 66,843 | 340 s |
 
+### General set, by kind of question
+
+| Kind | `standard` | `ultra-twice` | Tokens `standard` | Tokens `ultra-twice` | Time `standard` | Time `ultra-twice` |
+| --- | --- | --- | --- | --- | --- | --- |
+| records | 3/15 | 7/15 | 92,945 | 240,785 | 21 min | 49 min |
+| policy | 12/15 | 14/15 | 140,141 | 341,413 | 20 min | 46 min |
+| proof | 12/15 | 15/15 | 101,431 | 254,776 | 17 min | 31 min |
+| formula1 | 5/9 | 9/9 | 1,773,036 | 2,949,152 | 91 min | 124 min |
+| goals | 6/6 | 5/6 | 515,090 | 1,481,737 | 30 min | 34 min |
+| **all** | 38/60 | 50/60 | 401,094 | 799,790 | 31 min | 54 min |
+
+### General set, modes compared
+
+| What | Value |
+| --- | --- |
+| Difference | +20 points |
+| 95% interval, drawn by question | +7 to +33 points |
+| Questions better / equal / worse | 10 / 8 / 2 |
+| p (sign flip by question) | 0.0200 |
+| A vote of the three `standard` runs: right / wrong / not sure | 12 / 1 / 7 of 20 |
+
+### General set, by question
+
+| Question | `standard` | Its misses | `ultra-twice` | Its misses |
+| --- | --- | --- | --- | --- |
+| records-1 | 1/3 | 11243, 6717 | 2/3 | 11952 |
+| records-2 | 0/3 | 7844, 8790, 9938 | 1/3 | 7640, 8790 |
+| records-3 | 1/3 | 12925, 14861 | 1/3 | 14641, 14641 |
+| records-4 | 0/3 | 11602, 13595, 12390 | 2/3 | 14737 |
+| records-5 | 1/3 | 9898, 9392 | 1/3 | 10832, 10832 |
+| policy-1 | 3/3 |  | 3/3 |  |
+| policy-2 | 2/3 | 1465 | 3/3 |  |
+| policy-3 | 1/3 | 1680, 1634 | 3/3 |  |
+| policy-4 | 3/3 |  | 3/3 |  |
+| policy-5 | 3/3 |  | 2/3 | 1881 |
+| proof-1 | 2/3 | 6 10 11 14 20 21 25 33 | 3/3 |  |
+| proof-2 | 3/3 |  | 3/3 |  |
+| proof-3 | 1/3 | 17 18 20 34, 17 18 20 34 | 3/3 |  |
+| proof-4 | 3/3 |  | 3/3 |  |
+| proof-5 | 3/3 |  | 3/3 |  |
+| formula1-1 | 2/3 | 1694 | 3/3 |  |
+| formula1-2 | 1/3 | 2035, 2037 | 3/3 |  |
+| formula1-3 | 2/3 | 2164 | 3/3 |  |
+| goals-1 | 3/3 |  | 3/3 |  |
+| goals-2 | 3/3 |  | 2/3 | 221 |
+
 <!-- report.py: end -->
 
 ## How to read them
@@ -166,11 +226,30 @@ per run; `before` and `after` refer to the reviewer fix, which does not touch `s
   (sign test, p = 0.25). The three questions were chosen because `ultra` had missed
   them, so 14 of 15 is not a score for `ultra` in general, and part of the gain over 10 of 15 is
   expected when missed questions are simply asked again.
+- **The general set.** The interval draws the 20 questions again 20,000 times (bootstrap), so it allows
+  for the three runs of a question being alike. Most of the gain is on `records` and `formula1`,
+  where `standard` was weakest. On `goals`, which `standard` always got right, `ultra-twice` lost one.
+- **Settling against voting.** A vote of the three saved `standard` runs would have been right on 12 of
+  the 20 questions and not sure on 7. `ultra-twice` was right in 50 of 60 runs with two or three runs
+  each. So reading the source again where two solutions differ seems to give more than counting
+  answers. This compares saved runs and is no live test of voting.
 
 ## Limits
 
-- One model, and one kind of work: long lookups followed by arithmetic, which `ultra` was designed
-  for. The tools only read.
+- `general`: `ultra-twice` also asks each run to list the parts of its answer, which `standard` does
+  not. How much of the gain that alone gives was not measured. Its inner answers were not saved.
+- `general`: `ultra` and its data check (ADR-0015) were not run on this set, so nothing here compares
+  them with `ultra-twice`. In practice runs the data check was slow and often did not finish.
+- `general`: in practice, on other questions, `ultra-twice` got 11 of its 12 finished tries right and
+  lost 4, three to a time limit of 2 hours and one to a fault. `standard` got 18 of 27. The faults were
+  repaired and the limit raised to 6 hours for both modes before the final runs, in which no run failed.
+- `general`: the token budgets were 25 times those of `config/`: 5,000,000 tokens for `standard` and
+  15,000,000 for `ultra-twice`. 16 of the 60 runs of each used more than `config/` allows, almost all
+  on web tables. With those limits they would have been stopped, so the scores hold for the larger ones.
+- `general`: the questions of each kind come from one generator or one web page family. Five kinds are
+  more than one, and still not every task.
+- One model. All sets but `general` are one kind of work: long lookups followed by arithmetic, which
+  `ultra` was designed for, with tools that only read.
 - One of the three paged lists tells the runtime that it has more pages (`more` in `tools.yaml`).
   Only `ultra` uses that, and its share of the gain was not measured.
 - The parts of `ultra` were not tested one by one, so which of them helps is not known.
@@ -226,6 +305,12 @@ Set `NVIDIA_API_KEY`, `NVIDIA_BASE_URL` (`https://integrate.api.nvidia.com/v1`) 
     PYTHONPATH=bench uv run python scripts/eval_modes.py --config bench/config \
         --tasks bench/tasks.yaml --modes standard@1 pro@1 --repeat 5 --timeout 900 --log multistep.jsonl
 
+    # the general set; the same with bench/web/tasks_web.yaml, of which the first three formula1 and
+    # the first two goals questions count (the others were not run). It needs a SearXNG server and
+    # Docker (docs/adr/0013-web-and-code-tools.md) and AGENT_RT_SEARCH_URL
+    uv run python scripts/eval_modes.py --config bench/web/config --tasks bench/mixed/tasks_mixed.yaml \
+        --modes standard@1 ultra-twice@1 --repeat 3 --timeout 21600 --log general.jsonl
+
     uv run python bench/hard/score.py ultra.jsonl vote.jsonl
 
 On Windows set `PYTHONPATH` as an environment variable first, and `BENCH_HARD_SEED=7` for the pilot
@@ -242,13 +327,14 @@ the same: the model's answers vary from run to run, and the hosted model may cha
 | `multistep-after`, `long-after` | `decc989`, with `bench/` of `6a21dc4` |
 | `pilot`, `hard` | `d2baa39` |
 | `vote` | `820cbfe`, with `vote: auto` added to `bench/hard/config/modes/ultra.v1.yaml`; the questions are those of `tasks_missed.yaml`, saved in a later commit |
+| `general` | `fb3bef3`, with all requests sent through `bench/pace.py --per-minute 18` |
 
 The vote therefore appears as `ultra@1` in the saved runs; `ultra-vote@1` is the same mode with
 that line in it. All ran on Python 3.12 on Windows with the versions in `uv.lock`.
 
 ## The saved runs
 
-`multistep.csv`, `hard.csv` and `vote.csv` have one row per run: `set`, `mode`, `task`, `run`,
+`multistep.csv`, `hard.csv`, `vote.csv` and `general.csv` have one row per run: `set`, `mode`, `task`, `run`,
 `state`, `last_line` (of the answer), `requests`, `tool_calls`, `input_tokens`, `output_tokens`,
 `seconds` and `error`. `vote.csv` adds `inner_answers`, the last line of each run behind the vote.
 Three second runs finished too late to be saved and are shown as `(not saved)`.

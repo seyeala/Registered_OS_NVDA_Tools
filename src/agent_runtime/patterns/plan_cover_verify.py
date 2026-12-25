@@ -9,7 +9,16 @@ Roles, from the mode's ``roles``:
 - ``reviewer`` (required unless ``review`` is ``never``): judges a flagged answer, as in
   ``plan_execute_review``.
 
+- ``reader`` (required when ``data_check`` is on): copies values out of tool results a second
+  time. An agent without tools.
+
 Flow: plan, work, cover, then fill while there are gaps, then review if needed.
+
+**Data check** (mode field ``data_check``, off by default; ``auto`` turns it on): when the plan
+says the task needs a table of at least ``data_min_rows`` values from the results, the executor
+first collects only that table, the reader copies it again from the same results, code compares the
+two, and the executor settles the rows that differ (``data_check``). It then works from the checked
+table. Not used when the executor has a tool that writes.
 
 **Cover** is code (``gaps``), not a model. A gap is
 
@@ -58,12 +67,14 @@ import re
 from collections import Counter
 from collections.abc import Sequence
 from decimal import Decimal
-from typing import Any, Literal
+from typing import Annotated, Any, Literal
 
-from pydantic import BaseModel, Field, create_model
+from pydantic import BaseModel, BeforeValidator, Field, create_model
 
 from agent_runtime.contracts import AgentFactory, ConfigError, ResolvedRun
 from agent_runtime.patterns import (
+    budget_left,
+    data_check,
     gate_step,
     note_accepted,
     note_attempt,
@@ -72,12 +83,16 @@ from agent_runtime.patterns import (
     run_agent,
     run_agent_output,
     separate_usage,
+    try_agent,
 )
 from agent_runtime.patterns.plan_execute_review import parse_verdict, review_prompt
 from agent_runtime.patterns.tool_calls import Call, evidence, tool_calls, was_cut
 
 __all__ = ["NotVerified", "ballot", "check", "gaps", "plan_cover_verify"]
 
+DATA_CHECKS = ("never", "auto")
+PLAN_TRIES = 2  # for a plan that can be read
+MAX_PAGES = 40  # that programs read, loaded again for the second reading
 REVIEWS = ("flagged", "always", "never")
 VOTES = ("never", "auto", "always")
 MAX_RUNS = 3  # of a voted task
@@ -86,6 +101,9 @@ MAX_BALLOT_WORDS = 5  # of an answer without an "ANSWER:" line
 MAX_LOOKUPS = 40
 MAX_DESCRIPTION_CHARS = 400
 MAX_REASON_CHARS = 4000  # of a failed task's error
+# The data check stops reading when less than this is left of the task's budget, for the answer.
+DATA_RESERVE_REQUESTS = 15
+DATA_RESERVE_SHARE = 0.25
 GIVE_UP_TURNS = 3  # a tool that failed in this many turns, and not worked since, is out of order
 
 _WAIVER = re.compile(r"^\W*NOT NEEDED\W+([PC]\d+)\b\W*(.*)$", re.IGNORECASE | re.MULTILINE)
@@ -126,6 +144,16 @@ def _vote_settings(run: ResolvedRun) -> tuple[str, int]:
     return vote, least
 
 
+def _data_settings(run: ResolvedRun) -> tuple[str, int]:
+    data = run.params.get("data_check", run.mode.data_check)
+    if data not in DATA_CHECKS:
+        raise ConfigError(f"data_check must be one of {list(DATA_CHECKS)}, got {data!r}")
+    least = run.params.get("data_min_rows", run.mode.data_min_rows)
+    if isinstance(least, bool) or not isinstance(least, int) or least < 1:
+        raise ConfigError(f"data_min_rows must be a whole number >= 1, got {least!r}")
+    return data, least
+
+
 def check(run: ResolvedRun) -> None:
     """Raise ConfigError unless the mode names its roles and its settings are valid."""
     role_agent(run, "planner")
@@ -133,6 +161,8 @@ def check(run: ResolvedRun) -> None:
     _vote_settings(run)
     if review != "never":
         role_agent(run, "reviewer")
+    if _data_settings(run)[0] != "never":
+        role_agent(run, "reader")
     if run.mode.context.mask_after is not None:
         raise ConfigError(
             f"mode {run.mode.id!r}: pattern 'plan_cover_verify' checks the tool results, so it "
@@ -276,14 +306,36 @@ def _catalog(tools: Sequence[dict[str, Any]]) -> str:
     return "\n".join(lines)
 
 
-def _plan_prompt(task: str, tools: Sequence[dict[str, Any]]) -> str:
+def _plan_prompt(task: str, tools: Sequence[dict[str, Any]], data_rows: int | None = None) -> str:
+    data = ""
+    if data_rows is not None:
+        data = (
+            f"\n\nIf the answer needs {data_rows} or more single values copied out of the tool "
+            "results, such as the numbers of long tables, also describe in data the table to "
+            "collect: one row for each thing that has values of its own, at the level the sources "
+            "state them, before anything is added up or converted. Leave data out when fewer "
+            "values are needed. A value that is read in a result counts, even when code adds it "
+            "up later."
+        )
     return (
         f"Task:\n{task}\n\nTools the worker has:\n{_catalog(tools)}\n\n"
         "List the tool calls the worker must make to do this task correctly, in order. You "
         "cannot call the tools yourself. List only calls the task needs. When a call has to be "
         "made for each item of a list that is not known yet, list it once and say so in its "
         "purpose; the pages of one list are one entry too. In depends_on give the numbers "
-        "(from 1) of the entries whose results a call needs."
+        f"(from 1) of the entries whose results a call needs.{data}"
+    )
+
+
+def _need_prompt(task: str, plan: Sequence[Lookup], data_rows: int) -> str:
+    return (
+        f"Task:\n{task}\n\nPlanned tool calls:\n{_planned(plan)}\n\n"
+        "The plan has no valid description of a table to collect. First count in rows_to_copy how "
+        "many rows of values the worker must copy out of the tool results: one row for each "
+        "thing that has values of its own, at the level the sources state them, before anything "
+        "is added up or converted. A value that is read in a result counts, even when code adds "
+        f"it up later. If that is {data_rows} or more, describe the table of these rows in data. "
+        "If not, leave data out."
     )
 
 
@@ -303,6 +355,29 @@ def _work_prompt(task: str, plan: Sequence[Lookup]) -> str:
         "Do the task. Make every planned call, and any other the task needs. Make calls that do "
         "not depend on each other in the same turn. When a result says there is more, get the "
         "rest before you use it. Then reply with the result only."
+    )
+
+
+def _compute_prompt(task: str, plan: Sequence[Lookup], program: Call | None = None) -> str:
+    code = "copy every row of the table into it"
+    shown = ""
+    if program is not None:
+        code = (
+            "let it make the table again with the program below instead of typing the rows, and "
+            "add a row of the table only if the program does not print it"
+        )
+        others = {key: value for key, value in program.args.items() if key != "code"}
+        shown = (
+            f"\n\nThe program that made the table, a call of {program.tool} with "
+            f"{json.dumps(others, ensure_ascii=False)}:\n{program.args.get('code', '')}"
+        )
+    return (
+        f"Task:\n{task}\n\nPlanned tool calls:\n{_planned(plan)}\n\n"
+        "Do the task from the data already collected above; do not collect it again. The planned "
+        f"calls for that data are done; make the others. When you use code, {code}, and first let "
+        "the code check the number of rows and the sums given with the table, so that a slip "
+        "shows. Look up only what is still missing. Then reply with the result only."
+        f"{shown}"
     )
 
 
@@ -344,9 +419,20 @@ def _number(text: str) -> str:
     return format(Decimal(text.replace(",", "")).normalize(), "f")
 
 
+def _items(word: str) -> list[str]:
+    """The items of a list written without spaces, ``1,8,9`` as ``1, 8, 9``; a number with
+    thousands commas is one item."""
+    if "," not in word:
+        return [word]
+    body, end = (word[:-1], ",") if word.endswith(",") else (word, "")
+    items = [_number(body)] if _NUMBER.fullmatch(body) else body.split(",")
+    return [item + "," for item in items[:-1]] + [items[-1] + end]
+
+
 def ballot(answer: str) -> str | None:
     """What a vote compares: a JSON object or list, the value of a last line ``ANSWER: ...``, or
-    an answer of a few words. Case, Markdown marks and number format do not count. ``None`` for
+    an answer of a few words. Case, Markdown marks, number
+    format and the spaces of a list do not count. ``None`` for
     any other answer."""
     text = answer.strip()
     try:
@@ -362,23 +448,77 @@ def ballot(answer: str) -> str | None:
         return None
     value = re.sub(r"[*`]", "", marked[1] if marked else text).strip().rstrip(".").casefold()
     value = re.sub(r"^(?:us)?\$\s*", "", value)
-    key = " ".join(_number(word) for word in value.split())
+    words = [word for part in value.split() for word in _items(part)]
+    key = " ".join(_number(word) for word in words)
     return key if 0 < len(key) <= MAX_BALLOT_CHARS else None
 
 
 # -- the flow ------------------------------------------------------------------------------------
 
 
-async def _plan(planner: Any, task: str, tools: Sequence[dict[str, Any]]) -> list[Lookup]:
+def _loads(value: Any) -> Any:
+    """A list or object the model sent as JSON text, as itself."""
+    if isinstance(value, str):
+        try:
+            return json.loads(value)
+        except ValueError:
+            pass
+    return value
+
+
+async def _plan(
+    planner: Any, task: str, tools: Sequence[dict[str, Any]], data_rows: int | None = None
+) -> tuple[list[Lookup] | None, data_check.DataNeed | None]:
+    """The planned lookups and, when asked for with ``data_rows``, the table the task needs if it
+    has at least that many rows. A plan without a table is asked about it once more, by itself:
+    planners left it out for tasks that needed one. The lookups are ``None`` when the planner
+    gave no plan that can be read: the task goes on without one."""
     names = Literal[tuple(tool["name"] for tool in tools)]  # type: ignore[valid-type]
     lookup = create_model("Lookup", __base__=Lookup, tool=(names, ...))
-    plan = create_model(
-        "Plan", lookups=(list[lookup], Field(max_length=MAX_LOOKUPS))  # type: ignore[valid-type]
+    lookups = Annotated[list[lookup], BeforeValidator(_loads)]  # type: ignore[valid-type]
+    fields: dict[str, Any] = {"lookups": (lookups, Field(max_length=MAX_LOOKUPS))}
+    if data_rows is not None:
+        table = (Annotated[data_check.MaybeNeed, BeforeValidator(_loads)], None)
+        fields["data"] = table
+    plan = create_model("Plan", **fields)
+    prompt = _plan_prompt(task, tools, data_rows)
+    output = None
+    for _ in range(PLAN_TRIES):
+        output = output or await try_agent(planner, prompt, role="planner", output_type=plan)
+    found = output.lookups if output is not None else None
+    need = getattr(output, "data", None)
+    if data_rows is not None and need is None:
+        ask = create_model("Table", rows_to_copy=(data_check.RowCount, ...), data=table)
+        prompt = _need_prompt(task, found or [], data_rows)
+        second = await try_agent(planner, prompt, role="planner", output_type=ask)
+        need = getattr(second, "data", None)
+    return found, need if need is not None and need.rows >= (data_rows or 0) else None
+
+
+PAGE = "web page"
+
+
+async def _sources(calls: list[Call], runs: set[str]) -> list[Call]:
+    """``calls``, and the pages that the programs ``runs`` read without the executor seeing them
+    whole."""
+    urls = dict.fromkeys(
+        url for call in calls if call.tool in runs and call.outcome == "success"
+        for url in call.args.get("pages") or [] if isinstance(url, str)
     )
-    output = await run_agent_output(
-        planner, _plan_prompt(task, tools), output_type=plan, role="planner"
-    )
-    return output.lookups
+    whole: dict[str, str] = {}
+    for url in list(urls)[:MAX_PAGES]:
+        text = (await gate_step("page", {"url": url}, {}))["text"]
+        if text is not None:
+            whole[url] = text
+    kept = [
+        call for call in calls
+        if not (isinstance(url := call.args.get("url"), str) and url in whole)
+    ]
+    return kept + [
+        Call(PAGE, {"url": url}, json.dumps({"url": url}), 0, "success", {"url": url, "text": text},
+             json.dumps({"url": url, "text": text}, ensure_ascii=False))
+        for url, text in whole.items()
+    ]
 
 
 @register("plan_cover_verify", check=check)
@@ -440,20 +580,55 @@ async def _reads_only(run: ResolvedRun, tools: Sequence[dict[str, Any]]) -> bool
 async def _attempt(
     run: ResolvedRun, agent_for: AgentFactory, tools: Sequence[dict[str, Any]], work: list[Any]
 ) -> str:
-    """Plan, work, cover, fill and review once. ``work`` gets the executor's messages, over
-    every fill."""
+    """Plan, check the data if the task needs much of it, work, cover, fill and review once.
+    ``work`` gets the executor's messages, over every fill."""
     review, max_fills = _settings(run)
     planner = agent_for(role_agent(run, "planner"))
     executor = agent_for(role_agent(run, "executor", default=run.agent.id))
     reviewer = agent_for(role_agent(run, "reviewer")) if review != "never" else None
 
-    plan = await _plan(planner, run.input, tools) if tools else []
+    # A tool that writes stays out of it: the data and the answer come from separate runs of the
+    # executor, and the second must not do the first one's work again.
+    data, least = _data_settings(run)
+    checks = data != "never" and all(tool["effects"] != "write" for tool in tools)
+    plan, need = (
+        await _plan(planner, run.input, tools, least if checks else None) if tools else ([], None)
+    )
 
     reasons: dict[str, str] = {}  # why a gap is said not to matter, by id
     flagged = False
-    prompt = _work_prompt(run.input, plan)
+    handed: list[bool] = []  # filled when the executor had to stop early
+    # Without a plan there is nothing to cover, so the reviewer looks at the result.
+    task, unsettled, plan = run.input, plan is None, plan or []
+    prompt = _work_prompt(task, plan)
+    if need is not None:
+        reader = agent_for(role_agent(run, "reader"))
+        runs = {tool["name"] for tool in tools if tool.get("pages")}
+        collected = await data_check.collect(
+            task, _planned(plan), need,
+            lambda text: run_agent_output(
+                executor, text, output_type=str, messages=work, hand_in=True, handed=handed
+            ),
+            lambda text: try_agent(reader, text, role="reader"),
+            lambda: tool_calls(work),
+            {PAGE, *(tool["name"] for tool in tools if tool["effects"] == "read")},
+            lambda: budget_left(DATA_RESERVE_REQUESTS, DATA_RESERVE_SHARE),
+            runs, lambda: _sources(tool_calls(work), runs),
+        )
+        if collected.table is None:  # go on as without the check, with what was found
+            prompt = _again_prompt(
+                task, plan, tool_calls(work), collected.reply,
+                "The previous result is not the answer yet. Long results are cut above: make "
+                "those calls again where you need the rest.",
+            )
+        else:
+            unsettled = unsettled or bool(collected.open)
+            task = f"{task}\n\n{data_check.block(need, collected)}"
+            prompt = _compute_prompt(task, plan, collected.program)
     for left in range(max_fills, -1, -1):
-        output = await run_agent_output(executor, prompt, messages=work)
+        output = await run_agent_output(
+            executor, prompt, messages=work, hand_in=True, handed=handed
+        )
         structured = not isinstance(output, str)
         if structured:
             draft = json.dumps(output, ensure_ascii=False)
@@ -474,19 +649,19 @@ async def _attempt(
             still = {key: text for key, text in still.items() if key not in planned}
         if still:
             problems = "\n".join(f"- {text}" for text in still.values())
-            prompt = _again_prompt(run.input, plan, calls, draft, _fill_text(still))
+            prompt = _again_prompt(task, plan, calls, draft, _fill_text(still))
             continue
         known = {tool["name"]: tool for tool in tools}
         doubtful = bool(_out_of_order(calls) & set(known)) or any(
             c.outcome == "denied" or _uncertain(c, known) for c in calls
         )
         if reviewer is None or not (
-            review == "always" or flagged or doubtful or was_cut(calls)
+            review == "always" or flagged or doubtful or unsettled or handed or was_cut(calls)
         ):
             return draft
         approved, feedback = parse_verdict(
             await run_agent(
-                reviewer, review_prompt(run.input, draft, evidence(calls), list(waived.values())),
+                reviewer, review_prompt(task, draft, evidence(calls), list(waived.values())),
                 role="reviewer",
             )
         )
@@ -496,7 +671,7 @@ async def _attempt(
         reasons = {}  # the reviewer did not accept them as they stand
         problems = f"- the reviewer rejected the result: {feedback}"
         prompt = _again_prompt(
-            run.input, plan, calls, draft, f"A reviewer rejected the previous result:\n{feedback}"
+            task, plan, calls, draft, f"A reviewer rejected the previous result:\n{feedback}"
         )
     raise NotVerified(
         f"result not verified after {max_fills} more attempts:\n{problems[:MAX_REASON_CHARS]}"

@@ -27,11 +27,16 @@ def test_the_tables_come_from_the_saved_runs(report: ModuleType) -> None:
     assert shown == report.report(), "run: uv run python bench/results/report.py --write"
 
 
+def test_the_chart_comes_from_the_saved_runs(report: ModuleType) -> None:
+    drawn = report.CHART.read_text(encoding="utf-8")
+    assert drawn == report.chart(report.load()), "run: python bench/results/report.py --write"
+
+
 def test_every_planned_run_is_saved_once(report: ModuleType) -> None:
     runs = report.load()
     keys = [(r["set"], r["mode"], r["task"], r["run"]) for r in runs]
-    assert len(keys) == len(set(keys)) == 595
-    per_question = {"pilot": 2}
+    assert len(keys) == len(set(keys)) == 715
+    per_question = {"pilot": 2, "general": 3}
     for name, mode in {(r["set"], r["mode"]) for r in runs}:
         for task in report.PATTERNS[name]:
             wanted = {str(n + 1) for n in range(per_question.get(name, 5))}

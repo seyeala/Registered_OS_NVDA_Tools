@@ -4,7 +4,9 @@
 output. ``target`` names the image, which must already be on the machine. The container has no
 network, no files of the host, a read-only root with a small ``/tmp``, no privileges, and limits
 on memory, processors, processes, time and output. It is deleted afterwards, so nothing carries
-over to the next call.
+over to the next call. With ``pages: true`` the program may name web pages: the worker loads them
+as ``web.open`` does and gives the program their whole text, so long data reaches it without the
+model copying it (ADR-0016). The container itself still has no network.
 
 ``$AGENT_RT_DOCKER`` may hold the command that runs Docker, if it is not ``docker``: for example
 ``wsl -d Ubuntu -- docker``. Docker's own isolation is the boundary: a kernel or Docker flaw could
@@ -27,13 +29,17 @@ from pydantic import Field
 from pydantic_ai import ToolFailed
 
 from agent_runtime.contracts import ConfigError, ToolEntry
+from agent_runtime.tools import web
 from agent_runtime.tools.nvidia_retrieval import tool_name
 
 __all__ = ["DOCKER_ENV", "LIMITS", "MAX_OUTPUT_CHARS", "make_tool"]
 
 DOCKER_ENV = "AGENT_RT_DOCKER"
 MAX_CODE_CHARS = 100_000
-MAX_OUTPUT_CHARS = 10_000  # of stdout and of stderr, each
+MAX_OUTPUT_CHARS = 20_000  # of stdout and of stderr, each
+MAX_PAGES = 20  # one program may read
+MAX_PAGES_CHARS = 10_000_000  # together
+PAGES_SECONDS = 240  # for loading them all
 START_SECONDS = 30  # allowed for Docker itself, on top of the program's time
 KILLED = 137  # exit status of a process ended by SIGKILL
 MAX_RUNNING = 4  # containers one worker runs at a time; further calls wait
@@ -85,8 +91,45 @@ def make_tool(entry: ToolEntry) -> Callable[..., Any]:
             _pool, _run, entry.id, image, code, entry.timeout_seconds
         )
 
-    run_python.__name__ = tool_name(entry.id)  # the tool name the model sees
-    return run_python
+    async def run_python_on_pages(
+        code: Annotated[str, Field(min_length=1, max_length=MAX_CODE_CHARS)],
+        pages: Annotated[list[str], Field(max_length=MAX_PAGES)] = [],  # noqa: B006
+    ) -> dict[str, Any]:
+        """Run a Python 3 program and return its exit_code, stdout and stderr. Print what you want
+        to see. It has the standard library only and no internet, and keeps nothing between
+        calls. To work on web pages, name them in pages: the program finds the whole text of
+        each, as the tool that opens pages shows it but not cut into parts, in the list PAGES of
+        strings, in the same order. Read long data from PAGES instead of typing it into the code:
+        that is faster and makes no copying mistakes. Look at how a page writes its data first,
+        and let the program check what it found, such as the number of rows.
+
+        Args:
+            code: The complete program.
+            pages: Full addresses, starting with https://.
+        """
+        if pages:
+            try:
+                async with asyncio.timeout(PAGES_SECONDS):
+                    found = await asyncio.gather(
+                        *(web.load(url, entry.timeout_seconds) for url in pages)
+                    )
+            except TimeoutError as exc:
+                raise ToolFailed(f"{entry.id}: these pages took too long to load") from exc
+            texts = [page["text"] for page in found]
+            if sum(map(len, texts)) > MAX_PAGES_CHARS:
+                raise ToolFailed(f"{entry.id}: these pages are too long for one program")
+            # The program is compiled by itself, so that its lines keep their numbers.
+            code = (
+                f"exec(compile({code!a}, '<program>', 'exec', dont_inherit=True), "
+                f"{{'__name__': '__main__', 'PAGES': {texts!a}}})"
+            )
+        return await asyncio.get_running_loop().run_in_executor(
+            _pool, _run, entry.id, image, code, entry.timeout_seconds
+        )
+
+    tool = run_python_on_pages if entry.pages else run_python
+    tool.__name__ = tool_name(entry.id)  # the tool name the model sees
+    return tool
 
 
 def _run(tool: str, image: str, code: str, seconds: int) -> dict[str, Any]:

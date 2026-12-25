@@ -39,6 +39,13 @@ agents:
       task needs and which call gives each one. Do not do the task yourself.
     model_profile: test/chat
 
+  # Reads tool results a second time for mode "ultra" (data_check). It needs no tools.
+  - id: demo.reader
+    instructions: >-
+      You copy values out of a text exactly as it states them. You never guess, compute or use
+      what you remember.
+    model_profile: test/chat
+
   # Uses the NVIDIA retrieval tools. They are not loaded until their entries in
   # config/tools.yaml are enabled; to use them live, point model_profile at a real provider.
   - id: demo.researcher

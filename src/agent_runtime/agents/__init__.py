@@ -108,6 +108,11 @@ async def tool_catalog(ref: str) -> list[dict[str, Any]]:
     return await tools.catalog(built[ref], config)
 
 
+async def page_text(url: str) -> str | None:
+    """``tools.page_text``, for a pattern. Network I/O, so run it in a recorded step."""
+    return await tools.page_text(url)
+
+
 async def offered_tools(ref: str, settings: ContextSettings) -> list[dict[str, Any]]:
     """Name, description and parameters of every tool the agent's model is offered under a mode's
     ``context`` settings: those of ``tool_catalog``, ``read_skill`` and ``update_notes``."""

@@ -9,7 +9,9 @@
 %   config/modes/{standard,pro,ultra}.v1.yaml
 %   bench/hard/config/modes/ultra-vote.v1.yaml and docs/adr/0012-ultra-mode.md
 %   src/agent_runtime/patterns/{single,plan_execute_review,plan_cover_verify}.py
-% Single is the "single" pattern of standard@1. The other two modes are proposed.
+% Ultra-twice was added later: config/modes/ultra-twice.v1.yaml, patterns/solve_twice.py and
+%   docs/adr/0017-solve-twice.md
+% Single is the "single" pattern of standard@1. The other modes are proposed.
 % One run of an agent can contain many model requests and tool calls.
 
 \documentclass[tikz,border=0pt]{standalone}
@@ -30,6 +32,7 @@
 \newcommand{\SingleID}{standard@1}
 \newcommand{\ProID}{pro@1}
 \newcommand{\UltraID}{ultra@1}
+\newcommand{\TwiceID}{ultra-twice@1}
 \newcommand{\ExecutorText}{Uses tools}
 \newcommand{\ProPlan}{Outlines the steps}
 \newcommand{\UltraPlan}{Lists lookups}
@@ -147,7 +150,7 @@
 \newcommand{\CallThreshold}{10}
 \begin{document}
 \begin{tikzpicture}[x=1pt,y=-1pt,text=Ink,inner sep=0pt,outer sep=0pt]
-  \fill[white] (0,0) rectangle (1170,985);
+  \fill[white] (0,0) rectangle (1170,1117);
   \node[anchor=west,font=\Bold{28}] at (24,34) {\FigureTitle};
   \node[anchor=east,font=\Size{14},text=Muted] at (1145,36) {\ScopeText};
   \draw[Ink,line width=1.45pt] (25,62) -- (1145,62);
@@ -235,10 +238,36 @@
   \node[anchor=west,font=\Bold{14},text=Review,align=left] at (1034,822) {Return the\\majority answer};
   \node[anchor=west,font=\Bold{14},text=Back,align=left] at (1034,870) {Fail with\\no answer};
 
-  \draw[Ink,line width=1.2pt] (25,916) -- (1145,916);
-  \node[anchor=west,font=\Bold{13.2},text=Code] at (25,938) {Coverage gaps};
-  \node[anchor=west,font=\Size{13.2}] at (162,938) {Missing planned lookups, unread pages reported by tools, or unresolved read errors.};
-  \node[anchor=west,font=\Bold{13.2},text=Work] at (25,963) {Valid votes};
-  \node[anchor=west,font=\Size{13.2}] at (162,963) {Only verified, comparable answers count. If two matching votes become impossible, Ultra stops early with no answer.};
+  % ULTRA-TWICE: two separate runs of one agent; a third only where they differ.
+  \draw[Ink,line width=1.45pt] (25,916) -- (1145,916);
+  \begin{scope}[shift={(0,985)}]
+    \node[anchor=west,font=\Bold{18.5}] at (25,-9) {Ultra-twice};
+    \node[anchor=west,font=\Size{13}\ttfamily,text=Muted] at (26,14) {\TwiceID};
+    \coordinate (out) at ({\ResultX-12},0);
+    \Stage{\PlanX}{Work}{\WorkIcon}{Executor}{Solves the task}
+    \coordinate (one) at (Work.east);
+    \draw[flow] (138,0) -- (Work.west);
+    \Stage{\WorkX}{Work}{\WorkIcon}{Executor}{Solves it again}
+    \draw[flow] (one) -- (Work.west);
+    \node[fill=Ink!5,draw=Wire,rounded corners=7pt,line width=1pt,minimum width=140pt,
+          minimum height=52pt,align=center,font=\Bold{14.6}] (same) at (\CheckX,0)
+          {Do the two\\answers match?};
+    \draw[flow] (Work.east) -- (same.west);
+    \Stage{\ReviewX}{Review}{\ReviewIcon}{Settler}{Checks the source}
+    \draw[flow] (same.east) -- (Review.west);
+    \node[font=\Bold{12.2},text=Back] at (647,14) {No};
+    \draw[Wire,line width=1.4pt] (Review.east) -- (816,0);
+    \draw[Wire,line width=1.35pt,rounded corners=6pt] (same.north) -- (\CheckX,-43) -- (816,-43)
+      node[midway,labeltext,text=Review,font=\Bold{12.8}] {Yes} -- (816,0);
+    \fill[Wire] (816,0) circle[radius=2.25pt];
+    \draw[flow] (816,0) -- (829,0);
+    \Result{Agreed or settled answer}{The second run does not see the first.\\The settler sees both.}
+  \end{scope}
+
+  \draw[Ink,line width=1.2pt] (25,1048) -- (1145,1048);
+  \node[anchor=west,font=\Bold{13.2},text=Code] at (25,1070) {Coverage gaps};
+  \node[anchor=west,font=\Size{13.2}] at (162,1070) {Missing planned lookups, unread pages reported by tools, or unresolved read errors.};
+  \node[anchor=west,font=\Bold{13.2},text=Work] at (25,1095) {Valid votes};
+  \node[anchor=west,font=\Size{13.2}] at (162,1095) {Only verified, comparable answers count. If two matching votes become impossible, Ultra stops early with no answer.};
 \end{tikzpicture}
 \end{document}

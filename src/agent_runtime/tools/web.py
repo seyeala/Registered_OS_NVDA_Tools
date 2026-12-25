@@ -42,7 +42,7 @@ from pydantic_ai.common_tools.web_fetch import WebFetchLocalTool
 from agent_runtime.contracts import ConfigError, ToolEntry
 from agent_runtime.tools.nvidia_retrieval import tool_name
 
-__all__ = ["AGENT_ENV", "CACHE_ENV", "OPERATIONS", "PART_CHARS", "make_tool"]
+__all__ = ["AGENT_ENV", "CACHE_ENV", "OPERATIONS", "PART_CHARS", "load", "make_tool"]
 
 CACHE_ENV = "AGENT_RT_WEB_CACHE"
 AGENT_ENV = "AGENT_RT_USER_AGENT"
@@ -134,18 +134,35 @@ def _title(text: str | None) -> str:
     return " ".join((text or "").split())[:TITLE_CHARS]
 
 
-def _open(entry: ToolEntry) -> Callable[..., Any]:
-    def fetcher() -> WebFetchLocalTool:
-        return WebFetchLocalTool(
+async def load(url: str, seconds: float) -> dict[str, str]:
+    """The ``title`` and whole ``text`` of a page, as saved or from the web. Raises
+    ``ToolFailed`` when it cannot be had."""
+
+    async def get() -> dict[str, str]:
+        fetch = WebFetchLocalTool(
             max_content_length=None,
             allow_local_urls=False,
-            timeout=entry.timeout_seconds,
+            timeout=seconds,
             max_download_bytes=MAX_DOWNLOAD_BYTES,
             allowed_domains=None,
             blocked_domains=None,
             headers={"User-Agent": os.environ.get(AGENT_ENV) or USER_AGENT},
         )
+        async with _turn(url):
+            got = await fetch(url)
+        if not isinstance(got, dict):
+            raise ToolFailed(f"{url} is not a page of text ({got.media_type})")
+        return {"title": _title(got["title"]), "text": got["content"]}
 
+    try:
+        return await _saved(["open", url], get, seconds)
+    except TimeoutError as exc:
+        raise ToolFailed(f"{url}: no answer in {seconds} seconds") from exc
+    except ModelRetry as exc:  # a page that cannot be had is a result, not a bad call
+        raise ToolFailed(_reason(url, exc)) from exc
+
+
+def _open(entry: ToolEntry) -> Callable[..., Any]:
     async def open_page(
         url: Text, part: Annotated[int, Field(ge=1)] = 1, find: str | None = None
     ) -> dict[str, Any]:
@@ -158,20 +175,7 @@ def _open(entry: ToolEntry) -> Callable[..., Any]:
             part: Which part to return, from 1.
             find: Return only places containing this text (upper and lower case are the same).
         """
-
-        async def get() -> dict[str, str]:
-            async with _turn(url):
-                got = await fetcher()(url)
-            if not isinstance(got, dict):
-                raise ToolFailed(f"{url} is not a page of text ({got.media_type})")
-            return {"title": _title(got["title"]), "text": got["content"]}
-
-        try:
-            got = await _saved(["open", url], get, entry.timeout_seconds)
-        except TimeoutError as exc:
-            raise ToolFailed(f"{url}: no answer in {entry.timeout_seconds} seconds") from exc
-        except ModelRetry as exc:  # a page that cannot be had is a result, not a bad call
-            raise ToolFailed(_reason(url, exc)) from exc
+        got = await load(url, entry.timeout_seconds)
         text = got["text"]
         parts = max(1, -(-len(text) // PART_CHARS))
         head = {"url": url, "title": got["title"], "parts": parts}

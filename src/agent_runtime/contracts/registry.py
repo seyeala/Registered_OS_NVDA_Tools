@@ -26,6 +26,9 @@ class ProviderProfile(BaseModel):
     # for each chunk, not the whole response.
     timeout_s: float = Field(default=300, gt=0)
     max_retries: int = Field(default=2, ge=0)
+    # Receive every answer as a stream (``openai-compatible`` and ``deepseek``). Some endpoints cut
+    # a connection on which nothing arrives for minutes, which ends every long answer (ADR-0016).
+    stream: bool = False
     # Sampling settings sent with every request, where the model class supports them (WP25):
     # ``None`` leaves the provider's default. A fixed seed with temperature 0 makes a run as
     # repeatable as the provider allows, which is not a guarantee of identical output.
@@ -87,6 +90,8 @@ class ToolEntry(BaseModel):
     # How a result says there is more to fetch, checked by pattern ``plan_cover_verify``. For an
     # MCP server, one rule for every tool that takes the argument, or a mapping by tool name.
     more: MoreRule | dict[str, MoreRule] | None = None
+    # A ``python-sandbox`` tool: whether a program may be given whole web pages (ADR-0016).
+    pages: bool = False
     status: Literal[
         "proposed", "installed", "tested", "approved", "enabled", "disabled", "deprecated"
     ] = "proposed"
@@ -220,6 +225,10 @@ class ModeDef(BaseModel):
     # (three runs at most). ``auto`` does so when the first run made ``vote_min_calls`` tool calls.
     vote: Literal["never", "auto", "always"] = "never"
     vote_min_calls: int = Field(default=10, ge=0)
+    # The same pattern: when the planner says the task needs a table of at least ``data_min_rows``
+    # rows out of the tool results, have a second agent copy it too and compare (ADR-0015).
+    data_check: Literal["never", "auto"] = "never"
+    data_min_rows: int = Field(default=20, ge=1)
     # Also do each task as one run of the same agent, and save what both did as training data
     # (ADR-0014). Only where nothing with an effect would be done twice.
     pair: bool = False

@@ -76,6 +76,7 @@ agents:
   - {id: demo.assistant, instructions: Follow the script., model_profile: scripted/writer}
   - {id: demo.planner, instructions: Follow the script., model_profile: scripted/planner}
   - {id: demo.reviewer, instructions: Follow the script., model_profile: scripted/picky}
+  - {id: demo.reader, instructions: Follow the script., model_profile: scripted/picky}
   - {id: demo.lookup_planner, instructions: Follow the script., model_profile: scripted/planner}
 """
 

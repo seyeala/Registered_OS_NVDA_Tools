@@ -4,7 +4,9 @@ providers:
     base_url_env: NVIDIA_BASE_URL
     credential_ref: env://NVIDIA_API_KEY
     access_class: prototype
-    max_retries: 6  # the free endpoint limits requests per minute
+    stream: true  # the endpoint cuts an answer that takes more than about 5 minutes
+    timeout_s: 1200  # between two pieces of an answer; requests also wait in bench/pace.py
+    max_retries: 40  # the free endpoint refuses requests for minutes at a time (8 s apart)
     models:
       - id_env: NVIDIA_CHAT_MODEL
         capabilities: [chat]

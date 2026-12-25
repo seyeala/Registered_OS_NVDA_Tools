@@ -4,55 +4,74 @@ cases:
 - name: nobel-p
   inputs:
     agent: bench.researcher
-    input: 'Take everyone who was awarded the Nobel Prize in Chemistry for the years 1995 to 1999,
-      both included. For each person count the days from their date of birth to 10 December of the
-      year they were awarded it. What is the average number of days, rounded to a whole number? Use
-      the tools for every fact and do the arithmetic with code; do not guess. End with one line: ANSWER:
-      <value>'
+    input: 'Take everyone who was awarded the Nobel Prize in Chemistry or the Nobel Prize in Physiology
+      or Medicine for the years 1961 to 1970, both included. For each person count the days from their
+      date of birth to 10 December of the year they were awarded it. What is the average number of
+      days, rounded to a whole number? Use the tools for every fact and do the arithmetic with code;
+      do not guess. End with one line: ANSWER: <value>'
   evaluators:
-  - Matches: ANSWER:[\s*`$+]*(?:USD?)?[\s*`$]*23598(?![\d,]|\.\d)[^\n]*\s*\Z
+  - Matches: ANSWER:[\s*`$+]*(?:USD?)?[\s*`$]*20658(?![\d,]|\.\d)[^\n]*\s*\Z
 - name: rfcs-p
   inputs:
     agent: bench.researcher
-    input: 'Start with RFC 1305, RFC 1541 and RFC 2138. Whenever the RFC Editor lists an RFC as obsoleted
-      by other RFCs, add those too, and go on until no new RFC is added. What is the total number
-      of pages of all these RFCs, the ones you started with included, each counted once? The page
-      count and the obsoleting RFCs are the ones in the RFC Editor''s record of each RFC, which is
+    input: 'Start with RFC 1130 and RFC 1310. Whenever the RFC Editor lists an RFC as obsoleted by
+      or updated by other RFCs, add those too, and go on until no new RFC is added. What is the total
+      number of pages of all these RFCs, the ones you started with included, each counted once? The
+      page count and the later RFCs are the ones in the RFC Editor''s record of each RFC, which is
       at https://www.rfc-editor.org/rfc/rfcN.json with the RFC''s number for N. Use the tools for
       every fact and do the arithmetic with code; do not guess. End with one line: ANSWER: <value>'
   evaluators:
-  - Matches: ANSWER:[\s*`$+]*(?:USD?)?[\s*`$]*444(?![\d,]|\.\d)[^\n]*\s*\Z
-- name: releases-p
+  - Matches: ANSWER:[\s*`$+]*(?:USD?)?[\s*`$]*1457(?![\d,]|\.\d)[^\n]*\s*\Z
+- name: rfcsb-p
   inputs:
     agent: bench.researcher
-    input: 'Look at the Python packages werkzeug, pyyaml and zipp on PyPI. For each, take the final
-      releases (version numbers made only of digits and dots, so no alpha, beta, rc, dev or post releases;
-      withdrawn (yanked) ones count) whose first file was uploaded from 2018-01-01 to 2022-12-31,
-      dates in UTC. Find the longest gap between two releases that follow each other in time, in days
-      from one date to the other (the time of day does not matter). What is the sum of these longest
-      gaps? Use the tools for every fact and do the arithmetic with code; do not guess. End with one
-      line: ANSWER: <value>'
+    input: 'Start with RFC 1590. Whenever the RFC Editor lists an RFC as obsoleted by or updated by
+      other RFCs, add those too, and go on until no new RFC is added. What is the total number of
+      pages of all these RFCs, the ones you started with included, each counted once? The page count
+      and the later RFCs are the ones in the RFC Editor''s record of each RFC, which is at https://www.rfc-editor.org/rfc/rfcN.json
+      with the RFC''s number for N. Use the tools for every fact and do the arithmetic with code;
+      do not guess. End with one line: ANSWER: <value>'
   evaluators:
-  - Matches: ANSWER:[\s*`$+]*(?:USD?)?[\s*`$]*916(?![\d,]|\.\d)[^\n]*\s*\Z
+  - Matches: ANSWER:[\s*`$+]*(?:USD?)?[\s*`$]*512(?![\d,]|\.\d)[^\n]*\s*\Z
 - name: formula1-p
   inputs:
     agent: bench.researcher
     input: 'Score the Formula One seasons 1996 to 1998 again with 25, 18, 15, 12, 10, 8, 6, 4, 2 and
       1 points for the first ten places of every Grand Prix, by its official classification: every
-      race counts, with nothing extra for fastest laps, pole positions or anything else. Over these
-      seasons together, how many points more does Eddie Irvine get than Heinz-Harald Frentzen? Give
-      a negative number if Heinz-Harald Frentzen gets more. Use the tools for every fact and do the
-      arithmetic with code; do not guess. End with one line: ANSWER: <value>'
+      race counts, with nothing extra for fastest laps, pole positions or anything else. How many
+      points do Eddie Irvine, Heinz-Harald Frentzen, Jean Alesi, Jacques Villeneuve and Johnny Herbert
+      get over these seasons, all of them added up? Use the tools for every fact and do the arithmetic
+      with code; do not guess. End with one line: ANSWER: <value>'
   evaluators:
-  - Matches: ANSWER:[\s*`$+]*(?:USD?)?[\s*`$]*35(?![\d,]|\.\d)[^\n]*\s*\Z
+  - Matches: ANSWER:[\s*`$+]*(?:USD?)?[\s*`$]*1714(?![\d,]|\.\d)[^\n]*\s*\Z
 - name: football-p
   inputs:
     agent: bench.researcher
-    input: 'Take the final tables of the Premier League (England) for the 2 seasons from 2007-08 to
+    input: 'Take the final tables of the Premier League (England) for the 4 seasons from 2005-06 to
       2008-09. Rank the 20 clubs of each season again with 2 points for a win instead of 3 and 1 for
       a draw; if points are level the better goal difference comes first, then more goals scored.
       Counting all these seasons together, how many times does a club end in another position than
       in the real final table? Use the tools for every fact and do the arithmetic with code; do not
       guess. End with one line: ANSWER: <value>'
   evaluators:
-  - Matches: ANSWER:[\s*`$+]*(?:USD?)?[\s*`$]*13(?![\d,]|\.\d)[^\n]*\s*\Z
+  - Matches: ANSWER:[\s*`$+]*(?:USD?)?[\s*`$]*28(?![\d,]|\.\d)[^\n]*\s*\Z
+- name: goals-p
+  inputs:
+    agent: bench.researcher
+    input: 'Take the 3 Premier League (England) seasons from 2005-06 to 2007-08, and in them only
+      the league matches that Arsenal, Aston Villa, Chelsea, Everton, Liverpool, Manchester United
+      and Tottenham Hotspur played against each other: each pair meets twice a season, once at each
+      ground. How many goals were scored in all these matches together, by both sides? Use the tools
+      for every fact and do the arithmetic with code; do not guess. End with one line: ANSWER: <value>'
+  evaluators:
+  - Matches: ANSWER:[\s*`$+]*(?:USD?)?[\s*`$]*305(?![\d,]|\.\d)[^\n]*\s*\Z
+- name: goalsb-p
+  inputs:
+    agent: bench.researcher
+    input: 'Take the 4 Premier League (England) seasons from 2005-06 to 2008-09, and in them only
+      the league matches that Arsenal, Chelsea, Liverpool, Manchester United and Tottenham Hotspur
+      played against each other: each pair meets twice a season, once at each ground. How many goals
+      were scored in all these matches together, by both sides? Use the tools for every fact and do
+      the arithmetic with code; do not guess. End with one line: ANSWER: <value>'
+  evaluators:
+  - Matches: ANSWER:[\s*`$+]*(?:USD?)?[\s*`$]*194(?![\d,]|\.\d)[^\n]*\s*\Z

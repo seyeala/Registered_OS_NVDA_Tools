@@ -310,6 +310,10 @@ async def test_each_run_has_the_modes_budgets(cfg: RuntimeConfig, script: Script
         ("ANSWER: 1,204", "ANSWER: 1204", True),
         ("ANSWER: 3,14", "ANSWER: 314", False),  # no thousands comma
         ("ANSWER: 007", "ANSWER: 7", False),  # an id
+        ("ANSWER: 1,8,9,34", "ANSWER: 1, 8, 9, 34", True),
+        ("ANSWER: 1,8,9,34", "ANSWER: 1, 8, 9", False),
+        ("ANSWER: ann,bob", "ANSWER: Ann, Bob", True),
+        ("ANSWER: 1,204, 1,300", "ANSWER: 1204, 1300", True),
         ("ANSWER: -5", "ANSWER: 5", False),
         ("ANSWER: US$5.10", "$5.1", True),
         ("ANSWER: 5 EUR", "ANSWER: 5 USD", False),

@@ -8,4 +8,5 @@ from agent_runtime.patterns import register, role_agent, run_agent
 
 @register("single")
 async def single(run: ResolvedRun, agent_for: AgentFactory) -> str:
-    return await run_agent(agent_for(role_agent(run, "executor", default=run.agent.id)), run.input)
+    executor = agent_for(role_agent(run, "executor", default=run.agent.id))
+    return await run_agent(executor, run.input, hand_in=True)

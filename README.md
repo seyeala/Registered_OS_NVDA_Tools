@@ -2,15 +2,17 @@
 
 Public planning and capability catalog for a modular, endpoint-agnostic and tool-agnostic autonomous agent runtime.
 
-## Single, Pro and Ultra
+## The four modes: Single, Pro, Ultra and Ultra-twice
 
-![Single runs one agent. Pro adds planning and review. Ultra checks tool coverage and can repeat the full workflow until two answers agree, with up to three runs.](docs/figures/nvda-ultra-paths.jpg)
+![Single runs one agent. Pro adds planning and review. Ultra checks tool coverage and can repeat the full workflow until two answers agree, with up to three runs. Ultra-twice lets one agent solve the task twice and settles what differs.](docs/figures/nvda-ultra-paths.jpg)
 
-[Full-size figure](docs/figures/nvda-ultra-paths.jpg) · [Editable TikZ source](docs/figures/nvda-ultra-paths.tex) · [Ultra design and voting rules](docs/adr/0012-ultra-mode.md)
+[Full-size figure](docs/figures/nvda-ultra-paths.jpg) · [Editable TikZ source](docs/figures/nvda-ultra-paths.tex) · [Ultra design and voting rules](docs/adr/0012-ultra-mode.md) · [Ultra-twice design](docs/adr/0017-solve-twice.md)
 
 ### Benchmark results
 
-Each question ran five times on NVIDIA Nemotron 3.5 Super VL 120B A12B. Tokens and elapsed time are averages per task, including all attempts for a vote. Times are approximate because runs shared a rate-limited endpoint.
+![Share of right answers. Hard set: Single 68%, Pro 73%, Ultra 95%, Ultra-twice still being tested. General set: Single 63%, Ultra-twice 83%.](docs/figures/benchmark-scores.svg)
+
+Each question ran five times, or three times in the general set, on NVIDIA Nemotron 3.5 Super VL 120B A12B. Tokens and elapsed time are averages per task, including all attempts for a vote. Times are approximate because runs shared a rate-limited endpoint.
 
 | Mode | Test set | Accuracy | Mean tokens | Mean time |
 | --- | --- | ---: | ---: | ---: |
@@ -19,8 +21,17 @@ Each question ran five times on NVIDIA Nemotron 3.5 Super VL 120B A12B. Tokens a
 | Ultra | 20 hard questions | 95% (95/100) | 50,814 | 165 s |
 | Ultra | 3-question subset | 66.7% (10/15) | 50,868 | 181 s |
 | Ultra with voting (`vote=auto`) | 3-question subset | 93.3% (14/15) | 102,331 | 428 s |
+| Ultra-twice | 20 hard questions | being tested | | |
+| Single (`standard`) | 20 general questions | 63% (38/60) | 401,094 | 1,871 s |
+| Ultra-twice | 20 general questions | 83% (50/60) | 799,790 | 3,232 s |
 
-**Voting was tested only on the three questions Ultra missed at least once.** The last two rows compare the original runs on those questions with a later voting test. In that test, the first attempt alone got 11/15 right, and voting raised the score to 14/15. See the [benchmark report and limitations](bench/results/README.md).
+**Compare modes only within one test set.** The hard questions are long lookups in one made-up database. The general questions are of five kinds: records, rules, logic, and two kinds of tables on the open web. The test of Ultra-twice on the hard questions was still running on 2026-12-24, so it has no score yet. Pro and Ultra have not run on the general ones. On the general set Ultra-twice was 20 points better than Single (95% interval 7 to 33).
+
+**The general set ran with 25 times the token budgets in `config/`** (5,000,000 tokens for Single, 15,000,000 for Ultra-twice). Of each mode's 60 runs, 16 used more than `config/` allows, almost all on web tables. For such tasks, raise the mode's budgets first.
+
+**On web questions alone the evidence is thin.** Ultra-twice got 14 of 15 right and Single 11 of 15, on five questions. Pro and Ultra have no fair web score.
+
+**Voting was tested only on the three questions Ultra missed at least once.** The two rows of the 3-question subset compare the original runs on those questions with a later voting test. In that test, the first attempt alone got 11/15 right, and voting raised the score to 14/15. See the [benchmark report and limitations](bench/results/README.md).
 
 ## Status
 
@@ -31,10 +42,11 @@ All work packages of the [build plan](docs/BUILD_PLAN.md), WP0–WP17, are built
 - **NVIDIA retrieval tools.** `nvidia.semantic_search` (an embedding endpoint) and `nvidia.rerank`, tested against a local fake endpoint and enabled after their live check passed on NVIDIA Build ([ADR-0009](docs/adr/0009-nvidia-retrieval-tool-kinds.md), [docs/SMOKE_TEST.md](docs/SMOKE_TEST.md)).
 - **Workspace adapter interface.** The public protocol, registry and contract tests for adapters to existing workspaces; the adapters themselves are private and none is included ([docs/WORKSPACE_ADAPTERS.md](docs/WORKSPACE_ADAPTERS.md), [ADR-0007](docs/adr/0007-workspace-adapter-interface.md)).
 - **Budgets, time limits and approvals.** A mode's budgets cap the usage of the whole task, a request's `max_minutes` bounds its time, and a call to a tool with `approval: always` waits until someone approves or denies it (`agent-rt approve`), or until the approval timeout denies it ([ADR-0005](docs/adr/0005-budgets-time-limits-and-approvals.md)).
-- **Mode evaluation.** Modes `standard@1` (one agent run, enabled), `pro@1` (plan, execute, review; proposed) and `ultra@1` (below). `scripts/eval_modes.py` runs a task set under each mode and writes a [table](docs/eval/results-offline.md) and one record per mode in `docs/eval/`; the committed ones are offline runs ([ADR-0004](docs/adr/0004-mode-enabling-needs-a-recorded-run.md)).
+- **Mode evaluation.** Modes `standard@1` (one agent run, enabled), `pro@1` (plan, execute, review; proposed), `ultra@1` and `ultra-twice@1` (both below). `scripts/eval_modes.py` runs a task set under each mode and writes a [table](docs/eval/results-offline.md) and one record per mode in `docs/eval/`; the committed ones are offline runs ([ADR-0004](docs/adr/0004-mode-enabling-needs-a-recorded-run.md)).
 - **Web and code tools.** `web.search`, `web.open` and `code.run_python`, which runs an agent's code in a container without network or host files. Off until an operator enables them ([ADR-0013](docs/adr/0013-web-and-code-tools.md)).
 - **Endpoints per role, and skills.** A mode can run each role on its own model endpoint, or let a task choose one from a list (`--set roles.reviewer.model_profile=PROVIDER/chat`). An agent can list skills, folders of instructions under `config/skills/` that it reads when needed. Both work in every mode ([ADR-0012](docs/adr/0012-ultra-mode.md)).
 - **Mode `ultra`.** `ultra@1` (proposed) plans the tool calls, lets code check that each was made and that paged lists were read to the end, sends the work back for what is missing, and calls a reviewer only when something was flagged. An answer that stays incomplete fails the task instead of being returned. In a benchmark of long lookup questions on one model it got 95 of 100 right, against 68 for `standard` and 73 for `pro`. Voting requires read-only tools and comparable answers. With `--set vote=auto`, Ultra starts a second run if the first made at least `vote_min_calls` tool calls (default 10). If the first two answers differ, Ultra runs the full workflow a third time. If no two answers agree, the task fails ([report](bench/results/README.md), [ADR-0012](docs/adr/0012-ultra-mode.md)).
+- **Mode `ultra-twice`.** `ultra-twice@1` (proposed) lets one agent solve a task twice, separately, and sends a third run back to the source for the parts that differ. On 20 questions of five kinds it got 50 of 60 right, against 38 for one agent, for twice the tokens ([report](bench/results/README.md), [ADR-0017](docs/adr/0017-solve-twice.md)).
 - **Training data from `ultra`.** Beside each `ultra` task, one plain run of the same agent does the same question, and both are saved in full: tool calls, results and answers. `scripts/export_pairs.py` turns them into fine-tuning sets, keeping only pairs where a known answer or a vote says `ultra` is right. On by default; `--set pair=false` turns it off for a task ([ADR-0014](docs/adr/0014-recorded-pairs.md)).
 - **MCP server.** `agent-rt-mcp` offers the CLI's task operations as MCP tools: `agent_task.create`, `status`, `cancel`, `result` and `approve`.
 
@@ -59,6 +71,7 @@ The modes and patterns build on published work. They are our own simpler version
 | `ultra` (plan, work, check by code, review if flagged) | Plan the tool calls before making any | Xu et al., [ReWOO](https://arxiv.org/abs/2305.18323), 2023 |
 | | Plan from the tools' catalog, and let code check the work against the plan | Shrestha et al., [Capability-Grounded Agentic Planning](https://arxiv.org/abs/2610.41040), 2026 |
 | | A typed plan with light checks instead of a large reviewer on every call | Pandey et al., [Typed Plans, Lightweight Judges](https://arxiv.org/abs/2612.17231), 2026 |
+| `ultra-twice` (solve twice, settle what differs) | Let separate solutions correct each other where they differ | Du et al., [Multiagent Debate](https://arxiv.org/abs/2305.14325), 2023 |
 | `ultra` with `vote` | Answer several times and keep the answer that agrees most | Wang et al., [Self-Consistency](https://arxiv.org/abs/2203.11171), 2022 |
 | Pattern `execute_verify` | A checker verifies the answer, and its findings go back to the agent | Anthropic, as above; Shinn et al., [Reflexion](https://arxiv.org/abs/2303.11366), 2023 |
 | File tools (`files.*`) | Small tools made for agents, with feedback after each edit | Yang et al., [SWE-agent](https://arxiv.org/abs/2405.15793), 2024 |
