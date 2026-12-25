@@ -5,8 +5,9 @@
 id: ultra-twice
 version: 1
 pattern: solve_twice
-# For all runs together: three times standard@1's. Its scores were measured with 25 times the tokens
-# (bench/web/config); raise them for long web research, which this would stop.
+# For all runs together: three times standard@1's. Its scores were measured with larger budgets: 7.5
+# times these tokens for long lookups (bench/hard/config) and 25 times for general tasks
+# (bench/web/config). Raise them for long lookups and web research, which these may stop.
 budgets:
   request_limit: 60
   tool_calls_limit: 120

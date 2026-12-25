@@ -35,7 +35,7 @@ def test_the_chart_comes_from_the_saved_runs(report: ModuleType) -> None:
 def test_every_planned_run_is_saved_once(report: ModuleType) -> None:
     runs = report.load()
     keys = [(r["set"], r["mode"], r["task"], r["run"]) for r in runs]
-    assert len(keys) == len(set(keys)) == 715
+    assert len(keys) == len(set(keys)) == 815
     per_question = {"pilot": 2, "general": 3}
     for name, mode in {(r["set"], r["mode"]) for r in runs}:
         for task in report.PATTERNS[name]:

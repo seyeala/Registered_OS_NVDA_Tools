@@ -29,7 +29,10 @@
 <text x="442" y="258" font-size="14" fill="#191919" text-anchor="start" font-weight="600">95%</text>
 <text x="488" y="258" font-size="12" fill="#666666" text-anchor="start" font-weight="400">95/100</text>
 <text x="118" y="314" font-size="14" fill="#191919" text-anchor="end" font-weight="400">Ultra-twice</text>
-<text x="142" y="314" font-size="13" fill="#666666" text-anchor="start" font-weight="400">test still running</text>
+<path d="M130 298H381.0q4 0 4 4v14q0 4 -4 4H130z" fill="#f47230"/>
+<path d="M360.1 309H402.1M360.1 305v8M402.1 305v8" stroke="#191919" stroke-width="1.5"/>
+<text x="442" y="314" font-size="14" fill="#191919" text-anchor="start" font-weight="600">85%</text>
+<text x="488" y="314" font-size="12" fill="#666666" text-anchor="start" font-weight="400">85/100</text>
 <text x="560" y="96" font-size="16" fill="#191919" text-anchor="start" font-weight="700">General set: five kinds of task</text>
 <rect x="830" y="84" width="12" height="12" rx="3" fill="#257de0"/>
 <text x="848" y="95" font-size="13" fill="#191919" text-anchor="start" font-weight="400">Single</text>
