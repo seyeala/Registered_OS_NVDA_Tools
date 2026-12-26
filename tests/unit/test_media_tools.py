@@ -215,6 +215,7 @@ async def test_single_tools_of_a_server(
     server.write_text(
         "from mcp.server.mcpserver import MCPServer\nm = MCPServer('s')\n"
         "@m.tool()\ndef status() -> str:\n    return 'all well'\n"
+        "@m.tool(name='wb.now')\ndef now() -> str:\n    return 'it is noon'\n"
         "@m.tool()\ndef erase() -> str:\n    return 'gone'\nm.run()\n"
     )
     monkeypatch.setenv("FAKE_SERVER", f"python {shlex.quote(str(server))}")
@@ -224,8 +225,14 @@ async def test_single_tools_of_a_server(
         agent = Agent(TestModel(), toolsets=tools.build_toolsets(agent_def, cfg, lambda fn: fn))
         return sorted(tool["name"] for tool in await tools.catalog(agent, cfg))
 
-    assert await offered([]) == ["erase", "status"]
-    assert await offered(["status"]) == ["status"]
+    assert await offered([]) == ["erase", "status", "wb.now"]
+    assert await offered(["status", "wb.now"]) == ["status", "wb_now"]
+    agent_def, cfg = workbench(["wb.now"])
+    agent = Agent(TestModel(), toolsets=tools.build_toolsets(agent_def, cfg, lambda fn: fn))
+    async with agent:
+        assert "it is noon" in (await agent.run("x")).output
+    with pytest.raises(ConfigError, match="signs alone"):
+        await offered(["wb.now", "wb_now"])
     with pytest.raises(ConfigError, match="only names unknown tools"):
         await offered(["status", "none"])
     monkeypatch.delenv("FAKE_SERVER")

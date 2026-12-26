@@ -74,7 +74,9 @@ class Thing(BaseModel):
 
     shape: Literal["box", "sphere", "cylinder", "cone", "torus", "text"]
     at: Triple = Field(description="Its centre: x, y, z")
-    size: Triple = Field(default=(1, 1, 1), description="Its extent along x, y and z, before it is turned")
+    size: Triple = Field(
+        default=(1, 1, 1), description="Its extent along x, y and z, before it is turned"
+    )
     turn: Triple = Field(default=(0, 0, 0), description="Rotation about x, y and z")
     color: Color = "#cccccc"
     finish: Literal["matte", "glossy", "metal", "glass", "glow"] = "matte"
