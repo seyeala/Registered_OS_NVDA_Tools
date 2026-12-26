@@ -130,3 +130,61 @@ tools:
     max_retries: 5  # malformed calls in a row before the run fails
     approval: never
     status: tested
+
+  # Pictures, video and sound on the worker's machine (ADR-0018). Off until an operator enables them:
+  # they need ffmpeg, a graphics service that queues Blender jobs, and $AGENT_RT_MEDIA_ROOT, the one
+  # folder an agent can use.
+  - id: media.info
+    kind: python
+    target: agent_runtime.tools.media:media_info
+    effects: read
+    max_retries: 5
+    approval: never
+    status: tested
+
+  - id: media.convert
+    kind: python
+    target: agent_runtime.tools.media:media_convert
+    effects: write
+    max_retries: 5
+    approval: never
+    status: tested
+
+  - id: graphics.render_scene
+    kind: python
+    target: agent_runtime.tools.media:render_scene
+    effects: write
+    idempotency: keyed
+    max_retries: 5
+    approval: never
+    status: tested
+
+  - id: graphics.render_blend
+    kind: python
+    target: agent_runtime.tools.media:render_blend
+    effects: write
+    idempotency: keyed
+    max_retries: 5
+    approval: never
+    status: tested
+
+  - id: graphics.render_result
+    kind: python
+    target: agent_runtime.tools.media:render_result
+    effects: write
+    idempotency: natural
+    max_retries: 5
+    approval: never
+    status: tested
+
+  # What works right now on the operator's agent workbench: one tool of a large MCP server, whose
+  # command is in the environment variable.
+  - id: workspace.status
+    kind: mcp
+    transport: stdio
+    endpoint_env: AGENT_RT_WORKSPACE_SERVER
+    only: [wb.runtime_status]
+    effects: read
+    timeout_seconds: 60
+    approval: never
+    status: tested

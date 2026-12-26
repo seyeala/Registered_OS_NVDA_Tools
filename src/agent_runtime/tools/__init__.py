@@ -143,6 +143,8 @@ async def catalog(agent: Any, config: RuntimeConfig) -> list[dict[str, Any]]:
             continue
         async with toolset:
             found = await toolset.get_tools(ctx)
+        if unknown := sorted(set(entry.only) - set(found)):
+            raise ConfigError(f"tool {entry.id!r}: only names unknown tools {unknown}")
         if isinstance(entry.more, dict) and (unknown := sorted(set(entry.more) - set(found))):
             raise ConfigError(f"tool {entry.id!r}: more names unknown tools {unknown}")
         for name, tool in found.items():
@@ -367,14 +369,19 @@ def _mcp(entry: ToolEntry, checkpoint: Checkpoint) -> AbstractToolset[Any]:
     transport = entry.transport or "stdio"
     client: Any
     if transport == "stdio":
-        if not entry.target:
-            raise ConfigError(f"stdio MCP tool {entry.id!r} needs a target command")
+        # A command that names the operator's own paths comes from the environment.
+        command = entry.target or os.environ.get(entry.endpoint_env or "")
+        if not command:
+            raise ConfigError(
+                f"stdio MCP tool {entry.id!r} needs a target command, or endpoint_env naming an "
+                "environment variable that holds it"
+            )
         if entry.credential_ref:
             raise ConfigError(
                 f"stdio MCP tool {entry.id!r}: credential_ref applies only to the http, "
                 "streamable-http and sse transports"
             )
-        argv = shlex.split(entry.target)
+        argv = shlex.split(command)
         if argv[0] == "python":
             # Run the server with this interpreter, so it sees the same environment.
             argv[0] = sys.executable
@@ -394,13 +401,15 @@ def _mcp(entry: ToolEntry, checkpoint: Checkpoint) -> AbstractToolset[Any]:
     else:
         raise ConfigError(f"MCP tool {entry.id!r}: unsupported transport {transport!r}")
     # The id must be unique and stable: DBOS derives step names from it.
-    toolset = MCPToolset(
+    toolset: AbstractToolset[Any] = MCPToolset(
         client,
         id=entry.id,
         read_timeout=entry.timeout_seconds,
         max_retries=entry.max_retries,
         process_tool_call=_mcp_tracer(entry),
     )
+    if entry.only:
+        toolset = toolset.filtered(lambda ctx, tool: tool.name in entry.only)
     return toolset.approval_required() if requires_approval(entry) else toolset
 
 

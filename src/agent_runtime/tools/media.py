@@ -1,0 +1,377 @@
+"""Pictures, animation, video and sound on the worker's machine (ADR-0018).
+
+Python tools (``kind: python``) that run two programs of the operator:
+
+- **ffmpeg**: ``media_info`` says what a file holds, ``media_convert`` cuts, resizes and converts.
+- **a graphics service**: a command that queues Blender jobs and answers in JSON.
+  ``render_scene`` builds a scene from a description, ``render_blend`` renders a .blend file and
+  ``render_result`` waits for a job and fetches its files.
+
+An agent works in one folder, ``$AGENT_RT_MEDIA_ROOT``: it names files by a path inside it, new
+files appear there, and no file is ever replaced. It cannot give either program an option or a
+script of its own. A scene is data, checked here and built by our ``blender_scene.py``; Blender
+opens .blend files with their own scripts switched off (the service's part).
+
+Settings: ``$AGENT_RT_GRAPHICS`` is the service's command, ``$AGENT_RT_FFMPEG`` and
+``$AGENT_RT_FFPROBE`` those programs if they are not on the path. A command is plain words or a JSON
+list of words, for paths with spaces or backslashes.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import os
+import re
+import shlex
+import shutil
+import subprocess
+import tempfile
+import time
+from pathlib import Path
+from typing import Annotated, Any, Literal
+
+from pydantic import BaseModel, ConfigDict, Field
+from pydantic_ai import RunContext, ToolFailed
+
+__all__ = ["media_convert", "media_info", "render_blend", "render_result", "render_scene"]
+
+ROOT_ENV = "AGENT_RT_MEDIA_ROOT"
+GRAPHICS_ENV = "AGENT_RT_GRAPHICS"
+SCRIPT = Path(__file__).with_name("blender_scene.py")
+ANSWER_SECONDS = 60  # for one answer of the service or of ffprobe
+CONVERT_SECONDS = 600
+MAX_SECONDS_OUT = 3600  # length of a converted file
+VIDEO = {".mp4", ".mov", ".mkv", ".webm", ".avi", ".gif"}
+SOUND = {".mp3", ".wav", ".flac", ".ogg", ".m4a"}
+PICTURE = {".png", ".jpg", ".jpeg", ".webp"}
+# What ffmpeg may take a file for. Playlists are not here: they can name other files and addresses.
+FORMATS = (
+    "mov,mp4,m4a,matroska,webm,avi,gif,mp3,wav,flac,ogg,png_pipe,jpeg_pipe,webp_pipe,image2"
+)
+_CODECS = {
+    ".mp4": ["-c:v", "libx264", "-pix_fmt", "yuv420p", "-c:a", "aac", "-movflags", "+faststart"],
+    ".webm": ["-c:v", "libvpx-vp9", "-c:a", "libopus"],
+    ".gif": ["-an"],
+    ".mp3": ["-vn", "-c:a", "libmp3lame", "-q:a", "2"],
+    ".wav": ["-vn", "-c:a", "pcm_s16le"],
+    ".png": ["-frames:v", "1", "-an"],
+    ".jpg": ["-frames:v", "1", "-an", "-q:v", "2"],
+}
+_PART = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_. -]*")
+_JOB = re.compile(r"job_[0-9a-f]{8,64}")
+_ARTIFACT = re.compile(r"art_[0-9a-f]{32}")
+
+Triple = tuple[float, float, float]
+Color = Annotated[str, Field(pattern=r"^#[0-9a-fA-F]{6}$", description="For example #cc3300")]
+
+
+class Thing(BaseModel):
+    """One thing in a scene. Units are metres and degrees; z is up and the floor is at z = 0."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    shape: Literal["box", "sphere", "cylinder", "cone", "torus", "text"]
+    at: Triple = Field(description="Its centre: x, y, z")
+    size: Triple = Field(default=(1, 1, 1), description="Its extent along x, y and z")
+    turn: Triple = Field(default=(0, 0, 0), description="Rotation about x, y and z")
+    color: Color = "#cccccc"
+    finish: Literal["matte", "glossy", "metal", "glass", "glow"] = "matte"
+    text: str = Field(default="", max_length=80, description="Only for shape text")
+
+
+class Scene(BaseModel):
+    """A scene to build and render."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    things: list[Thing] = Field(min_length=1, max_length=300)
+    camera_at: Triple = (6, -7, 4)
+    camera_to: Triple = Field(default=(0, 0, 0.5), description="The point it looks at")
+    light: Literal["studio", "sun", "evening"] = "studio"
+    background: Color = "#d8dde3"
+    floor: Color | None = Field(default="#b9bdc2", description="null for no floor")
+    turntable_seconds: int = Field(
+        default=0, ge=0, le=10,
+        description="Let the camera circle once in this time; for an animation, render the .blend "
+        "file of this job with preset animation",
+    )
+
+
+def _command(env: str, default: str | None = None) -> list[str]:
+    value = os.environ.get(env) or default
+    if not value:
+        raise ToolFailed(f"${env} is not set on this machine, so this tool cannot run")
+    try:
+        words = json.loads(value) if value.lstrip().startswith("[") else shlex.split(value)
+    except ValueError:
+        words = []
+    if not words or not all(isinstance(word, str) for word in words):
+        raise ToolFailed(f"${env} is not a command")
+    return words
+
+
+def _root() -> Path:
+    value = os.environ.get(ROOT_ENV)
+    if not value or not Path(value).is_dir():
+        raise ToolFailed(f"${ROOT_ENV} does not name a folder on this machine")
+    return Path(value).resolve()
+
+
+def _inside(path: str) -> Path:
+    """A path in the media folder. Plain names only: they become arguments of other programs."""
+    parts = path.replace("\\", "/").split("/")
+    if not all(_PART.fullmatch(part) and part[-1] not in ". " for part in parts):
+        raise ToolFailed(
+            f"{path!r}: give a path inside the media folder, of letters, digits, _ - . and spaces"
+        )
+    root = _root()
+    full = root.joinpath(*parts).resolve()
+    if not full.is_relative_to(root):
+        raise ToolFailed(f"{path!r} is outside the media folder")
+    return full
+
+
+def _source(path: str, kinds: set[str]) -> Path:
+    full = _inside(path)
+    if not full.is_file():
+        raise ToolFailed(f"there is no file {path!r} in the media folder")
+    if full.suffix.lower() not in kinds:
+        raise ToolFailed(f"{path!r} is not one of {', '.join(sorted(kinds))}")
+    return full
+
+
+def _run(argv: list[str], seconds: float) -> subprocess.CompletedProcess[str]:
+    name = Path(argv[0]).name
+    try:
+        return subprocess.run(
+            argv, stdin=subprocess.DEVNULL, capture_output=True, text=True, encoding="utf-8",
+            errors="replace", timeout=seconds,
+        )
+    except subprocess.TimeoutExpired as exc:
+        raise ToolFailed(f"{name} did not finish within {seconds:.0f} seconds") from exc
+    except OSError as exc:
+        raise ToolFailed(f"{name} cannot be started ({type(exc).__name__})") from exc
+
+
+def _hidden(text: str, *paths: Path) -> str:
+    """A program's message without the machine's folders."""
+    for path in (*paths, _root()):
+        text = text.replace(str(path), path.name).replace(path.as_posix(), path.name)
+    return text
+
+
+# -- ffmpeg ------------------------------------------------------------------------------
+
+
+def media_info(path: str) -> dict[str, Any]:
+    """What a video, sound or picture file holds: length, size, and its streams.
+
+    Args:
+        path: The file, inside the media folder.
+    """
+    full = _source(path, VIDEO | SOUND | PICTURE)
+    done = _run(
+        [*_command("AGENT_RT_FFPROBE", "ffprobe"), "-v", "error", "-protocol_whitelist", "file",
+         "-format_whitelist", FORMATS, "-show_format", "-show_streams", "-of", "json", str(full)],
+        ANSWER_SECONDS,
+    )
+    if done.returncode:
+        raise ToolFailed(f"cannot read {path!r}: {_hidden(done.stderr, full)[-500:]}")
+    data = json.loads(done.stdout)
+    keep = ("codec_type", "codec_name", "width", "height", "avg_frame_rate", "nb_frames",
+            "sample_rate", "channels", "duration")
+    return {
+        "bytes": full.stat().st_size,
+        "seconds": data.get("format", {}).get("duration"),
+        "streams": [{k: s[k] for k in keep if k in s} for s in data.get("streams", [])],
+    }
+
+
+def media_convert(
+    source: str,
+    target: str,
+    start: Annotated[float, Field(ge=0)] = 0,
+    seconds: Annotated[float | None, Field(gt=0, le=MAX_SECONDS_OUT)] = None,
+    width: Annotated[int | None, Field(ge=16, le=7680)] = None,
+    fps: Annotated[float | None, Field(gt=0, le=120)] = None,
+) -> dict[str, Any]:
+    """Make a new file from a video, sound or picture file: cut, resize, change the format, take
+    the sound out of a video, or one picture out of it. The source is not changed, and a file that
+    exists is not replaced.
+
+    Args:
+        source: The file to read, inside the media folder.
+        target: The new file, inside the media folder. Its ending decides what is made: .mp4,
+            .webm, .gif, .mp3, .wav, .png or .jpg (a picture is the one at start).
+        start: Where to begin, in seconds.
+        seconds: How much to take; to the end if left out, one hour at most.
+        width: New width in pixels; the height follows.
+        fps: New number of pictures a second.
+    """
+    full, made = _source(source, VIDEO | SOUND | PICTURE), _inside(target)
+    kind = made.suffix.lower()
+    if kind not in _CODECS:
+        raise ToolFailed(f"target must end in one of {', '.join(sorted(_CODECS))}")
+    if made.exists():
+        raise ToolFailed(f"{target!r} exists already; choose another name")
+    if kind in SOUND and (width or fps):
+        raise ToolFailed("width and fps make no sense for a sound file")
+    argv = [*_command("AGENT_RT_FFMPEG", "ffmpeg"), "-nostdin", "-v", "error", "-n",
+            "-protocol_whitelist", "file", "-format_whitelist", FORMATS]
+    if start:
+        argv += ["-ss", f"{start:g}"]
+    argv += ["-i", str(full)]
+    if kind not in PICTURE:
+        argv += ["-t", f"{seconds or MAX_SECONDS_OUT:g}"]
+    filters = [f"fps={fps:g}"] if fps else []
+    if width:
+        filters.append(f"scale={width - width % 2}:-2")
+    elif kind == ".mp4":
+        filters.append("scale=trunc(iw/2)*2:trunc(ih/2)*2")  # its codec wants even sides
+    if filters:
+        argv += ["-vf", ",".join(filters)]
+    made.parent.mkdir(parents=True, exist_ok=True)
+    # The new file gets its name only when it is whole.
+    with tempfile.TemporaryDirectory(dir=made.parent, prefix=".part-") as folder:
+        part = Path(folder) / f"new{kind}"
+        done = _run([*argv, *_CODECS[kind], str(part)], CONVERT_SECONDS)
+        if done.returncode or not part.is_file() or not part.stat().st_size:
+            raise ToolFailed(f"no file was made: {_hidden(done.stderr, full, part)[-500:]}")
+        _put(part, made, target)
+    return {"path": made.relative_to(_root()).as_posix(), "bytes": made.stat().st_size}
+
+
+def _put(part: Path, made: Path, name: str) -> None:
+    """Give a finished file its name, unless something has that name."""
+    try:
+        with open(made, "xb") as out, open(part, "rb") as data:
+            shutil.copyfileobj(data, out)
+    except FileExistsError as exc:
+        raise ToolFailed(f"{name!r} exists already; choose another name") from exc
+
+
+# -- Blender -----------------------------------------------------------------------------
+
+
+def _service(*args: str) -> dict[str, Any]:
+    done = _run([*_command(GRAPHICS_ENV), *args], ANSWER_SECONDS)
+    try:
+        answer = json.loads(done.stdout)
+    except ValueError as exc:
+        raise ToolFailed("the graphics service gave no answer that can be read") from exc
+    if not answer.get("ok"):
+        fault = answer.get("error") or {}
+        raise ToolFailed(f"graphics service: {fault.get('code')}: {_hidden(fault['message'])}"
+                         if fault.get("message") else "the graphics service refused")
+    return answer
+
+
+def _key(ctx: RunContext[Any]) -> str:
+    """The same for a repeated call, so that a recovered task does not render twice."""
+    return hashlib.sha256(f"{ctx.run_id}/{ctx.tool_call_id}".encode()).hexdigest()[:32]
+
+
+def render_scene(
+    ctx: RunContext[Any],
+    scene: Scene,
+    width: Annotated[int, Field(ge=64, le=1920, multiple_of=2)] = 960,
+    height: Annotated[int, Field(ge=64, le=1920, multiple_of=2)] = 540,
+    samples: Annotated[int, Field(ge=1, le=256)] = 64,
+) -> dict[str, Any]:
+    """Build a 3D scene and render a picture of it, with Blender. Returns a job id at once; get the
+    files with render_result: scene.png, the picture, and scene.blend, which render_blend can render
+    again in another size or as an animation.
+
+    Args:
+        scene: What is in the scene, and how it is lit and seen.
+        width: Of the picture, in pixels.
+        height: Of the picture, in pixels.
+        samples: More samples give less noise and take longer; 16 is a quick look.
+    """
+    with tempfile.TemporaryDirectory(prefix="agent-rt-scene-") as folder:
+        data = Path(folder) / "scene.json"
+        text = {**scene.model_dump(), "width": width, "height": height, "samples": samples}
+        data.write_text(json.dumps(text), encoding="utf-8")
+        answer = _service("run-script", "--file", str(SCRIPT), "--input", str(data),
+                          "--key", _key(ctx))
+    return {"job_id": answer["job_id"], "state": answer["state"]}
+
+
+def render_blend(
+    ctx: RunContext[Any],
+    blend: str,
+    preset: Literal["preview", "still", "animation"] = "preview",
+    width: Annotated[int | None, Field(ge=64, le=3840, multiple_of=2)] = None,
+    height: Annotated[int | None, Field(ge=64, le=3840, multiple_of=2)] = None,
+    samples: Annotated[int | None, Field(ge=1, le=512)] = None,
+    first_frame: Annotated[int | None, Field(ge=0, le=100_000)] = None,
+    last_frame: Annotated[int | None, Field(ge=0, le=100_000)] = None,
+) -> dict[str, Any]:
+    """Render a Blender file as a picture or, with preset animation, as a video. Returns a job id at
+    once; get the files with render_result.
+
+    Args:
+        blend: A .blend file inside the media folder.
+        preset: preview is quick, still is a good picture, animation is a video.
+        width: Of the picture; give both sides or none.
+        height: Of the picture.
+        samples: More samples give less noise and take longer.
+        first_frame: Of an animation, or the frame of a picture.
+        last_frame: Of an animation, 600 frames at most.
+    """
+    argv = ["render", "--blend", str(_source(blend, {".blend"})), "--preset", preset]
+    if (width is None) != (height is None):
+        raise ToolFailed("give both width and height, or none")
+    if width and height:
+        argv += ["--resolution", f"{width}x{height}"]
+    if samples:
+        argv += ["--samples", str(samples)]
+    if last_frame is not None and first_frame is None:
+        raise ToolFailed("last_frame needs first_frame")
+    if first_frame is not None:
+        last = first_frame if last_frame is None else last_frame
+        if not first_frame <= last < first_frame + 600:
+            raise ToolFailed("render 1 to 600 frames at a time")
+        argv += ["--frames", f"{first_frame}:{last}"]
+    answer = _service(*argv, "--key", _key(ctx))
+    return {"job_id": answer["job_id"], "state": answer["state"]}
+
+
+def render_result(
+    job_id: str, wait_seconds: Annotated[int, Field(ge=0, le=300)] = 60
+) -> dict[str, Any]:
+    """The state of a render job and, once it is completed, its files, which are put into the media
+    folder under renders/<job id>. If it is still queued or running, ask again.
+
+    Args:
+        job_id: As render_scene or render_blend gave it.
+        wait_seconds: How long to wait for the job to finish.
+    """
+    if not _JOB.fullmatch(job_id):
+        raise ToolFailed(f"{job_id!r} is not a job id")
+    until = time.monotonic() + wait_seconds
+    while True:
+        job = _service("job", "status", "--id", job_id)["job"]
+        if job["state"] not in ("queued", "running") or time.monotonic() >= until:
+            break
+        time.sleep(1)
+    out: dict[str, Any] = {"state": job["state"]}
+    if job.get("progress"):
+        out["progress"] = job["progress"]
+    if job["state"] in ("failed", "blocked"):
+        lines = _service("job", "logs", "--id", job_id, "--lines", "15")["lines"]
+        out["log"] = _hidden("\n".join(lines))[-2000:]
+    if job["state"] == "completed":
+        folder = _root() / "renders" / job_id
+        folder.mkdir(parents=True, exist_ok=True)
+        files = []
+        for made in _service("job", "result", "--id", job_id)["artifacts"]:
+            name = Path(made["name"]).name if made.get("name") else Path(made["file"]).name
+            if not (folder / name).exists():
+                part = folder / f".{name}.part"
+                shutil.copyfile(made["file"], part)
+                part.replace(folder / name)
+            files.append(f"renders/{job_id}/{name}")
+        out["files"] = sorted(files)
+    return out

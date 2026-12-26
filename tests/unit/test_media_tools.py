@@ -1,0 +1,233 @@
+"""ADR-0018: the media tools, against a stand-in for the graphics service, and ``only`` of an MCP
+entry."""
+
+from __future__ import annotations
+
+import json
+import shlex
+import shutil
+import subprocess
+import sys
+from pathlib import Path
+from types import SimpleNamespace
+from typing import Any
+
+import pytest
+from pydantic import ValidationError
+from pydantic_ai import Agent, ToolFailed
+from pydantic_ai.models.test import TestModel
+
+from agent_runtime import tools
+from agent_runtime.contracts import AgentDef, ConfigError, RuntimeConfig, ToolEntry
+from agent_runtime.tools import media
+
+BOX = {"shape": "box", "at": [0, 0, 0.5]}
+CTX: Any = SimpleNamespace(run_id="run-1", tool_call_id="call-1")
+
+# Answers as the real service does, and writes down what it was asked.
+SERVICE = """
+import json, pathlib, sys
+home = pathlib.Path(__file__).parent
+args = sys.argv[1:]
+seen = {"args": args}
+if "--input" in args:
+    seen["scene"] = json.loads(pathlib.Path(args[args.index("--input") + 1]).read_text())
+with open(home / "asked.jsonl", "a") as f:
+    f.write(json.dumps(seen) + "\\n")
+state = (home / "state").read_text() if (home / "state").exists() else "completed"
+job = {"id": "job_" + "a" * 32, "state": state}
+if args[:2] == ["job", "status"]:
+    out = {"job": job}
+elif args[:2] == ["job", "logs"]:
+    out = {"lines": ["it broke in " + str(home / "media" / "x.blend")]}
+elif args[:2] == ["job", "result"]:
+    out = {"artifacts": [{"file": str(home / "store" / "scene.png")}]}
+elif state == "refused":
+    out = {"ok": False, "error": {"code": "low_disk", "message": "no room"}}
+else:
+    out = {"job_id": job["id"], "state": "queued", "created": True}
+print(json.dumps({"ok": True, **out}))
+"""
+
+
+@pytest.fixture
+def home(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    (tmp_path / "media").mkdir()
+    (tmp_path / "store").mkdir()
+    (tmp_path / "store/scene.png").write_bytes(b"picture")
+    (tmp_path / "service.py").write_text(SERVICE)
+    monkeypatch.setenv("AGENT_RT_MEDIA_ROOT", str(tmp_path / "media"))
+    command = json.dumps([sys.executable, str(tmp_path / "service.py")])
+    monkeypatch.setenv("AGENT_RT_GRAPHICS", command)
+    return tmp_path
+
+
+def asked(home: Path) -> list[dict[str, Any]]:
+    return [json.loads(line) for line in (home / "asked.jsonl").read_text().splitlines()]
+
+
+def test_a_scene_becomes_a_job_and_its_files(home: Path) -> None:
+    scene = media.Scene.model_validate({"things": [{**BOX, "color": "#ff0000"}]})
+    made = media.render_scene(CTX, scene, 320, 180, 16)
+    assert media.render_scene(CTX, scene, 320, 180, 16) == made
+    first, again = asked(home)
+    assert first["args"][:3] == ["run-script", "--file", str(media.SCRIPT)]
+    assert first["args"][-2:] == again["args"][-2:] and first["args"][-2] == "--key"
+    assert first["scene"]["things"][0]["color"] == "#ff0000" and first["scene"]["width"] == 320
+    done = media.render_result(made["job_id"], 0)
+    assert done == {"state": "completed", "files": [f"renders/{made['job_id']}/scene.png"]}
+    assert (home / "media" / done["files"][0]).read_bytes() == b"picture"
+    assert media.render_result(made["job_id"], 0) == done
+
+
+def test_a_job_that_is_not_done(home: Path) -> None:
+    job = "job_" + "a" * 32
+    (home / "state").write_text("running")
+    assert media.render_result(job, 0) == {"state": "running"}
+    (home / "state").write_text("failed")
+    failed = media.render_result(job, 0)
+    assert failed["state"] == "failed" and "it broke" in failed["log"]
+    assert str(home) not in failed["log"]
+    (home / "state").write_text("refused")
+    with pytest.raises(ToolFailed, match="low_disk: no room"):
+        media.render_scene(CTX, media.Scene.model_validate({"things": [BOX]}))
+    with pytest.raises(ToolFailed, match="not a job id"):
+        media.render_result("job_1 --id x", 0)
+
+
+def test_render_blend_passes_only_what_it_checked(home: Path) -> None:
+    (home / "media/a.blend").write_bytes(b"x")
+    media.render_blend(CTX, "a.blend", "animation", 640, 360, 8, 1, 24)
+    args = asked(home)[0]["args"]
+    assert args[:9] == ["render", "--blend", str(home / "media/a.blend"), "--preset", "animation",
+                        "--resolution", "640x360", "--samples", "8"]
+    assert args[9:11] == ["--frames", "1:24"]
+    for wrong in ({"width": 640}, {"last_frame": 3}, {"first_frame": 5, "last_frame": 4},
+                  {"first_frame": 1, "last_frame": 601}):
+        with pytest.raises(ToolFailed):
+            media.render_blend(CTX, "a.blend", **wrong)
+
+
+@pytest.mark.parametrize(
+    "path",
+    ["../service.py", "/etc/passwd", "C:/x.mp4", "a/../../b.mp4", "-y.mp4", "a%d.png", "",
+     "a//b.mp4", "concat:a.mp4|b.mp4", "link/x.mp4", "a.mp4.", ".aci/x.mp4"],
+)
+def test_only_plain_names_inside_the_folder(home: Path, path: str) -> None:
+    (home / "outside").mkdir()
+    (home / "outside/x.mp4").write_bytes(b"x")
+    (home / "media/link").symlink_to(home / "outside")
+    (home / "media/in.mp4").write_bytes(b"x")
+    with pytest.raises(ToolFailed):
+        media.media_info(path)
+    with pytest.raises(ToolFailed):
+        media.media_convert("in.mp4", path)
+
+
+@pytest.mark.parametrize(
+    "wrong",
+    [
+        {"things": []},
+        {"things": [{**BOX, "shape": "monkey"}]},
+        {"things": [{**BOX, "color": "red"}]},
+        {"things": [{**BOX, "script": "import os"}]},
+        {"things": [BOX], "turntable_seconds": 60},
+    ],
+)
+def test_a_scene_is_checked(wrong: dict[str, Any]) -> None:
+    with pytest.raises(ValidationError):
+        media.Scene.model_validate(wrong)
+
+
+def test_what_is_not_set_up_is_said(home: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    scene = media.Scene.model_validate({"things": [BOX]})
+    for value in ("", "[1]", "[broken"):
+        monkeypatch.setenv("AGENT_RT_GRAPHICS", value)
+        with pytest.raises(ToolFailed, match="AGENT_RT_GRAPHICS"):
+            media.render_scene(CTX, scene)
+    monkeypatch.delenv("AGENT_RT_MEDIA_ROOT")
+    with pytest.raises(ToolFailed, match="AGENT_RT_MEDIA_ROOT"):
+        media.media_info("a.mp4")
+
+
+def test_ffmpeg_is_told_what_it_may_open(home: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    (home / "media/in.mp4").write_bytes(b"x")
+    (home / "media/list.m3u8").write_text("#EXTM3U")
+    seen: list[list[str]] = []
+
+    def run(argv: list[str], seconds: float) -> Any:
+        seen.append(argv)
+        Path(argv[-1]).write_bytes(b"new")
+        return SimpleNamespace(returncode=0, stdout="", stderr="")
+
+    monkeypatch.setattr(media, "_run", run)
+    assert media.media_convert("in.mp4", "out/a.gif", 1.5, 2, 321, 10) == {
+        "path": "out/a.gif", "bytes": 3,
+    }
+    argv = " ".join(seen[0])
+    assert "-protocol_whitelist file -format_whitelist mov," in argv and "hls" not in argv
+    assert "-ss 1.5 -i" in argv and "-t 2 -vf fps=10,scale=320:-2" in argv
+    for source, target in (("list.m3u8", "b.mp4"), ("in.mp4", "out/a.gif"), ("in.mp4", "b.exe")):
+        with pytest.raises(ToolFailed):
+            media.media_convert(source, target)
+    assert len(seen) == 1 and [p.name for p in (home / "media/out").iterdir()] == ["a.gif"]
+
+
+@pytest.mark.skipif(not shutil.which("ffmpeg"), reason="ffmpeg is not on this machine")
+def test_with_the_real_ffmpeg(home: Path) -> None:
+    folder = home / "media"
+    subprocess.run(
+        ["ffmpeg", "-v", "error", "-f", "lavfi", "-i", "testsrc=size=321x241:rate=10:duration=2",
+         "-f", "lavfi", "-i", "sine=duration=2", "-c:v", "ffv1", str(folder / "in.mkv")],
+        check=True,
+    )
+    media.media_convert("in.mkv", "out.mp4", seconds=1)
+    info = media.media_info("out.mp4")
+    assert 0.9 < float(info["seconds"]) < 1.2
+    assert {(s["codec_type"], s.get("width")) for s in info["streams"]} == {
+        ("video", 320), ("audio", None),
+    }
+    media.media_convert("in.mkv", "still.png", start=0.5, width=160)
+    assert media.media_info("still.png")["streams"][0]["width"] == 160
+    media.media_convert("in.mkv", "sound.mp3")
+    # A playlist under another name is not followed.
+    (folder / "trick.mp4").write_text(f"#EXTM3U\n#EXTINF:1,\nfile://{folder}/in.mkv\n")
+    with pytest.raises(ToolFailed, match="cannot read"):
+        media.media_info("trick.mp4")
+    with pytest.raises(ToolFailed, match="no file was made") as caught:
+        media.media_convert("trick.mp4", "b.mp4")
+    assert str(home) not in str(caught.value) and not (folder / "b.mp4").exists()
+
+
+def workbench(only: list[str]) -> tuple[AgentDef, RuntimeConfig]:
+    entry = ToolEntry(
+        id="t.server", kind="mcp", transport="stdio", endpoint_env="FAKE_SERVER", only=only,
+        effects="read", approval="never", status="enabled",
+    )
+    agent = AgentDef(id="a", instructions="x", model_profile="test/chat", tools=["t.server"])
+    return agent, RuntimeConfig(providers={}, tools={"t.server": entry}, agents={}, modes={})
+
+
+async def test_single_tools_of_a_server(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    server = tmp_path / "server.py"
+    server.write_text(
+        "from mcp.server.mcpserver import MCPServer\nm = MCPServer('s')\n"
+        "@m.tool()\ndef status() -> str:\n    return 'all well'\n"
+        "@m.tool()\ndef erase() -> str:\n    return 'gone'\nm.run()\n"
+    )
+    monkeypatch.setenv("FAKE_SERVER", f"python {shlex.quote(str(server))}")
+
+    async def offered(only: list[str]) -> list[str]:
+        agent_def, cfg = workbench(only)
+        agent = Agent(TestModel(), toolsets=tools.build_toolsets(agent_def, cfg, lambda fn: fn))
+        return sorted(tool["name"] for tool in await tools.catalog(agent, cfg))
+
+    assert await offered([]) == ["erase", "status"]
+    assert await offered(["status"]) == ["status"]
+    with pytest.raises(ConfigError, match="only names unknown tools"):
+        await offered(["status", "none"])
+    monkeypatch.delenv("FAKE_SERVER")
+    with pytest.raises(ConfigError, match="endpoint_env"):
+        await offered([])
