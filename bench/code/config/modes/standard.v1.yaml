@@ -1,0 +1,8 @@
+id: standard
+version: 1
+pattern: single
+budgets:
+  request_limit: 200
+  tool_calls_limit: 400
+  total_tokens_limit: 5000000
+status: enabled

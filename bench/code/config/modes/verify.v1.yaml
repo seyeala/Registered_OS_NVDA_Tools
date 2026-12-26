@@ -1,0 +1,21 @@
+# One agent works; the project's own tests must pass, then a second agent looks for faults. What
+# they find goes back to the first, twice at most.
+id: verify
+version: 1
+pattern: execute_verify
+gate:
+  checks:
+    - id: project-tests
+      call: workbench:check
+  checker: bench.code_checker
+  checklist:
+    - The version in the ANSWER line does everything the task asks for.
+    - Everything the project's README.md says holds, also for unusual input. Try cases that the project's tests do not cover, with the program argument of run_tests.
+    - Nothing that worked before is broken.
+  max_retries: 2
+# As ultra-twice@1's.
+budgets:
+  request_limit: 600
+  tool_calls_limit: 1200
+  total_tokens_limit: 15000000
+status: proposed

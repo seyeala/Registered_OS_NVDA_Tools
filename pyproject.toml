@@ -34,6 +34,8 @@ packages = ["src/agent_runtime"]
 [tool.ruff]
 line-length = 100
 target-version = "py312"
+# Programs with faults put in on purpose, for the coding benchmark.
+extend-exclude = ["bench/code/tasks"]
 
 [tool.ruff.lint]
 select = ["E", "F", "I", "B", "UP"]

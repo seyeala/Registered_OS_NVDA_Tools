@@ -1,0 +1,20 @@
+agents:
+  - id: bench.coder
+    instructions: You are a careful software developer. You change programs with the tools you have.
+    model_profile: nvidia-catalog/chat
+    tools:
+      - project.list_files
+      - project.read_file
+      - project.run_tests
+      - project.show_changes
+  # Mode "verify": it looks for faults in finished work.
+  - id: bench.code_checker
+    instructions: >-
+      You check another developer's change to a program. You trust nothing you have not seen
+      working: you read the changed code and run small programs against it.
+    model_profile: nvidia-catalog/chat
+    tools:
+      - project.list_files
+      - project.read_file
+      - project.run_tests
+      - project.show_changes

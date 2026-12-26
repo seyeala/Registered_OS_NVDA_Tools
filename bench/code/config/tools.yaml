@@ -1,0 +1,7 @@
+# The tools of the coding benchmark. Each works on a copy of its own and leaves nothing behind that
+# another run could see (workbench.py), so their effects are "read".
+tools:
+  - {id: project.list_files, kind: python, target: "workbench:list_files", effects: read, max_retries: 5, approval: never, status: enabled}
+  - {id: project.read_file, kind: python, target: "workbench:read_file", effects: read, max_retries: 5, approval: never, status: enabled}
+  - {id: project.run_tests, kind: python, target: "workbench:run_tests", effects: read, max_retries: 5, timeout_seconds: 120, approval: never, status: enabled}
+  - {id: project.show_changes, kind: python, target: "workbench:show_changes", effects: read, max_retries: 5, approval: never, status: enabled}
