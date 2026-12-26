@@ -1,8 +1,9 @@
 name: CI
 
+# Off by the owner's wish: pushes and pull requests start nothing. It can still be started by hand
+# (Actions, CI, Run workflow). Run the checks locally: uv run ruff check, uv run pytest.
 on:
-  push:
-  pull_request:
+  workflow_dispatch:
 
 jobs:
   test:
