@@ -30,7 +30,8 @@ TASKS = Path(__file__).parent / "tasks"
 STORE_ENV = "BENCH_CODE_STORE"
 IMAGE = "python:3.12-slim"
 ROOT = "/tmp/project"  # in the container
-SECONDS = 60  # for the tests and the program together
+SECONDS = 60  # for the container
+PART_SECONDS = 25  # for the tests, and for the program
 MAX_LINES = 400  # of one read
 MAX_REPORT = 8000  # characters of a test report or of a program's output
 MARK = "==== result "
@@ -50,14 +51,18 @@ for path, text in job["files"].items():
         f.write(text)
 env = dict(os.environ, PYTHONPATH=root, PYTHONDONTWRITEBYTECODE="1", PYTHONIOENCODING="utf-8")
 def go(name, argv):
-    done = subprocess.run([sys.executable, "-X", "utf8", *argv], cwd=root, env=env,
-                          stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
-                          stderr=subprocess.STDOUT, text=True, encoding="utf-8", errors="replace")
-    text = done.stdout
+    try:
+        done = subprocess.run([sys.executable, "-X", "utf8", *argv], cwd=root, env=env,
+                              stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                              stderr=subprocess.STDOUT, timeout=job["seconds"])
+        code, text = done.returncode, done.stdout.decode("utf-8", "replace")
+    except subprocess.TimeoutExpired as late:
+        code, text = 124, (late.stdout or b"").decode("utf-8", "replace")
+        text += "\\n[stopped: it ran longer than " + str(job["seconds"]) + " seconds]"
     if len(text) > job["most"]:
         half = job["most"] // 2
         text = text[:half] + "\\n...[cut]...\\n" + text[-half:]
-    print({mark!r} + json.dumps([name, done.returncode, text]))
+    print({mark!r} + json.dumps([name, code, text]), flush=True)
 go("tests", ["-m", "unittest", "discover", "-s", "tests", "-t", "."])
 if job["program"]:
     with open(os.path.join(root, "_program.py"), "w", encoding="utf-8") as f:
@@ -169,7 +174,8 @@ async def execute(code: str) -> str:
 
 async def results(files: dict[str, str], program: str = "") -> dict[str, tuple[int, str]]:
     """Exit code and output of the tests, and of ``program`` if there is one."""
-    job = {"files": files, "program": program, "most": MAX_REPORT, "root": ROOT}
+    job = {"files": files, "program": program, "most": MAX_REPORT, "root": ROOT,
+           "seconds": PART_SECONDS}
     out = await execute(DRIVER.format(job=json.dumps(job), mark=MARK))
     lines = [line[len(MARK):] for line in out.splitlines() if line.startswith(MARK)]
     return {name: (code, text) for name, code, text in map(json.loads, lines)}

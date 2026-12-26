@@ -86,6 +86,17 @@ async def test_a_version_is_made_built_on_and_shown(bench: dict[str, ModuleType]
     assert "cleaning: int = 0" in work.read_file("rooms-p", "rooms/model.py")["text"]
 
 
+async def test_a_program_that_never_ends_is_stopped(
+    bench: dict[str, ModuleType], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    work: Any = bench["workbench"]
+    monkeypatch.setattr(work, "PART_SECONDS", 2)
+    code = "print('begun', flush=True)\nwhile True: pass"
+    made = await work.run_tests("rooms-p", [], "", code)
+    assert made["tests"]["exit_code"] == 0 and made["program"]["exit_code"] == 124
+    assert "begun" in made["program"]["output"] and "longer than 2" in made["program"]["output"]
+
+
 async def test_what_cannot_be_done_is_said(bench: dict[str, ModuleType]) -> None:
     work: Any = bench["workbench"]
 
