@@ -143,7 +143,8 @@ async def catalog(agent: Any, config: RuntimeConfig) -> list[dict[str, Any]]:
             continue
         async with toolset:
             found = await toolset.get_tools(ctx)
-        if unknown := sorted(set(entry.only) - set(found)):
+        wanted = {nvidia_retrieval.tool_name(name): name for name in entry.only}
+        if unknown := sorted(old for new, old in wanted.items() if new not in found):
             raise ConfigError(f"tool {entry.id!r}: only names unknown tools {unknown}")
         if isinstance(entry.more, dict) and (unknown := sorted(set(entry.more) - set(found))):
             raise ConfigError(f"tool {entry.id!r}: more names unknown tools {unknown}")
@@ -410,6 +411,11 @@ def _mcp(entry: ToolEntry, checkpoint: Checkpoint) -> AbstractToolset[Any]:
     )
     if entry.only:
         toolset = toolset.filtered(lambda ctx, tool: tool.name in entry.only)
+        # Model endpoints refuse names with a dot, which servers use.
+        safe = {nvidia_retrieval.tool_name(name): name for name in entry.only}
+        if len(safe) < len(set(entry.only)):
+            raise ConfigError(f"tool {entry.id!r}: only names tools that differ in signs alone")
+        toolset = toolset.renamed({new: old for new, old in safe.items() if new != old})
     return toolset.approval_required() if requires_approval(entry) else toolset
 
 

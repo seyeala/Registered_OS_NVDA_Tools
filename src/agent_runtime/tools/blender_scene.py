@@ -20,6 +20,7 @@ def linear(color):
 
 def main():
     import bpy
+    import mathutils
 
     spec = json.loads((Path(os.environ["GRAPHICS_INPUT_DIR"]) / "scene.json").read_text("utf-8"))
     args = sys.argv[sys.argv.index("--") + 1 :]
@@ -65,6 +66,8 @@ def main():
             made.data.align_x, made.data.align_y = "CENTER", "CENTER"
             made.data.extrude = 0.05
             bpy.ops.object.convert(target="MESH")
+            # Upright, to be read from the front: its height is along z and its depth along y.
+            bpy.context.object.data.transform(mathutils.Matrix.Rotation(math.pi / 2, 4, "X"))
         made = bpy.context.object
         bpy.context.view_layer.update()
         if shape in ("torus", "text"):  # not one metre in every direction to begin with

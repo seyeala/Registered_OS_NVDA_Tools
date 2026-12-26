@@ -26,7 +26,9 @@ and addresses. And an MCP entry gives an agent every tool of its server.
    not render twice.
 4. **`only` on an MCP entry** (a contract change) names the tools of the server that agents get. A name
    the server does not have is a configuration error. A stdio server's command may come from the
-   environment variable in `endpoint_env`, because it can hold the operator's paths.
+   environment variable in `endpoint_env`, because it can hold the operator's paths. The model sees such
+   a tool with `_` for every sign that model endpoints refuse: NVIDIA's rejects a request that offers a
+   tool with a dot in its name. A server offered whole keeps its names.
 
 All are off in `config/` until an operator enables them.
 

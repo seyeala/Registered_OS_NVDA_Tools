@@ -91,6 +91,7 @@ class ToolEntry(BaseModel):
     # MCP server, one rule for every tool that takes the argument, or a mapping by tool name.
     more: MoreRule | dict[str, MoreRule] | None = None
     # An MCP server: the names of the only tools of it that agents get; empty: all (ADR-0018).
+    # The model sees them with ``_`` for each sign a model endpoint would refuse, such as a dot.
     only: list[str] = []
     # A ``python-sandbox`` tool: whether a program may be given whole web pages (ADR-0016).
     pages: bool = False

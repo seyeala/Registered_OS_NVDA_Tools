@@ -67,13 +67,14 @@ Color = Annotated[str, Field(pattern=r"^#[0-9a-fA-F]{6}$", description="For exam
 
 
 class Thing(BaseModel):
-    """One thing in a scene. Units are metres and degrees; z is up and the floor is at z = 0."""
+    """One thing in a scene. Units are metres and degrees; z is up and the floor is at z = 0. The
+    camera usually looks from the front, along +y. Text stands upright and faces the front."""
 
     model_config = ConfigDict(extra="forbid")
 
     shape: Literal["box", "sphere", "cylinder", "cone", "torus", "text"]
     at: Triple = Field(description="Its centre: x, y, z")
-    size: Triple = Field(default=(1, 1, 1), description="Its extent along x, y and z")
+    size: Triple = Field(default=(1, 1, 1), description="Its extent along x, y and z, before it is turned")
     turn: Triple = Field(default=(0, 0, 0), description="Rotation about x, y and z")
     color: Color = "#cccccc"
     finish: Literal["matte", "glossy", "metal", "glass", "glow"] = "matte"
