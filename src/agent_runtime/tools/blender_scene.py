@@ -75,6 +75,7 @@ def main():
             made.scale = [wanted / now if now else 1 for wanted, now in pairs]
         else:
             made.scale = thing["size"]
+        made.name = made.data.name = thing["name"]
         made.location = thing["at"]
         made.rotation_euler = [math.radians(a) for a in thing["turn"]]
         made.data.materials.append(material(thing["color"], thing["finish"]))
@@ -86,6 +87,7 @@ def main():
         add(thing)
     if spec["floor"]:
         bpy.ops.mesh.primitive_plane_add(size=200)
+        bpy.context.object.name = "floor"
         bpy.context.object.data.materials.append(material(spec["floor"], "matte"))
 
     target = bpy.data.objects.new("target", None)

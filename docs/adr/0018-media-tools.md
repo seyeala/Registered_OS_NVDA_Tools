@@ -14,7 +14,7 @@ and addresses. And an MCP entry gives an agent every tool of its server.
 ## Decision
 
 1. **Media tools** (`tools/media.py`, `kind: python`): `media_info`, `media_convert`, `render_scene`,
-   `render_blend`, `render_result`. An agent names files inside `$AGENT_RT_MEDIA_ROOT` and nothing else,
+   `render_blend`, `check_picture`, `picture_views`, `render_result`. An agent names files inside `$AGENT_RT_MEDIA_ROOT` and nothing else,
    by plain names; no file is replaced. It cannot pass an option to a program. ffmpeg may take a file
    only for one of a list of formats, without playlists, and may open only files.
 2. **A scene is data.** `render_scene` takes shapes, colours, light and a camera, checks them, and has
@@ -24,7 +24,11 @@ and addresses. And an MCP entry gives an agent every tool of its server.
 3. **Jobs, not waiting.** A render returns a job id at once and `render_result` fetches it, so a slow
    render does not hold a step. A render has a key made from its run and call, so a recovered task does
    not render twice.
-4. **`only` on an MCP entry** (a contract change) names the tools of the server that agents get. A name
+4. **Feedback by measurement.** `check_picture` returns what the graphics service measures: how much of
+   each object is in the picture, hidden or filling it, the light, and a video's black, frozen and jumping
+   frames. Things in a scene have names, so a warning says which one is cut off. `picture_views` shows the
+   scene from four sides for someone who can see.
+5. **`only` on an MCP entry** (a contract change) names the tools of the server that agents get. A name
    the server does not have is a configuration error. A stdio server's command may come from the
    environment variable in `endpoint_env`, because it can hold the operator's paths. The model sees such
    a tool with `_` for every sign that model endpoints refuse: NVIDIA's rejects a request that offers a
@@ -39,5 +43,7 @@ All are off in `config/` until an operator enables them.
   run the worker as a user with few rights.
 - A scene has simple shapes and text only. Models, textures and motion other than a circling camera
   need a .blend file from the operator.
-- An agent gets file names back, not the picture: it cannot see yet what it rendered.
+- An agent gets measurements and file names back, not the picture. The checks find what is out of view,
+  hidden or badly lit; they do not find objects that run into each other, garbled shapes, or a picture
+  that is not what was asked for.
 - `only` hides tools from the agent; the server still starts whole and must be trusted.

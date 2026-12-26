@@ -168,6 +168,25 @@ tools:
     approval: never
     status: tested
 
+  # Measurements an agent can correct itself by.
+  - id: graphics.check
+    kind: python
+    target: agent_runtime.tools.media:check_picture
+    effects: write
+    idempotency: keyed
+    max_retries: 5
+    approval: never
+    status: tested
+
+  - id: graphics.views
+    kind: python
+    target: agent_runtime.tools.media:picture_views
+    effects: write
+    idempotency: keyed
+    max_retries: 5
+    approval: never
+    status: tested
+
   - id: graphics.render_result
     kind: python
     target: agent_runtime.tools.media:render_result

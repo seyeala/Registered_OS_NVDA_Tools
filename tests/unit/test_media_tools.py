@@ -21,7 +21,7 @@ from agent_runtime import tools
 from agent_runtime.contracts import AgentDef, ConfigError, RuntimeConfig, ToolEntry
 from agent_runtime.tools import media
 
-BOX = {"shape": "box", "at": [0, 0, 0.5]}
+BOX = {"name": "crate", "shape": "box", "at": [0, 0, 0.5]}
 CTX: Any = SimpleNamespace(run_id="run-1", tool_call_id="call-1")
 
 # Answers as the real service does, and writes down what it was asked.
@@ -35,11 +35,16 @@ if "--input" in args:
 with open(home / "asked.jsonl", "a") as f:
     f.write(json.dumps(seen) + "\\n")
 state = (home / "state").read_text() if (home / "state").exists() else "completed"
-job = {"id": "job_" + "a" * 32, "state": state}
+kind = "check" if (home / "check").exists() else "render"
+job = {"id": "job_" + "a" * 32, "state": state, "kind": kind}
 if args[:2] == ["job", "status"]:
     out = {"job": job}
 elif args[:2] == ["job", "logs"]:
     out = {"lines": ["it broke in " + str(home / "media" / "x.blend")]}
+elif args[:2] == ["job", "result"] and kind == "check":
+    report = home / "store" / "report.json"
+    out = {"artifacts": [{"file": str(report)}],
+           "result": {"details": {"passed": False, "warnings": [{"code": "cropped"}]}}}
 elif args[:2] == ["job", "result"]:
     out = {"artifacts": [{"file": str(home / "store" / "scene.png")}]}
 elif state == "refused":
@@ -108,6 +113,47 @@ def test_render_blend_passes_only_what_it_checked(home: Path) -> None:
             media.render_blend(CTX, "a.blend", **wrong)
 
 
+def test_a_check_says_what_it_measured(home: Path) -> None:
+    for name in ("a.blend", "a.mp4"):
+        (home / "media" / name).write_bytes(b"x")
+    made = media.check_picture(CTX, "a.blend", ["red ball", "leg*"], ["sign"], 1, 48)
+    media.check_picture(CTX, "a.mp4")
+    media.picture_views(CTX, "a.blend", ["red ball"], 3)
+    scene, video, views = (row["args"][:-2] for row in asked(home))
+    assert scene == ["check", "--blend", str(home / "media/a.blend"), "--whole", "red ball",
+                     "--whole", "leg*", "--visible", "sign", "--frames", "1:48"]
+    assert video == ["check", "--video", str(home / "media/a.mp4")]
+    assert views == ["views", "--blend", str(home / "media/a.blend"), "--focus", "red ball",
+                     "--frame", "3"]
+    small, big = (
+        {"in_frame": 0.5, "hidden": 0.1, "picture_share": share, "box": [0, 0, 1, 1], "x": 1}
+        for share in (0.1, 0.4)
+    )
+    report = {"objects": {"1": {"cup": small, "red ball": big}, "24": {"cup": big}}}
+    (home / "store/report.json").write_text(json.dumps(report))
+    (home / "check").touch()
+    done = media.render_result(made["job_id"], 0)
+    found = done["findings"]
+    assert found["passed"] is False and found["warnings"] == [{"code": "cropped"}]
+    assert list(found["objects"]) == ["red ball", "cup"] and found["objects_in_frame"] == "1"
+    assert set(found["objects"]["cup"]) == {"in_frame", "hidden", "picture_share", "box"}
+    for path, wrong in (("a.mp4", {"whole": ["x"]}), ("a.blend", {"first_frame": 1}),
+                        ("a.blend", {"first_frame": 5, "last_frame": 1})):
+        with pytest.raises(ToolFailed):
+            media.check_picture(CTX, path, **wrong)
+
+
+async def test_a_name_is_never_an_option(home: Path) -> None:
+    (home / "media/a.blend").write_bytes(b"x")
+    schema = Agent(TestModel(), tools=[media.check_picture, media.picture_views])
+    for name in ("--project", "-x", "a&b", "a%PATH%", 'a"b', "a|b"):
+        for tool, field in (("check_picture", "whole"), ("picture_views", "focus")):
+            args = {"path": "a.blend", "blend": "a.blend", field: [name]}
+            checked = schema._function_toolset.tools[tool].function_schema.validator
+            with pytest.raises(ValidationError):
+                checked.validate_python(args)
+
+
 @pytest.mark.parametrize(
     "path",
     ["../service.py", "/etc/passwd", "C:/x.mp4", "a/../../b.mp4", "-y.mp4", "a%d.png", "",
@@ -132,6 +178,9 @@ def test_only_plain_names_inside_the_folder(home: Path, path: str) -> None:
         {"things": [{**BOX, "color": "red"}]},
         {"things": [{**BOX, "script": "import os"}]},
         {"things": [BOX], "turntable_seconds": 60},
+        {"things": [BOX, {**BOX, "name": "Crate"}]},
+        {"things": [{**BOX, "name": "floor"}]},
+        {"things": [{**BOX, "name": "--input"}]},
     ],
 )
 def test_a_scene_is_checked(wrong: dict[str, Any]) -> None:

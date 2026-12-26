@@ -4,8 +4,10 @@ Python tools (``kind: python``) that run two programs of the operator:
 
 - **ffmpeg**: ``media_info`` says what a file holds, ``media_convert`` cuts, resizes and converts.
 - **a graphics service**: a command that queues Blender jobs and answers in JSON.
-  ``render_scene`` builds a scene from a description, ``render_blend`` renders a .blend file and
-  ``render_result`` waits for a job and fetches its files.
+  ``render_scene`` builds a scene from a description and ``render_blend`` renders a .blend file.
+  ``check_picture`` measures a scene or a video and ``picture_views`` shows a scene from four sides,
+  so that an agent finds its own faults. ``render_result`` waits for any of these jobs and fetches
+  what it made.
 
 An agent works in one folder, ``$AGENT_RT_MEDIA_ROOT``: it names files by a path inside it, new
 files appear there, and no file is ever replaced. It cannot give either program an option or a
@@ -31,10 +33,18 @@ import time
 from pathlib import Path
 from typing import Annotated, Any, Literal
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 from pydantic_ai import RunContext, ToolFailed
 
-__all__ = ["media_convert", "media_info", "render_blend", "render_result", "render_scene"]
+__all__ = [
+    "check_picture",
+    "media_convert",
+    "media_info",
+    "picture_views",
+    "render_blend",
+    "render_result",
+    "render_scene",
+]
 
 ROOT_ENV = "AGENT_RT_MEDIA_ROOT"
 GRAPHICS_ENV = "AGENT_RT_GRAPHICS"
@@ -43,6 +53,8 @@ ANSWER_SECONDS = 60  # for one answer of the service or of ffprobe
 CONVERT_SECONDS = 600
 MAX_SECONDS_OUT = 3600  # length of a converted file
 VIDEO = {".mp4", ".mov", ".mkv", ".webm", ".avi", ".gif"}
+CHECKED = {".mp4", ".mov", ".mkv", ".webm", ".avi"}  # videos the service can measure
+MAX_OBJECTS = 80  # whose measurements an answer holds
 SOUND = {".mp3", ".wav", ".flac", ".ogg", ".m4a"}
 PICTURE = {".png", ".jpg", ".jpeg", ".webp"}
 # What ffmpeg may take a file for. Playlists are not here: they can name other files and addresses.
@@ -63,6 +75,10 @@ _JOB = re.compile(r"job_[0-9a-f]{8,64}")
 _ARTIFACT = re.compile(r"art_[0-9a-f]{32}")
 
 Triple = tuple[float, float, float]
+# Names become arguments of the service: none can look like an option.
+Name = Annotated[str, Field(pattern=r"^[A-Za-z][A-Za-z0-9_ -]{0,39}$")]
+Pattern = Annotated[str, Field(pattern=r"^[A-Za-z*][A-Za-z0-9_ .*-]{0,59}$")]
+Names = Annotated[list[Pattern], Field(max_length=40)]
 Color = Annotated[str, Field(pattern=r"^#[0-9a-fA-F]{6}$", description="For example #cc3300")]
 
 
@@ -72,6 +88,7 @@ class Thing(BaseModel):
 
     model_config = ConfigDict(extra="forbid")
 
+    name: Name = Field(description="What it is, such as red ball; used when you check the picture")
     shape: Literal["box", "sphere", "cylinder", "cone", "torus", "text"]
     at: Triple = Field(description="Its centre: x, y, z")
     size: Triple = Field(
@@ -99,6 +116,14 @@ class Scene(BaseModel):
         description="Let the camera circle once in this time; for an animation, render the .blend "
         "file of this job with preset animation",
     )
+
+
+    @model_validator(mode="after")
+    def _names_differ(self) -> Scene:
+        names = [thing.name.lower() for thing in self.things]
+        if len(set(names)) != len(names) or "floor" in names:
+            raise ValueError("every thing needs a name of its own, and none may be called floor")
+        return self
 
 
 def _command(env: str, default: str | None = None) -> list[str]:
@@ -283,8 +308,8 @@ def render_scene(
     samples: Annotated[int, Field(ge=1, le=256)] = 64,
 ) -> dict[str, Any]:
     """Build a 3D scene and render a picture of it, with Blender. Returns a job id at once; get the
-    files with render_result: scene.png, the picture, and scene.blend, which render_blend can render
-    again in another size or as an animation.
+    files with render_result: scene.png, the picture, and scene.blend, which check_picture can
+    measure and render_blend can render again in another size or as an animation.
 
     Args:
         scene: What is in the scene, and how it is lit and seen.
@@ -341,14 +366,97 @@ def render_blend(
     return {"job_id": answer["job_id"], "state": answer["state"]}
 
 
+def check_picture(
+    ctx: RunContext[Any],
+    path: str,
+    whole: Names = [],  # noqa: B006
+    visible: Names = [],  # noqa: B006
+    first_frame: Annotated[int | None, Field(ge=0, le=100_000)] = None,
+    last_frame: Annotated[int | None, Field(ge=0, le=100_000)] = None,
+) -> dict[str, Any]:
+    """Measure what a scene looks like through its camera, or how a video runs, to find faults you
+    cannot see. For a scene: how much of each object is in the picture, hidden behind others and how
+    much of the picture it fills, and whether the light is too dark, too bright or flat. For a
+    video: black, frozen and jumping frames. Returns a job id at once; render_result gives the
+    findings.
+
+    Args:
+        path: A .blend file or a video, inside the media folder.
+        whole: Names of the objects that must be entirely in the picture; * stands for any text.
+            Objects you do not name are measured but give no warning.
+        visible: Names of the objects that must be seen, if only in part.
+        first_frame: To check a stretch of an animation in a .blend file, at five frames of it.
+        last_frame: The end of that stretch.
+    """
+    full = _source(path, CHECKED | {".blend"})
+    scene = full.suffix.lower() == ".blend"
+    argv = ["check", "--blend" if scene else "--video", str(full)]
+    if not scene and (whole or visible or first_frame is not None or last_frame is not None):
+        raise ToolFailed("whole, visible and frames are for a .blend file")
+    for option, names in (("--whole", whole), ("--visible", visible)):
+        for name in names:
+            argv += [option, name]
+    if (first_frame is None) != (last_frame is None):
+        raise ToolFailed("give both first_frame and last_frame, or none")
+    if first_frame is not None and last_frame is not None:
+        if last_frame < first_frame:
+            raise ToolFailed("last_frame comes before first_frame")
+        argv += ["--frames", f"{first_frame}:{last_frame}"]
+    answer = _service(*argv, "--key", _key(ctx))
+    return {"job_id": answer["job_id"], "state": answer["state"]}
+
+
+def picture_views(
+    ctx: RunContext[Any],
+    blend: str,
+    focus: Names = [],  # noqa: B006
+    frame: Annotated[int | None, Field(ge=0, le=100_000)] = None,
+) -> dict[str, Any]:
+    """Make one picture that shows a scene from the front, the side, the top and at an angle, for a
+    person or a model that can see. Returns a job id at once; get views.png with render_result.
+
+    Args:
+        blend: A .blend file inside the media folder.
+        focus: Names of the objects to look at; everything if left out. Leave the floor out of it.
+        frame: The frame of an animation to show.
+    """
+    argv = ["views", "--blend", str(_source(blend, {".blend"}))]
+    for name in focus:
+        argv += ["--focus", name]
+    if frame is not None:
+        argv += ["--frame", str(frame)]
+    answer = _service(*argv, "--key", _key(ctx))
+    return {"job_id": answer["job_id"], "state": answer["state"]}
+
+
+def _measured(report: Path) -> dict[str, Any]:
+    """Each object's figures from a check's report: of its first frame, the largest first."""
+    frames = json.loads(report.read_text(encoding="utf-8")).get("objects") or {}
+    if not frames:
+        return {}
+    frame, rows = next(iter(frames.items()))
+    order = sorted(rows, key=lambda name: -(rows[name].get("picture_share") or 0))
+    keep = ("in_frame", "hidden", "picture_share", "box")
+    out: dict[str, Any] = {
+        "objects_in_frame": frame,
+        "objects": {n: {k: rows[n].get(k) for k in keep} for n in order[:MAX_OBJECTS]},
+    }
+    if len(order) > MAX_OBJECTS:
+        out["objects_left_out"] = len(order) - MAX_OBJECTS
+    return out
+
+
 def render_result(
     job_id: str, wait_seconds: Annotated[int, Field(ge=0, le=300)] = 60
 ) -> dict[str, Any]:
-    """The state of a render job and, once it is completed, its files, which are put into the media
-    folder under renders/<job id>. If it is still queued or running, ask again.
+    """The state of a render, check or views job and, once it is completed, its files, which are put
+    into the media folder under renders/<job id>. If it is still queued or running, ask again. A
+    check also gives its findings: passed, the warnings, the light and each object's in_frame,
+    hidden and picture_share as shares from 0 to 1 and its box in the picture as left, top, right,
+    bottom from 0 to 1.
 
     Args:
-        job_id: As render_scene or render_blend gave it.
+        job_id: As the tool that started the job gave it.
         wait_seconds: How long to wait for the job to finish.
     """
     if not _JOB.fullmatch(job_id):
@@ -369,12 +477,17 @@ def render_result(
         folder = _root() / "renders" / job_id
         folder.mkdir(parents=True, exist_ok=True)
         files = []
-        for made in _service("job", "result", "--id", job_id)["artifacts"]:
+        answer = _service("job", "result", "--id", job_id)
+        if job.get("kind") == "check":
+            out["findings"] = dict((answer.get("result") or {}).get("details") or {})
+        for made in answer["artifacts"]:
             name = Path(made["name"]).name if made.get("name") else Path(made["file"]).name
             if not (folder / name).exists():
                 part = folder / f".{name}.part"
                 shutil.copyfile(made["file"], part)
                 part.replace(folder / name)
             files.append(f"renders/{job_id}/{name}")
+            if job.get("kind") == "check" and name == "report.json":
+                out["findings"] |= _measured(folder / name)
         out["files"] = sorted(files)
     return out
