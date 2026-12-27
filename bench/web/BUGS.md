@@ -6,6 +6,8 @@ in the code or a prompt caused them.
 
 | Seen in | What went wrong | Status | Test in `tests/unit/test_data_check.py` |
 |---|---|---|---|
+| 3D runs | A render that waited, or that a full disk had stopped, was reported as `queued` or `blocked` without a reason. The agents asked again and again, up to 48 times, each time with the whole conversation, until two tries were out of tokens. | Fixed: `render_result` gives the reason and can wait 30 minutes in one call. | `test_a_blocked_job_says_why` in `tests/unit/test_media_tools.py` |
+| 3D runs | 3D text was stretched to any size asked for, so labels became blocks nobody could read. | Fixed: letters keep their shape. | `test_letters_keep_their_shape` in `tests/unit/test_media_tools.py` |
 | `dd4` | A program call with an argument the tool does not have, twice in a row, ended the whole try. | Fixed: `max_retries: 5` for the web and code tools. | none, a setting |
 | `dd4` | `1,8,9` and `1, 8, 9` counted as different answers, which cost a third run. | Fixed. | `tests/unit/test_ultra.py` |
 | `dd4` | The queue stood still for 75 seconds after every refusal, most of the time in all. | Fixed: 15 seconds, doubled while refusals go on. | `tests/unit/test_bench_pace.py` |

@@ -18,6 +18,13 @@ def linear(color):
     return [p / 12.92 if p <= 0.04045 else ((p + 0.055) / 1.055) ** 2.4 for p in parts]
 
 
+def letter_size(size, made):
+    """The extent of a text of extent ``made`` that is to fit into ``size``: as large as the width
+    and the height allow, in its own proportions, and no deeper than a fifth of its height."""
+    fit = min(size[0] / made[0], size[2] / made[2])
+    return made[0] * fit, min(size[1], made[2] * fit / 5), made[2] * fit
+
+
 def main():
     import bpy
     import mathutils
@@ -62,7 +69,7 @@ def main():
         else:
             bpy.ops.object.text_add()
             made = bpy.context.object
-            made.data.body = thing["text"] or "?"
+            made.data.body = thing["text"].strip() or "?"
             made.data.align_x, made.data.align_y = "CENTER", "CENTER"
             made.data.extrude = 0.05
             bpy.ops.object.convert(target="MESH")
@@ -71,7 +78,8 @@ def main():
         made = bpy.context.object
         bpy.context.view_layer.update()
         if shape in ("torus", "text"):  # not one metre in every direction to begin with
-            pairs = zip(thing["size"], made.dimensions, strict=True)
+            size = letter_size(thing["size"], made.dimensions) if shape == "text" else thing["size"]
+            pairs = zip(size, made.dimensions, strict=True)
             made.scale = [wanted / now if now else 1 for wanted, now in pairs]
         else:
             made.scale = thing["size"]

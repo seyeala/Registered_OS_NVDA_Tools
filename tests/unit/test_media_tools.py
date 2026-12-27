@@ -19,7 +19,7 @@ from pydantic_ai.models.test import TestModel
 
 from agent_runtime import tools
 from agent_runtime.contracts import AgentDef, ConfigError, RuntimeConfig, ToolEntry
-from agent_runtime.tools import media
+from agent_runtime.tools import blender_scene, media
 
 BOX = {"name": "crate", "shape": "box", "at": [0, 0, 0.5]}
 CTX: Any = SimpleNamespace(run_id="run-1", tool_call_id="call-1")
@@ -34,9 +34,12 @@ if "--input" in args:
     seen["scene"] = json.loads(pathlib.Path(args[args.index("--input") + 1]).read_text())
 with open(home / "asked.jsonl", "a") as f:
     f.write(json.dumps(seen) + "\\n")
+fault = home / "fault"
 state = (home / "state").read_text() if (home / "state").exists() else "completed"
 kind = "check" if (home / "check").exists() else "render"
-job = {"id": "job_" + "a" * 32, "state": state, "kind": kind}
+job = {"id": "job_" + "a" * 32, "state": state, "kind": kind, "error": None}
+if fault.exists():
+    job["error"] = {"code": "low_disk", "message": fault.read_text()}
 if args[:2] == ["job", "status"]:
     out = {"job": job}
 elif args[:2] == ["job", "logs"]:
@@ -98,6 +101,24 @@ def test_a_job_that_is_not_done(home: Path) -> None:
         media.render_scene(CTX, media.Scene.model_validate({"things": [BOX]}))
     with pytest.raises(ToolFailed, match="not a job id"):
         media.render_result("job_1 --id x", 0)
+
+
+def test_a_blocked_job_says_why(home: Path) -> None:
+    (home / "state").write_text("blocked")
+    (home / "fault").write_text(f"no room beside {home / 'media'}")
+    blocked = media.render_result("job_" + "a" * 32, 1800)
+    assert blocked["state"] == "blocked"
+    assert blocked["error"] == "low_disk: no room beside media"
+
+
+@pytest.mark.parametrize("size", [(1, 1, 0.3), (0.3, 0.3, 0.3), (0.95, 0.12, 0.05), (8, 0.1, 8)])
+def test_letters_keep_their_shape(size: tuple[float, float, float]) -> None:
+    made = (3.0, 0.1, 0.7)
+    x, y, z = blender_scene.letter_size(size, made)
+    assert x / z == pytest.approx(made[0] / made[2])
+    assert x <= size[0] + 1e-9 and y <= size[1] and z <= size[2] + 1e-9
+    assert y <= z / 5 + 1e-9
+    assert x == pytest.approx(size[0]) or z == pytest.approx(size[2])
 
 
 def test_render_blend_passes_only_what_it_checked(home: Path) -> None:

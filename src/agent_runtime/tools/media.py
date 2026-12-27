@@ -51,6 +51,7 @@ GRAPHICS_ENV = "AGENT_RT_GRAPHICS"
 SCRIPT = Path(__file__).with_name("blender_scene.py")
 ANSWER_SECONDS = 60  # for one answer of the service or of ffprobe
 CONVERT_SECONDS = 600
+MAX_WAIT = 1800  # for a job; every further question sends the agent's whole conversation again
 MAX_SECONDS_OUT = 3600  # length of a converted file
 VIDEO = {".mp4", ".mov", ".mkv", ".webm", ".avi", ".gif"}
 CHECKED = {".mp4", ".mov", ".mkv", ".webm", ".avi"}  # videos the service can measure
@@ -84,7 +85,8 @@ Color = Annotated[str, Field(pattern=r"^#[0-9a-fA-F]{6}$", description="For exam
 
 class Thing(BaseModel):
     """One thing in a scene. Units are metres and degrees; z is up and the floor is at z = 0. The
-    camera usually looks from the front, along +y. Text stands upright and faces the front."""
+    camera usually looks from the front, along +y. Text stands upright and faces the front; its
+    letters keep their shape and are as large as fits into the width x and the height z."""
 
     model_config = ConfigDict(extra="forbid")
 
@@ -447,29 +449,33 @@ def _measured(report: Path) -> dict[str, Any]:
 
 
 def render_result(
-    job_id: str, wait_seconds: Annotated[int, Field(ge=0, le=300)] = 60
+    job_id: str, wait_seconds: Annotated[int, Field(ge=0, le=MAX_WAIT)] = 600
 ) -> dict[str, Any]:
     """The state of a render, check or views job and, once it is completed, its files, which are put
-    into the media folder under renders/<job id>. If it is still queued or running, ask again. A
-    check also gives its findings: passed, the warnings, the light and each object's in_frame,
-    hidden and picture_share as shares from 0 to 1 and its box in the picture as left, top, right,
-    bottom from 0 to 1.
+    into the media folder under renders/<job id>. Jobs run one after another, so a queued one may
+    wait for those before it: give a long wait_seconds rather than ask often. A blocked or failed
+    job never goes on; its error says why. A check also gives its findings: passed, the warnings,
+    the light and each object's in_frame, hidden and picture_share as shares from 0 to 1 and its box
+    in the picture as left, top, right, bottom from 0 to 1.
 
     Args:
         job_id: As the tool that started the job gave it.
-        wait_seconds: How long to wait for the job to finish.
+        wait_seconds: How long to wait for the job to finish, 1800 at most.
     """
     if not _JOB.fullmatch(job_id):
         raise ToolFailed(f"{job_id!r} is not a job id")
-    until = time.monotonic() + wait_seconds
+    until, pause = time.monotonic() + wait_seconds, 1.0
     while True:
         job = _service("job", "status", "--id", job_id)["job"]
         if job["state"] not in ("queued", "running") or time.monotonic() >= until:
             break
-        time.sleep(1)
+        time.sleep(min(pause, max(until - time.monotonic(), 0)))
+        pause = min(pause * 1.5, 10)
     out: dict[str, Any] = {"state": job["state"]}
     if job.get("progress"):
         out["progress"] = job["progress"]
+    if fault := job.get("error"):  # such as a full disk, which stops a job before it writes a log
+        out["error"] = f"{fault.get('code')}: {_hidden(str(fault.get('message', '')))}"
     if job["state"] in ("failed", "blocked"):
         lines = _service("job", "logs", "--id", job_id, "--lines", "15")["lines"]
         out["log"] = _hidden("\n".join(lines))[-2000:]
