@@ -156,6 +156,9 @@ def _inside(path: str) -> Path:
             f"{path!r}: give a path inside the media folder, of letters, digits, _ - . and spaces"
         )
     root = _root()
+    # Told to work "in the media folder", an agent writes media/still.png for still.png.
+    if len(parts) > 1 and parts[0].lower() == "media" and not (root / parts[0]).exists():
+        parts = parts[1:]
     full = root.joinpath(*parts).resolve()
     if not full.is_relative_to(root):
         raise ToolFailed(f"{path!r} is outside the media folder")

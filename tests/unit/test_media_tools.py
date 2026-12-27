@@ -191,6 +191,17 @@ def test_only_plain_names_inside_the_folder(home: Path, path: str) -> None:
         media.media_convert("in.mp4", path)
 
 
+def test_the_folders_own_name_may_stand_in_front(home: Path) -> None:
+    (home / "media/still.blend").write_bytes(b"x")
+    assert media._source("media/still.blend", {".blend"}) == home / "media/still.blend"
+    assert media._inside("media/new.mp4") == home / "media/new.mp4"
+    with pytest.raises(ToolFailed):
+        media._inside("media/../../service.py")
+    # A real folder of that name inside comes first.
+    (home / "media/media").mkdir()
+    assert media._inside("media/new.mp4") == home / "media/media/new.mp4"
+
+
 @pytest.mark.parametrize(
     "wrong",
     [
