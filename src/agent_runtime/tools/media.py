@@ -488,19 +488,21 @@ def _explained(findings: dict[str, Any], report: Path) -> None:
         warning["note"] = (
             f"This is of the whole picture, of which the objects without the floor fill about "
             f"{min(share, 1):.0%}. Small objects before a plain background give a low value "
-            "however well they are lit: let them fill more of the picture, or say that it is harmless."
+            "however well they are lit: let them fill more of the picture, or say that it is "
+            "harmless."
         )
 
 
 def render_result(
     job_id: str, wait_seconds: Annotated[int, Field(ge=0, le=MAX_WAIT)] = 600
 ) -> dict[str, Any]:
-    """The state of a render, check or views job and, once it is completed, its files, which are put
-    into the media folder, in a folder of their own; use the paths under files. Jobs run one after
-    another, so a queued one may wait for those before it: give a long wait_seconds rather than ask often. A blocked or failed
-    job never goes on; its error says why. A check also gives its findings: passed, the warnings,
-    the light and each object's in_frame, hidden and picture_share as shares from 0 to 1 and its box
-    in the picture as left, top, right, bottom from 0 to 1.
+    """The state of a render, check or views job and, once it is completed, its files, which are
+    put into the media folder, in a folder of their own; use the paths under files. Jobs run one
+    after another, so a queued one may wait for those before it: give a long wait_seconds rather
+    than ask often. A blocked or failed job never goes on; its error says why. A check also gives
+    its findings: passed, the warnings, the light and each object's in_frame, hidden and
+    picture_share as shares from 0 to 1 and its box in the picture as left, top, right, bottom from
+    0 to 1.
 
     Args:
         job_id: As the tool that started the job gave it.
