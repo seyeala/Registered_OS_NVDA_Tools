@@ -161,6 +161,9 @@ def _inside(path: str) -> Path:
     # Told to work "in the media folder", an agent writes media/still.png for still.png.
     if len(parts) > 1 and parts[0].lower() == "media" and not (root / parts[0]).exists():
         parts = parts[1:]
+    # The folder of a job has a short name, but an agent may write the whole id it was given.
+    if len(parts) > 2 and parts[0] == "renders" and _JOB.fullmatch(parts[1]):
+        parts[1] = parts[1][:SHORT]
     full = root.joinpath(*parts).resolve()
     if not full.is_relative_to(root):
         raise ToolFailed(f"{path!r} is outside the media folder")

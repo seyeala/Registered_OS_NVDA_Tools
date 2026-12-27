@@ -137,6 +137,15 @@ def test_text_seen_from_behind_is_named(
     assert "crate" not in made.get("warning", "")
 
 
+def test_the_whole_id_of_a_job_finds_its_folder(home: Path) -> None:
+    job = "job_" + "0123456789abcdef" * 2
+    folder = home / "media/renders" / job[: media.SHORT]
+    folder.mkdir(parents=True)
+    (folder / "scene.blend").write_bytes(b"x")
+    for name in (job, job[: media.SHORT]):
+        assert media._inside(f"renders/{name}/scene.blend") == (folder / "scene.blend").resolve()
+
+
 def test_a_low_contrast_says_what_it_measures(home: Path) -> None:
     rows = {"floor": {"picture_share": 0.7}, "cup": {"picture_share": 0.06}}
     report = home / "report.json"
