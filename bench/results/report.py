@@ -28,6 +28,7 @@ BENCH = HERE.parent
 START, END = "<!-- report.py: start -->", "<!-- report.py: end -->"
 MODES = ("standard@1", "pro@1", "ultra@1")
 TWICE = "ultra-twice@1"
+CODE_MODES = ("standard@1", "verify@1", TWICE)  # of the coding tasks, bench/code
 KINDS = ("records", "policy", "proof", "formula1", "goals")  # of the set "general"
 SETS = {  # set in the CSV files -> its questions
     "multistep-before": "tasks.yaml",
@@ -60,6 +61,26 @@ def load() -> list[Run]:
         with (HERE / file).open(encoding="utf-8", newline="") as f:
             runs += csv.DictReader(f)
     return runs
+
+
+def load_code() -> tuple[list[Run], list[Run]]:
+    """The coding runs, judged by hidden tests (bench/code/score.py): the planned ones, and the same
+    with every run that reached the time limit replaced by its repeat."""
+    with (HERE / "code.csv").open(encoding="utf-8", newline="") as f:
+        runs = list(csv.DictReader(f))
+    planned = [r for r in runs if r["set"] == "code"]
+    spare: dict[tuple[str, str], list[Run]] = defaultdict(list)
+    for run in runs:
+        if run["set"] == "code-repeat":
+            spare[run["mode"], run["task"]].append(run)
+    repeated = [
+        spare[r["mode"], r["task"]].pop(0) if r["state"] == "timed_out" else r for r in planned
+    ]
+    return planned, repeated
+
+
+def solved(runs: list[Run], mode: str, task: str = "") -> list[bool]:
+    return [r["right"] == "1" for r in runs if r["mode"] == mode and task in ("", r["task"])]
 
 
 def right(run: Run, answer: str | None = None) -> bool:
@@ -271,14 +292,20 @@ def by_kind(runs: list[Run]) -> str:
                   "Tokens `ultra-twice`", "Time `standard`", "Time `ultra-twice`"], rows)
 
 
+def by_task(gaps: list[int]) -> tuple[float, float]:
+    """The 95% interval, in points, of the mean gap of three runs each, drawn again by task."""
+    draw = random.Random(1)
+    means = sorted(fmean(draw.choices(gaps, k=len(gaps))) / 3 for _ in range(20_000))
+    low, high = (100 * means[round(q * (len(means) - 1))] for q in (0.025, 0.975))
+    return low, high
+
+
 def general_gap(runs: list[Run]) -> str:
     """The comparison fixed in bench/mixed/FINAL.md, and what a vote of `standard` would give."""
     trios = {t: [[r for r in general(runs, m) if r["task"] == t] for m in ("standard@1", TWICE)]
              for t in PATTERNS["general"]}
     gaps = [sum(map(right, two)) - sum(map(right, one)) for one, two in trios.values()]
-    draw = random.Random(1)
-    means = sorted(fmean(draw.choices(gaps, k=len(gaps))) / 3 for _ in range(20_000))
-    low, high = (100 * means[round(q * (len(means) - 1))] for q in (0.025, 0.975))
+    low, high = by_task(gaps)
     voted = Counter(vote_of(tuple(one)) for one, _ in trios.values())
     return table(["What", "Value"], [
         ["Difference", f"{100 * fmean(gaps) / 3:+.0f} points"],
@@ -304,6 +331,49 @@ def general_questions(runs: list[Run]) -> str:
     return table(["Question", "`standard`", "Its misses", "`ultra-twice`", "Its misses"], rows)
 
 
+def coding() -> str:
+    planned, repeated = load_code()
+    rows = []
+    for mode in CODE_MODES:
+        good, again = (solved(runs, mode) for runs in (planned, repeated))
+        done = [r for r in planned if r["mode"] == mode and r["state"] == "completed"]
+        late = sum(r["mode"] == mode and r["state"] == "timed_out" for r in planned)
+        rows.append([
+            f"`{mode}`", f"{sum(good)}/{len(good)}", interval(sum(good), len(good)), late,
+            f"{sum(again)}/{len(again)}", f"{fmean(map(tokens, done)):,.0f}",
+            f"{fmean(int(r['requests']) for r in done):.1f}",
+        ])
+    return table(["Mode", "Solved", "95% interval", "Reached the time limit",
+                  "Solved, with those repeated", "Tokens of a finished run", "Requests"], rows)
+
+
+def coding_gaps() -> str:
+    """The three comparisons fixed in bench/code/FINAL.md."""
+    rows = []
+    for one, other in ((TWICE, "standard@1"), ("verify@1", "standard@1"), (TWICE, "verify@1")):
+        cells: list[object] = [f"`{one}` against `{other}`"]
+        for runs in load_code():
+            tasks = dict.fromkeys(r["task"] for r in runs)
+            gaps = [sum(solved(runs, one, t)) - sum(solved(runs, other, t)) for t in tasks]
+            low, high = by_task(gaps)
+            cells += [f"{100 * fmean(gaps) / 3:+.1f} points", f"{low:+.1f} to {high:+.1f}"]
+        rows.append(cells)
+    return table(["Coding tasks", "Difference", "95% interval, drawn by task",
+                  "With repeats", "95% interval"], rows)
+
+
+def coding_tasks() -> str:
+    planned, repeated = load_code()
+    rows: list[list[object]] = []
+    for task in sorted({r["task"] for r in planned}):
+        rows.append([task, *(
+            f"{sum(solved(runs, mode, task))}/3" for runs in (planned, repeated)
+            for mode in CODE_MODES
+        )])
+    return table(["Task", *(f"`{m}`" for m in CODE_MODES),
+                  *(f"`{m}`, with repeats" for m in CODE_MODES)], rows)
+
+
 def report() -> str:
     runs = load()
     parts = [
@@ -317,12 +387,17 @@ def report() -> str:
         ("General set, by kind of question", by_kind(runs)),
         ("General set, modes compared", general_gap(runs)),
         ("General set, by question", general_questions(runs)),
+        ("Coding tasks", coding()),
+        ("Coding tasks, modes compared", coding_gaps()),
+        ("Coding tasks, by task", coding_tasks()),
     ]
     return "\n\n".join(f"### {title}\n\n{body}" for title, body in parts)
 
 
-COLORS = {"standard@1": "#257de0", "pro@1": "#8c8c8c", "ultra@1": "#00b894", TWICE: "#f47230"}
-NAMES = {"standard@1": "Single", "pro@1": "Pro", "ultra@1": "Ultra", TWICE: "Ultra-twice"}
+COLORS = {"standard@1": "#257de0", "pro@1": "#8c8c8c", "ultra@1": "#00b894", TWICE: "#f47230",
+          "verify@1": "#c2408c"}
+NAMES = {"standard@1": "Single", "pro@1": "Pro", "ultra@1": "Ultra", TWICE: "Ultra-twice",
+         "verify@1": "Single + check"}
 KIND_NAMES = {"records": "Records", "policy": "Rules", "proof": "Logic",
               "formula1": "Web: Formula 1", "goals": "Web: football goals"}
 
@@ -343,8 +418,9 @@ def chart(runs: list[Run]) -> str:
             out.append(f'<path d="M{x:g} {top:g}V{bottom:g}" stroke="{ink}" stroke-width="1"/>')
             text(x, bottom + 18, f"{share}%", 12, "#666666", "middle")
 
-    def bar(left: float, y: float, tall: float, mode: str, mine: list[Run], whisker: bool) -> None:
-        good, end = sum(map(right, mine)), left + 300 * sum(map(right, mine)) / len(mine)
+    def bar(left: float, y: float, tall: float, mode: str, mine: list[bool],
+            whisker: bool) -> None:
+        good, end = sum(mine), left + 300 * sum(mine) / len(mine)
         out.append(f'<path d="M{left:g} {y:g}H{end - 4:.1f}q4 0 4 4v{tall - 8:g}q0 4 -4 4'
                    f'H{left:g}z" fill="{COLORS[mode]}"/>')
         if whisker:
@@ -365,7 +441,7 @@ def chart(runs: list[Run]) -> str:
         y = 130 + 56 * row
         text(118, y + 16, NAMES[mode], anchor="end")
         if mine:
-            bar(130, y, 22, mode, mine, True)
+            bar(130, y, 22, mode, [right(r) for r in mine], True)
         else:
             text(142, y + 16, "test still running", 13, "#666666")
     text(560, 96, "General set: five kinds of task", 16, weight=700)
@@ -378,11 +454,18 @@ def chart(runs: list[Run]) -> str:
         text(698, y + 24, KIND_NAMES.get(kind, "All five kinds"), anchor="end",
              weight=400 if kind else 700)
         for step, mode in enumerate(("standard@1", TWICE)):
-            bar(710, y + 20 * step, 18, mode, general(runs, mode, kind), not kind)
-    return ('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1110 476" width="1110" '
-            'height="476" font-family="Inter, Segoe UI, Helvetica, Arial, sans-serif" '
+            mine = general(runs, mode, kind)
+            bar(710, y + 20 * step, 18, mode, [right(r) for r in mine], not kind)
+    text(24, 418, "Coding: fix and extend small projects", 16, weight=700)
+    grid(130, 434, 618)
+    for row, mode in enumerate(CODE_MODES):
+        y = 452 + 56 * row
+        text(118, y + 16, NAMES[mode], anchor="end")
+        bar(130, y, 22, mode, solved(load_code()[0], mode), True)
+    return ('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1110 654" width="1110" '
+            'height="654" font-family="Inter, Segoe UI, Helvetica, Arial, sans-serif" '
             'role="img" aria-label="Share of right answers by mode and test set">\n'
-            '<rect width="1110" height="476" fill="#ffffff"/>\n' + "\n".join(out) + "\n</svg>\n")
+            '<rect width="1110" height="654" fill="#ffffff"/>\n' + "\n".join(out) + "\n</svg>\n")
 
 
 CHART = BENCH.parent / "docs/figures/benchmark-scores.svg"

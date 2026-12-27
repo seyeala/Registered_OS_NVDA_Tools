@@ -16,6 +16,11 @@ Small Python projects with faults and a request, judged by tests the agent never
 - **Tasks** whose names end in `-p` are practice. [`AUTHORS.md`](AUTHORS.md) has the rules they were
   written by.
 
+**Result** (2026-12-26, 3 tries of each of the 20 tasks, by the rules of [`FINAL.md`](FINAL.md)):
+`standard` 9 of 60, `verify` 9, `ultra-twice` 19. `ultra-twice` is better than `standard` by 17 points
+(95% interval 3 to 30); `verify` is not shown to be. Tables and limits are in the
+[report](../results/README.md#coding-tasks).
+
 To run one mode (needs a key, Docker and the image `python:3.12-slim`):
 
     export BENCH_CODE_STORE=/tmp/code-store PYTHONPATH=bench/code

@@ -1,7 +1,7 @@
 # Benchmark report: `standard`, `pro`, `ultra` and `ultra-twice`
 
-What was tested from 2026-12-22 to 25, what came out, and how to do it again. The answers of the 815
-runs reported here are saved, so every table can be rebuilt without a model or a key. Runs that were
+What was tested from 2026-12-22 to 26, what came out, and how to do it again. The answers of 815
+runs and the scores of 197 coding runs are saved, so every table can be rebuilt without a model or a key. Runs that were
 left out are listed under [Limits](#limits).
 
 ## In short
@@ -20,6 +20,11 @@ left out are listed under [Limits](#limits).
   better: +20 points, 95% interval +7 to +33. It used twice the tokens and 1.7 times the time.
 - So `ultra` is the best mode measured for long lookups. On the general set `ultra-twice` beat `standard`,
   but `ultra` has not run there, so which of the two is better on such tasks is not known.
+- On 20 coding tasks, 3 runs each, `ultra-twice` solved 19 of 60 and `standard` 9. By the rule written
+  down before the runs it is better: +17 points, 95% interval +3 to +30, for 2.8 times the tokens of a
+  finished run. `verify`, one agent whose work is tested and looked over by a second one, solved 9, as
+  many as `standard` for as many tokens as `ultra-twice`. That `ultra-twice` is better than `verify` is
+  not shown (-2 to +33).
 - All of this is one model.
 
 ## What was tested
@@ -34,6 +39,7 @@ the same model and tools?
 | `ultra@1` | A planner lists the lookups, the agent works, code checks that each planned kind of lookup was made often enough and that lists which declare more pages were read to the end, and a reviewer runs only when something was flagged ([ADR-0012](../../docs/adr/0012-ultra-mode.md)). |
 | `ultra` with its vote | All of `ultra` again from the start until two runs agree, three runs at most. |
 | `ultra-twice@1` | One agent solves the task twice, separately. The same answer twice is the result; otherwise a third run gets both solutions and goes back to the source for the parts that differ ([ADR-0017](../../docs/adr/0017-solve-twice.md)). |
+| `verify@1` (coding only) | One agent works; the project's own tests must pass, then a second agent looks for faults. What they find goes back, twice at most. |
 
 | Set | Questions | Runs of each | Purpose |
 |---|---|---|---|
@@ -43,11 +49,18 @@ the same model and tools?
 | `hard` | 20, `bench/hard/tasks_hard.yaml` | 5 | The main comparison |
 | `vote` | 3, `bench/hard/tasks_missed.yaml` | 5 | The questions `ultra` missed at least once in `hard`, with its vote on |
 | `general` | 20: `bench/mixed/tasks_mixed.yaml` and 5 of `bench/web/tasks_web.yaml` | 3 | `ultra-twice` against `standard` on different kinds of work |
+| `code` | 20, `bench/code/tasks_code.yaml` | 3 | `verify` and `ultra-twice` against `standard` on coding |
+| `code-repeat` | the 17 runs of `code` that reached the time limit | 1 | What the limit cost |
 
 The `general` set has long texts that hold every fact (`records`, `policy`), logic (`proof`), and
 tables to be found on the open web (`formula1`, `goals`). Its rules were fixed before it ran, in
 [`FINAL.md`](../mixed/FINAL.md). Its agent has web search, opening pages and a Python sandbox
 (`bench/web/config`).
+
+The `code` set has small Python projects with faults and a request. A run counts only if every hidden
+test and every test of the project passes. Its rules were fixed before it ran, in
+[`FINAL.md`](../code/FINAL.md); the tools and the scoring are described in
+[`bench/code`](../code/README.md).
 
 A hard question looks like this (`weight-2`, right answer 53.65):
 
@@ -227,6 +240,47 @@ per run; `before` and `after` refer to the reviewer fix, which does not touch `s
 | goals-1 | 3/3 |  | 3/3 |  |
 | goals-2 | 3/3 |  | 2/3 | 221 |
 
+### Coding tasks
+
+| Mode | Solved | 95% interval | Reached the time limit | Solved, with those repeated | Tokens of a finished run | Requests |
+| --- | --- | --- | --- | --- | --- | --- |
+| `standard@1` | 9/60 | 8 to 26% | 1 | 9/60 | 677,991 | 17.7 |
+| `verify@1` | 9/60 | 8 to 26% | 6 | 10/60 | 1,927,813 | 43.8 |
+| `ultra-twice@1` | 19/60 | 21 to 44% | 10 | 21/60 | 1,882,572 | 49.0 |
+
+### Coding tasks, modes compared
+
+| Coding tasks | Difference | 95% interval, drawn by task | With repeats | 95% interval |
+| --- | --- | --- | --- | --- |
+| `ultra-twice@1` against `standard@1` | +16.7 points | +3.3 to +30.0 | +20.0 points | +5.0 to +33.3 |
+| `verify@1` against `standard@1` | +0.0 points | -8.3 to +8.3 | +1.7 points | -6.7 to +10.0 |
+| `ultra-twice@1` against `verify@1` | +16.7 points | -1.7 to +33.3 | +18.3 points | -1.7 to +36.7 |
+
+### Coding tasks, by task
+
+| Task | `standard@1` | `verify@1` | `ultra-twice@1` | `standard@1`, with repeats | `verify@1`, with repeats | `ultra-twice@1`, with repeats |
+| --- | --- | --- | --- | --- | --- | --- |
+| cache | 0/3 | 1/3 | 1/3 | 0/3 | 1/3 | 1/3 |
+| config | 0/3 | 0/3 | 0/3 | 0/3 | 0/3 | 1/3 |
+| csvtool | 1/3 | 0/3 | 2/3 | 1/3 | 0/3 | 3/3 |
+| diffmerge | 0/3 | 0/3 | 0/3 | 0/3 | 0/3 | 0/3 |
+| events | 0/3 | 0/3 | 2/3 | 0/3 | 0/3 | 2/3 |
+| grid | 0/3 | 0/3 | 0/3 | 0/3 | 0/3 | 0/3 |
+| inventory | 1/3 | 1/3 | 0/3 | 1/3 | 1/3 | 0/3 |
+| layout | 0/3 | 0/3 | 0/3 | 0/3 | 0/3 | 0/3 |
+| ledger | 0/3 | 0/3 | 1/3 | 0/3 | 0/3 | 1/3 |
+| loans | 2/3 | 3/3 | 0/3 | 2/3 | 3/3 | 0/3 |
+| parser | 0/3 | 0/3 | 0/3 | 0/3 | 1/3 | 0/3 |
+| permissions | 0/3 | 0/3 | 0/3 | 0/3 | 0/3 | 0/3 |
+| queue | 0/3 | 0/3 | 2/3 | 0/3 | 0/3 | 2/3 |
+| routes | 0/3 | 0/3 | 1/3 | 0/3 | 0/3 | 1/3 |
+| schedule | 0/3 | 0/3 | 1/3 | 0/3 | 0/3 | 1/3 |
+| template | 0/3 | 0/3 | 1/3 | 0/3 | 0/3 | 1/3 |
+| textdoc | 2/3 | 1/3 | 2/3 | 2/3 | 1/3 | 2/3 |
+| tickets | 1/3 | 1/3 | 2/3 | 1/3 | 1/3 | 2/3 |
+| versions | 2/3 | 1/3 | 3/3 | 2/3 | 1/3 | 3/3 |
+| workflow | 0/3 | 1/3 | 1/3 | 0/3 | 1/3 | 1/3 |
+
 <!-- report.py: end -->
 
 ## How to read them
@@ -250,6 +304,11 @@ per run; `before` and `after` refer to the reviewer fix, which does not touch `s
   gave 3035.54. In the other 36 the third run brought the right answers from 20 to 30. Five times it found
   an answer that neither solution had, and twice it lost a right one. `ultra` made fewer of
   these mistakes; its check that every lookup was made may be why, but its parts were not tested alone.
+- **Coding.** The interval is drawn by task, as for the general set. `ultra-twice` did better than
+  `standard` on 11 of the 20 tasks and worse on 2: `loans`, where it solved none of 3 and the others
+  5 of 6 between them, and `inventory`. In the planned runs no mode
+  solved `config`, `diffmerge`, `grid`, `layout`, `parser` or `permissions`.
+  Three comparisons were made, and the lower end of the one that passed is only 3 points above zero.
 - **Settling against voting.** A vote of the three saved `standard` runs would have been right on 12 of
   the 20 questions and not sure on 7. `ultra-twice` was right in 50 of 60 runs with two or three runs
   each. So reading the source again where two solutions differ seems to give more than counting
@@ -278,7 +337,16 @@ per run; `before` and `after` refer to the reviewer fix, which does not touch `s
   on web tables. With those limits they would have been stopped, so the scores hold for the larger ones.
 - `general`: the questions of each kind come from one generator or one web page family. Five kinds are
   more than one, and still not every task.
-- One model. All sets but `general` are one kind of work: long lookups followed by arithmetic, which
+- `code`: 17 of the 180 runs reached the limit of 6 hours, 1 of `standard`, 6 of `verify` and 10 of
+  `ultra-twice`, much of it waiting for the shared endpoint. They count as wrong. Each was run once
+  more afterwards, with the endpoint less busy, and none reached the limit; 3 of the 17 were solved.
+  The scores with those repeats are given beside the planned ones and are not the main result, because
+  only the modes that are slow gain from them.
+- `code`: one run of `verify` (`config`, try 3) ended at the model's own limit for one answer and counts
+  as wrong. Tokens are means of the runs that finished; the time of a run was not saved.
+- `code`: the budgets were 5,000,000 tokens for `standard` and 15,000,000 for the other two. `pro` and
+  `ultra` did not run on it. The tasks were written by AI agents.
+- One model. All sets but `general` and `code` are one kind of work: long lookups followed by arithmetic, which
   `ultra` was designed for, with tools that only read.
 - One of the three paged lists tells the runtime that it has more pages (`more` in `tools.yaml`).
   Only `ultra` uses that, and its share of the gain was not measured.
@@ -345,6 +413,8 @@ Set `NVIDIA_API_KEY`, `NVIDIA_BASE_URL` (`https://integrate.api.nvidia.com/v1`) 
 
     uv run python bench/hard/score.py ultra.jsonl vote.jsonl
 
+For the coding tasks see [`bench/code`](../code/README.md).
+
 On Windows set `PYTHONPATH` as an environment variable first, and `BENCH_HARD_SEED=7` for the pilot
 only: with the wrong seed the questions are asked over other data and right answers count as wrong.
 
@@ -360,6 +430,7 @@ the same: the model's answers vary from run to run, and the hosted model may cha
 | `pilot`, `hard` | `d2baa39` |
 | `vote` | `820cbfe`, with `vote: auto` added to `bench/hard/config/modes/ultra.v1.yaml`; the questions are those of `tasks_missed.yaml`, saved in a later commit |
 | `hard`, `ultra-twice` | `b271015`, with the requests sent through a later `bench/pace.py` |
+| `code`, `code-repeat` | `3ae9c6b`, with all requests sent through `bench/pace.py --per-minute 25` |
 | `general` | `fb3bef3`, with all requests sent through `bench/pace.py --per-minute 18` |
 
 The vote therefore appears as `ultra@1` in the saved runs; `ultra-vote@1` is the same mode with
@@ -370,4 +441,6 @@ that line in it. All ran on Python 3.12 on Windows with the versions in `uv.lock
 `multistep.csv`, `hard.csv`, `hard-twice.csv`, `vote.csv` and `general.csv` have one row per run: `set`, `mode`, `task`, `run`,
 `state`, `last_line` (of the answer), `requests`, `tool_calls`, `input_tokens`, `output_tokens`,
 `seconds` and `error`. `vote.csv` and `hard-twice.csv` add `inner_answers`, the last line of each run behind the vote.
+`code.csv` has the verdict of the hidden tests instead of an answer: `right`, `reason` (the tests that
+failed) and `version`; its `seconds` are 0 because they were not saved.
 Three second runs finished too late to be saved and are shown as `(not saved)`.

@@ -10,9 +10,9 @@ Public planning and capability catalog for a modular, endpoint-agnostic and tool
 
 ### Benchmark results
 
-![Share of right answers. Hard set: Single 68%, Pro 73%, Ultra 95%, Ultra-twice 85%. General set: Single 63%, Ultra-twice 83%.](docs/figures/benchmark-scores.svg)
+![Share of right answers. Hard set: Single 68%, Pro 73%, Ultra 95%, Ultra-twice 85%. General set: Single 63%, Ultra-twice 83%. Coding: Single 15%, Single with a check 15%, Ultra-twice 32%.](docs/figures/benchmark-scores.svg)
 
-Each question ran five times, or three times in the general set, on NVIDIA Nemotron 3.5 Super VL 120B A12B. Tokens and elapsed time are averages per task, including all attempts for a vote. Times are approximate because runs shared a rate-limited endpoint.
+Each question ran five times, or three times in the general and coding sets, on NVIDIA Nemotron 3.5 Super VL 120B A12B. Tokens and elapsed time are averages per task, including all attempts for a vote. Times are approximate because runs shared a rate-limited endpoint.
 
 | Mode | Test set | Accuracy | Mean tokens | Mean time |
 | --- | --- | ---: | ---: | ---: |
@@ -24,10 +24,15 @@ Each question ran five times, or three times in the general set, on NVIDIA Nemot
 | Ultra with voting (`vote=auto`) | 3-question subset | 93.3% (14/15) | 102,331 | 428 s |
 | Single (`standard`) | 20 general questions | 63% (38/60) | 401,094 | 1,871 s |
 | Ultra-twice | 20 general questions | 83% (50/60) | 799,790 | 3,232 s |
+| Single (`standard`) | 20 coding tasks | 15% (9/60) | 677,991 | not saved |
+| Single + check (`verify`) | 20 coding tasks | 15% (9/60) | 1,927,813 | not saved |
+| Ultra-twice | 20 coding tasks | 32% (19/60) | 1,882,572 | not saved |
 
-**Compare modes only within one test set.** The hard questions are long lookups in one made-up database. The general questions are of five kinds: records, rules, logic, and two kinds of tables on the open web. Pro and Ultra have not run on the general ones.
+**Compare modes only within one test set.** The hard questions are long lookups in one made-up database. The general questions are of five kinds: records, rules, logic, and two kinds of tables on the open web. Pro and Ultra have not run on the general ones. A coding task is a small Python project to mend and extend, and counts only if every hidden test passes; Pro and Ultra have not run on these either.
 
-**Which mode for what.** For long lookups Ultra is best: 10 points above Ultra-twice (p = 0.03) for a quarter of the tokens. Ultra-twice beat Single on both sets: by 17 points on the hard one (p = 0.004) and by 20 on the general one (95% interval 7 to 33).
+**Which mode for what.** For long lookups Ultra is best: 10 points above Ultra-twice (p = 0.03) for a quarter of the tokens. Ultra-twice beat Single on all three sets: by 17 points on the hard one (p = 0.004), by 20 on the general one (95% interval 7 to 33) and by 17 on the coding tasks (3 to 30), there for almost three times the tokens.
+
+**On coding, solving twice helped and checking did not.** The checking step runs the project's tests and has a second agent look for faults; it scored the same as Single. Ultra-twice was ahead of it by 17 points, which is not shown to be more than chance (-2 to 33). Of the 180 tries 17 reached the limit of 6 hours, 10 of them Ultra-twice's, and count as wrong. Repeated once, they bring the scores to 9, 10 and 21 of 60.
 
 **The scores were measured with larger budgets than those in `config/`.** On the hard set 68 of Single's 100 runs, 4 of Pro's, none of Ultra's and 29 of Ultra-twice's used more than `config/` allows and would have been stopped there. The general set ran with 25 times the token budgets (5,000,000 tokens for Single, 15,000,000 for Ultra-twice). Of each mode's 60 runs, 16 used more than `config/` allows, almost all on web tables. For such tasks, raise the mode's budgets first.
 
@@ -49,7 +54,7 @@ All work packages of the [build plan](docs/BUILD_PLAN.md), WP0–WP17, are built
 - **Media tools.** `media.*` cuts and converts video and sound with ffmpeg, `graphics.*` builds, renders and checks 3D scenes with Blender from a description, and `workspace.status` asks the operator's agent workbench what works. An agent sees one folder and cannot run scripts in either program. An MCP entry can now offer single tools of a server (`only`). Off until an operator enables them ([ADR-0018](docs/adr/0018-media-tools.md)).
 - **Endpoints per role, and skills.** A mode can run each role on its own model endpoint, or let a task choose one from a list (`--set roles.reviewer.model_profile=PROVIDER/chat`). An agent can list skills, folders of instructions under `config/skills/` that it reads when needed. Both work in every mode ([ADR-0012](docs/adr/0012-ultra-mode.md)).
 - **Mode `ultra`.** `ultra@1` (proposed) plans the tool calls, lets code check that each was made and that paged lists were read to the end, sends the work back for what is missing, and calls a reviewer only when something was flagged. An answer that stays incomplete fails the task instead of being returned. In a benchmark of long lookup questions on one model it got 95 of 100 right, against 68 for `standard` and 73 for `pro`. Voting requires read-only tools and comparable answers. With `--set vote=auto`, Ultra starts a second run if the first made at least `vote_min_calls` tool calls (default 10). If the first two answers differ, Ultra runs the full workflow a third time. If no two answers agree, the task fails ([report](bench/results/README.md), [ADR-0012](docs/adr/0012-ultra-mode.md)).
-- **Mode `ultra-twice`.** `ultra-twice@1` (proposed) lets one agent solve a task twice, separately, and sends a third run back to the source for the parts that differ. On 20 questions of five kinds it got 50 of 60 right, against 38 for one agent, for twice the tokens. On the 20 hard lookup questions it got 85 of 100, against 68 for `standard` and 95 for `ultra` ([report](bench/results/README.md), [ADR-0017](docs/adr/0017-solve-twice.md)).
+- **Mode `ultra-twice`.** `ultra-twice@1` (proposed) lets one agent solve a task twice, separately, and sends a third run back to the source for the parts that differ. On 20 questions of five kinds it got 50 of 60 right, against 38 for one agent, for twice the tokens. On the 20 hard lookup questions it got 85 of 100, against 68 for `standard` and 95 for `ultra`, and on 20 coding tasks it solved 19 of 60, against 9 ([report](bench/results/README.md), [ADR-0017](docs/adr/0017-solve-twice.md)).
 - **Training data from `ultra`.** Beside each `ultra` task, one plain run of the same agent does the same question, and both are saved in full: tool calls, results and answers. `scripts/export_pairs.py` turns them into fine-tuning sets, keeping only pairs where a known answer or a vote says `ultra` is right. On by default; `--set pair=false` turns it off for a task ([ADR-0014](docs/adr/0014-recorded-pairs.md)).
 - **MCP server.** `agent-rt-mcp` offers the CLI's task operations as MCP tools: `agent_task.create`, `status`, `cancel`, `result` and `approve`.
 

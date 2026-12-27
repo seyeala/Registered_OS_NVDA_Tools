@@ -43,6 +43,16 @@ def test_every_planned_run_is_saved_once(report: ModuleType) -> None:
             assert {k[3] for k in keys if k[:3] == (name, mode, task)} == wanted
 
 
+def test_every_coding_run_is_saved_once(report: ModuleType) -> None:
+    planned, repeated = report.load_code()
+    keys = {(r["mode"], r["task"], r["run"]) for r in planned}
+    assert len(keys) == len(planned) == len(repeated) == 180
+    late = [r for r in planned if r["state"] == "timed_out"]
+    again = [r for r in repeated if r["set"] == "code-repeat"]
+    assert len(late) == len(again) == 17 and not any(r["state"] == "timed_out" for r in again)
+    assert [(r["mode"], r["task"]) for r in late] == [(r["mode"], r["task"]) for r in again]
+
+
 def test_the_vote_mode_is_ultra_with_a_vote() -> None:
     folder = ROOT / "bench/hard/config/modes"
     ultra, vote = (
