@@ -83,7 +83,7 @@ def test_a_scene_becomes_a_job_and_its_files(home: Path) -> None:
     assert first["args"][-2:] == again["args"][-2:] and first["args"][-2] == "--key"
     assert first["scene"]["things"][0]["color"] == "#ff0000" and first["scene"]["width"] == 320
     done = media.render_result(made["job_id"], 0)
-    assert done == {"state": "completed", "files": [f"renders/{made['job_id']}/scene.png"]}
+    assert done == {"state": "completed", "files": ["renders/job_aaaaaaaaaaaa/scene.png"]}
     assert (home / "media" / done["files"][0]).read_bytes() == b"picture"
     assert media.render_result(made["job_id"], 0) == done
 
@@ -119,6 +119,32 @@ def test_letters_keep_their_shape(size: tuple[float, float, float]) -> None:
     assert x <= size[0] + 1e-9 and y <= size[1] and z <= size[2] + 1e-9
     assert y <= z / 5 + 1e-9
     assert x == pytest.approx(size[0]) or z == pytest.approx(size[2])
+
+
+@pytest.mark.parametrize(
+    ("turn", "camera", "backwards"),
+    [((0, 0, 0), (2, -7, 4), False), ((0, 0, 0), (2, 7, 4), True), ((0, 0, 180), (2, 7, 4), False),
+     ((0, 0, 90), (7, 0, 1), False), ((0, 0, -90), (7, 0, 1), True),
+     ((-90, 0, 0), (0, -1, 9), False), ((90, 0, 0), (0, -1, 9), True)],
+)
+def test_text_seen_from_behind_is_named(
+    home: Path, turn: tuple[float, ...], camera: tuple[float, ...], backwards: bool
+) -> None:
+    sign = {"name": "sign", "shape": "text", "text": "Hi", "at": [0, 0, 1], "turn": turn}
+    scene = media.Scene.model_validate({"things": [BOX, sign], "camera_at": camera})
+    made = media.render_scene(CTX, scene)
+    assert ("sign" in made.get("warning", "")) is backwards
+    assert "crate" not in made.get("warning", "")
+
+
+def test_a_low_contrast_says_what_it_measures(home: Path) -> None:
+    rows = {"floor": {"picture_share": 0.7}, "cup": {"picture_share": 0.06}}
+    report = home / "report.json"
+    report.write_text(json.dumps({"objects": {"1": rows}}))
+    findings: dict[str, Any] = {"warnings": [{"code": "cropped"}, {"code": "low_contrast"}]}
+    media._explained(findings, report)
+    assert "fill about 6%" in findings["warnings"][1]["note"]
+    assert findings["warnings"][0] == {"code": "cropped"}
 
 
 def test_render_blend_passes_only_what_it_checked(home: Path) -> None:

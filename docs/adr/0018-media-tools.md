@@ -26,7 +26,8 @@ and addresses. And an MCP entry gives an agent every tool of its server.
    not render twice.
 4. **Feedback by measurement.** `check_picture` returns what the graphics service measures: how much of
    each object is in the picture, hidden or filling it, the light, and a video's black, frozen and jumping
-   frames. Things in a scene have names, so a warning says which one is cut off. `picture_views` shows the
+   frames. Things in a scene have names, so a warning says which one is cut off. `render_scene`
+   itself warns of text that the camera sees from behind. `picture_views` shows the
    scene from four sides for someone who can see.
 5. **`only` on an MCP entry** (a contract change) names the tools of the server that agents get. A name
    the server does not have is a configuration error. A stdio server's command may come from the

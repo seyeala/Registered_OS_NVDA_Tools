@@ -109,7 +109,7 @@ def main():
     x, y, z = spec["camera_to"]
     reach = max(math.dist(spec["camera_at"], spec["camera_to"]), 1.0)
     if spec["light"] == "studio":
-        for dx, dy, dz, power, size in ((-0.6, -0.7, 0.9, 14, 0.5), (0.8, -0.2, 0.6, 6, 0.4)):
+        for dx, dy, dz, power, size in ((-0.6, -0.7, 0.9, 20, 0.5), (0.8, -0.2, 0.6, 4, 0.4)):
             bpy.ops.object.light_add(
                 type="AREA", location=(x + dx * reach, y + dy * reach, z + dz * reach)
             )
@@ -129,6 +129,12 @@ def main():
     sky = next(n for n in world.node_tree.nodes if n.type == "BACKGROUND")
     sky.inputs["Color"].default_value = (*linear(spec["background"]), 1.0)
     sky.inputs["Strength"].default_value = 0.25 if spec["light"] == "evening" else 0.6
+    if spec["light"] == "studio":  # seen as bright, but it lights less, so that forms get shadows
+        nodes, links = world.node_tree.nodes, world.node_tree.links
+        ray, strength = nodes.new("ShaderNodeLightPath"), nodes.new("ShaderNodeMapRange")
+        strength.inputs["To Min"].default_value, strength.inputs["To Max"].default_value = 0.25, 0.6
+        links.new(ray.outputs["Is Camera Ray"], strength.inputs["Value"])
+        links.new(strength.outputs["Result"], sky.inputs["Strength"])
     scene.world = world
 
     bpy.ops.object.camera_add(location=spec["camera_at"])

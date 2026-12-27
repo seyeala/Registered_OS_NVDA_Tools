@@ -23,6 +23,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import math
 import os
 import re
 import shlex
@@ -55,6 +56,7 @@ MAX_WAIT = 1800  # for a job; every further question sends the agent's whole con
 MAX_SECONDS_OUT = 3600  # length of a converted file
 VIDEO = {".mp4", ".mov", ".mkv", ".webm", ".avi", ".gif"}
 CHECKED = {".mp4", ".mov", ".mkv", ".webm", ".avi"}  # videos the service can measure
+SHORT = 16  # signs of a job id that name its folder: agents mix up long ones
 MAX_OBJECTS = 80  # whose measurements an answer holds
 SOUND = {".mp3", ".wav", ".flac", ".ogg", ".m4a"}
 PICTURE = {".png", ".jpg", ".jpeg", ".webp"}
@@ -305,6 +307,22 @@ def _key(ctx: RunContext[Any]) -> str:
     return hashlib.sha256(f"{ctx.run_id}/{ctx.tool_call_id}".encode()).hexdigest()[:32]
 
 
+def _backwards(scene: Scene) -> list[str]:
+    """The texts whose back is turned to the camera, which shows them mirrored."""
+    names = []
+    for thing in scene.things:
+        if thing.shape != "text":
+            continue
+        a, b, c = (math.radians(angle) for angle in thing.turn)
+        # Where its front, (0, -1, 0), points after the turns about x, y and z, in this order.
+        x, y, z = -math.sin(a) * math.sin(b), -math.cos(a), -math.sin(a) * math.cos(b)
+        x, y = x * math.cos(c) - y * math.sin(c), x * math.sin(c) + y * math.cos(c)
+        way = [eye - at for eye, at in zip(scene.camera_at, thing.at, strict=True)]
+        if x * way[0] + y * way[1] + z * way[2] < 0:
+            names.append(thing.name)
+    return names
+
+
 def render_scene(
     ctx: RunContext[Any],
     scene: Scene,
@@ -314,7 +332,8 @@ def render_scene(
 ) -> dict[str, Any]:
     """Build a 3D scene and render a picture of it, with Blender. Returns a job id at once; get the
     files with render_result: scene.png, the picture, and scene.blend, which check_picture can
-    measure and render_blend can render again in another size or as an animation.
+    measure and render_blend can render again in another size or as an animation. A warning names
+    text that the camera sees from behind, which no check of the picture finds.
 
     Args:
         scene: What is in the scene, and how it is lit and seen.
@@ -328,7 +347,13 @@ def render_scene(
         data.write_text(json.dumps(text), encoding="utf-8")
         answer = _service("run-script", "--file", str(SCRIPT), "--input", str(data),
                           "--key", _key(ctx))
-    return {"job_id": answer["job_id"], "state": answer["state"]}
+    out = {"job_id": answer["job_id"], "state": answer["state"]}
+    if names := _backwards(scene):
+        out["warning"] = (
+            f"the camera sees this text from behind, so it reads backwards: {', '.join(names)}. "
+            "Turn it by 180 degrees about z or put the camera on its other side."
+        )
+    return out
 
 
 def render_blend(
@@ -451,12 +476,28 @@ def _measured(report: Path) -> dict[str, Any]:
     return out
 
 
+def _explained(findings: dict[str, Any], report: Path) -> None:
+    """Say with a low contrast what it measures: the whole picture, not the things in it."""
+    low = [w for w in findings.get("warnings") or [] if w.get("code") == "low_contrast"]
+    frames = json.loads(report.read_text(encoding="utf-8")).get("objects") or {}
+    if not low or not frames:
+        return
+    rows = next(iter(frames.values()))
+    share = sum(row.get("picture_share") or 0 for name, row in rows.items() if name != "floor")
+    for warning in low:
+        warning["note"] = (
+            f"This is of the whole picture, of which the objects without the floor fill about "
+            f"{min(share, 1):.0%}. Small objects before a plain background give a low value "
+            "however well they are lit: let them fill more of the picture, or say that it is harmless."
+        )
+
+
 def render_result(
     job_id: str, wait_seconds: Annotated[int, Field(ge=0, le=MAX_WAIT)] = 600
 ) -> dict[str, Any]:
     """The state of a render, check or views job and, once it is completed, its files, which are put
-    into the media folder under renders/<job id>. Jobs run one after another, so a queued one may
-    wait for those before it: give a long wait_seconds rather than ask often. A blocked or failed
+    into the media folder, in a folder of their own; use the paths under files. Jobs run one after
+    another, so a queued one may wait for those before it: give a long wait_seconds rather than ask often. A blocked or failed
     job never goes on; its error says why. A check also gives its findings: passed, the warnings,
     the light and each object's in_frame, hidden and picture_share as shares from 0 to 1 and its box
     in the picture as left, top, right, bottom from 0 to 1.
@@ -483,7 +524,8 @@ def render_result(
         lines = _service("job", "logs", "--id", job_id, "--lines", "15")["lines"]
         out["log"] = _hidden("\n".join(lines))[-2000:]
     if job["state"] == "completed":
-        folder = _root() / "renders" / job_id
+        short = job_id[:SHORT]
+        folder = _root() / "renders" / short
         folder.mkdir(parents=True, exist_ok=True)
         files = []
         answer = _service("job", "result", "--id", job_id)
@@ -495,8 +537,9 @@ def render_result(
                 part = folder / f".{name}.part"
                 shutil.copyfile(made["file"], part)
                 part.replace(folder / name)
-            files.append(f"renders/{job_id}/{name}")
+            files.append(f"renders/{short}/{name}")
             if job.get("kind") == "check" and name == "report.json":
                 out["findings"] |= _measured(folder / name)
+                _explained(out["findings"], folder / name)
         out["files"] = sorted(files)
     return out

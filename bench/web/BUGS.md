@@ -6,6 +6,10 @@ in the code or a prompt caused them.
 
 | Seen in | What went wrong | Status | Test in `tests/unit/test_data_check.py` |
 |---|---|---|---|
+| 3D runs | The check for low contrast measures the whole picture, so a small model before a plain background always fails it. A `pro` try rendered six times to mend it and ran out of tokens. | Fixed: the finding says what it measures and how much of the picture the objects fill. | `test_a_low_contrast_says_what_it_measures` in `tests/unit/test_media_tools.py` |
+| 3D runs | The default light was so even that a plain scene failed the contrast check (0.15 of the 0.2 it asks for). | Fixed: a stronger main light and less light from the sky. | none, measured in Blender |
+| 3D runs | Titles seen from behind read backwards in three of nine tries, and no check said so. | Fixed: `render_scene` names such text at once. | `test_text_seen_from_behind_is_named` in `tests/unit/test_media_tools.py` |
+| 3D runs | A folder named after a whole job id, 36 signs, was copied wrongly into a report. | Fixed: 16 signs. | `test_a_scene_becomes_a_job_and_its_files` in `tests/unit/test_media_tools.py` |
 | 3D runs | `media/still.png` for a file in the media folder was answered with "there is no file". The reviewer of an `ultra` try took this as a missing file and turned down finished work. | Fixed: `media/` in front means the media folder itself, unless it holds a folder of that name. | `test_the_folders_own_name_may_stand_in_front` in `tests/unit/test_media_tools.py` |
 | 3D runs | A render that waited, or that a full disk had stopped, was reported as `queued` or `blocked` without a reason. The agents asked again and again, up to 48 times, each time with the whole conversation, until two tries were out of tokens. | Fixed: `render_result` gives the reason and can wait 30 minutes in one call. | `test_a_blocked_job_says_why` in `tests/unit/test_media_tools.py` |
 | 3D runs | 3D text was stretched to any size asked for, so labels became blocks nobody could read. | Fixed: letters keep their shape. | `test_letters_keep_their_shape` in `tests/unit/test_media_tools.py` |
