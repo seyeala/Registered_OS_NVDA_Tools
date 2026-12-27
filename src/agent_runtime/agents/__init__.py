@@ -13,6 +13,7 @@ from pydantic_ai import Agent, StructuredDict
 
 from agent_runtime import models, tools
 from agent_runtime.agents import context, telemetry
+from agent_runtime.agents.arguments import ReadJsonText
 from agent_runtime.contracts import (
     AgentDef,
     ConfigError,
@@ -60,7 +61,11 @@ def build(
             context.notes_toolset(),
         ],
         # Masking first: the durability capabilities then see the history that is sent.
-        capabilities=[context.process_history(), *engine.durability_capabilities()],
+        capabilities=[
+            context.process_history(),
+            ReadJsonText(),
+            *engine.durability_capabilities(),
+        ],
     )
     agent.instrument = telemetry.instrumentation()  # None: not instrumented
     return agent
