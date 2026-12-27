@@ -668,7 +668,8 @@ async def _attempt(
         if approved:
             return draft
         flagged = True
-        reasons = {}  # the reviewer did not accept them as they stand
+        # The reasons stay: the rejection may be about something else, and the next review sees
+        # them again.
         problems = f"- the reviewer rejected the result: {feedback}"
         prompt = _again_prompt(
             task, plan, calls, draft, f"A reviewer rejected the previous result:\n{feedback}"

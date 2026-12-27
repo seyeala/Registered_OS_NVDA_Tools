@@ -165,6 +165,16 @@ async def test_a_lookup_declared_not_needed_goes_to_the_reviewer(
         await run(cfg, review="never")
 
 
+async def test_a_reason_outlasts_a_rejection_about_something_else(
+    cfg: RuntimeConfig, script: Script
+) -> None:
+    script.plan.append(("rate", "convert to USD if needed"))
+    script.turns = [[P1], [P2], "5 USD", "NOT NEEDED P2: already in USD\n5 USD, at length", "5 USD"]
+    script.verdicts = ["REVISE: too long", "APPROVE"]
+    assert await run(cfg) == "5 USD"
+    assert "(reason given: already in USD)" in script.asked["reviewer"][1]  # it decides again
+
+
 async def test_a_standing_rejection_fails_the_task(cfg: RuntimeConfig, script: Script) -> None:
     script.turns, script.verdicts = [[P1], [P2], "a", "b"], ["REVISE: wrong", "REVISE: still"]
     with pytest.raises(NotVerified, match="the reviewer rejected the result: still"):
