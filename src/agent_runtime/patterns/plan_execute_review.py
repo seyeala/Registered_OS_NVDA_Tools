@@ -17,6 +17,9 @@ A value above ``roles.reviewer.max_rounds`` is a ConfigError, raised when the ta
 Without ``max_rounds`` only the task's usage limits bound the loop. The final draft is
 returned whether or not it was approved.
 
+When the task's budget runs low the executor hands in what it has (``run_agent(hand_in=True)``,
+ADR-0016). When it ends during a review or a revision, the latest finished draft is the result.
+
 The reviewer also gets the tool calls the executor made for this and earlier drafts, with their
 results, so it can check the draft's facts without tools of its own. Long results are cut to
 ``MAX_RESULT_CHARS`` and only the latest ``MAX_EVIDENCE_CHARS`` of calls are kept
@@ -38,6 +41,8 @@ from __future__ import annotations
 import json
 from collections.abc import Sequence
 from typing import Any
+
+from pydantic_ai import UsageLimitExceeded
 
 from agent_runtime.contracts import AgentFactory, ConfigError, ResolvedRun
 from agent_runtime.patterns import register, role_agent, run_agent
@@ -169,14 +174,19 @@ async def plan_execute_review(run: ResolvedRun, agent_for: AgentFactory) -> str:
 
     plan = await run_agent(planner, run.input, role="planner")
     work: list[Any] = []  # the executor's messages, over every draft
-    draft = await run_agent(executor, _execute_prompt(run.input, plan), messages=work)
-    approved, feedback = await _review(reviewer, run.input, draft, work)
-    revisions = 0
-    while not approved and revisions < rounds:
-        prompt = _revise_prompt(run.input, plan, draft, feedback)
-        draft = await run_agent(executor, prompt, messages=work)
-        revisions += 1
+    draft = await run_agent(
+        executor, _execute_prompt(run.input, plan), messages=work, hand_in=True
+    )
+    try:
         approved, feedback = await _review(reviewer, run.input, draft, work)
+        revisions = 0
+        while not approved and revisions < rounds:
+            prompt = _revise_prompt(run.input, plan, draft, feedback)
+            draft = await run_agent(executor, prompt, messages=work, hand_in=True)
+            revisions += 1
+            approved, feedback = await _review(reviewer, run.input, draft, work)
+    except UsageLimitExceeded:
+        pass  # the budget ended while the draft was judged or revised: it is still the result
     return draft
 
 

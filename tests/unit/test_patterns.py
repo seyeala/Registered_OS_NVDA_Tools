@@ -189,10 +189,35 @@ async def test_bad_max_rounds(cfg: RuntimeConfig, agent_for: AgentFactory, bad: 
 async def test_child_agents_share_task_limits(
     cfg: RuntimeConfig, agent_for: AgentFactory, calls: list[str]
 ) -> None:
-    # Each child makes one request, so only a shared limit can stop the fourth one.
-    with pytest.raises(UsageLimitExceeded):
-        await run(cfg, agent_for, usage_limits=UsageLimits(request_limit=3))
+    # Each child makes one request, so only a shared limit can stop the fourth one. The draft that
+    # is there by then is the result.
+    output, usage = await run(cfg, agent_for, usage_limits=UsageLimits(request_limit=3))
+    assert output == "draft v1" and usage["requests"] == 3
     assert calls == ["planner", "writer", "picky"]
+    calls.clear()
+    with pytest.raises(UsageLimitExceeded, match="request_limit of 1"):  # no draft yet
+        await run(cfg, agent_for, usage_limits=UsageLimits(request_limit=1))
+    assert calls == ["planner"]
+
+
+async def test_pro_hands_in_what_it_has_when_its_budget_runs_low(
+    cfg: RuntimeConfig, agent_for: AgentFactory, calls: list[str]
+) -> None:
+    def busy(messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
+        last = messages[-1].parts[-1]
+        if getattr(last, "content", None) == patterns.HAND_IN:
+            return ModelResponse(parts=[TextPart("what I have")])
+        return ModelResponse(parts=[ToolCallPart("look", {})])
+
+    worker: Agent[None, str] = Agent(FunctionModel(busy), name="busy")
+    worker.tool_plain(lambda: "a fact", name="look")
+
+    def team(ref: str) -> Any:
+        return worker if ref == "demo.assistant" else agent_for(ref)
+
+    output, usage = await run(cfg, team, usage_limits=UsageLimits(request_limit=12))
+    assert output == "what I have" and usage["requests"] <= 12
+    assert calls[:2] == ["planner", "picky"]  # there was enough left for a review
 
 
 async def test_default_request_limit_caps_the_whole_task(
@@ -217,9 +242,12 @@ async def test_execute_applies_the_default_request_limit(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     monkeypatch.setattr(patterns, "DEFAULT_REQUEST_LIMIT", 4)
-    with pytest.raises(UsageLimitExceeded, match="request_limit of 4"):
-        await run(cfg, agent_for)  # pro.v1 needs 5 requests
+    output, usage = await run(cfg, agent_for)  # pro.v1 needs 5 requests
+    assert output == "draft v2" and usage["requests"] == 4
     assert calls == ["planner", "writer", "picky", "writer"]
+    monkeypatch.setattr(patterns, "DEFAULT_REQUEST_LIMIT", 1)
+    with pytest.raises(UsageLimitExceeded, match="request_limit of 1"):
+        await run(cfg, agent_for)
 
 
 async def test_run_agent_shares_usage_only_inside_a_task(agent_for: AgentFactory) -> None:

@@ -31,7 +31,9 @@ tries that answered, and no answer at all in 5 of 16. The causes were general:
    the tokens left and three requests. When the rest is used, the agent is asked once for the best
    result it can give from what it has. The task's limits do not change, and an answer that arrives after that mark
    counts. `plan_cover_verify` has the reviewer look at what was handed in. Used by the pattern
-   `single` and by the executor of `plan_cover_verify`.
+   `single` and by the executor of `plan_cover_verify`. Since 2026-12-27 also by the executor of
+   `plan_execute_review` (mode `pro`), which returns its latest finished draft when the budget ends
+   during a review or a revision; before, it failed with nothing.
 4. **A plan is not required.** `plan_cover_verify` asks a second time for a plan that cannot be read,
    then goes on without one, and has the reviewer look at the result.
 5. **Time for a request** is a setting of the provider (`timeout_s`). It has to be longer than the
