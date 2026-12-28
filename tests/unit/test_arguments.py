@@ -3,10 +3,10 @@
 from __future__ import annotations
 
 import json
-from typing import Any
+from typing import Annotated, Any, Literal
 
 import pytest
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 from pydantic_ai import Agent
 from pydantic_ai.messages import ModelMessage, ModelResponse, TextPart, ToolCallPart
 from pydantic_ai.models.function import AgentInfo, FunctionModel
@@ -82,6 +82,34 @@ async def test_what_may_be_text_stays_as_it_is() -> None:
 async def test_a_value_the_schema_refuses_is_still_refused() -> None:
     got, (told,) = await _call({"scene": '{"things": [{"size": 2}]}}'})
     assert got == [] and "name" in told and "Field required" in told
+
+
+@pytest.mark.parametrize("word", ["None", "none", "null"])
+async def test_the_word_none_leaves_an_argument_out(word: str) -> None:
+    seen: list[Any] = []
+
+    def model(messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
+        if len(messages) > 1:
+            return ModelResponse(parts=[TextPart(str(messages[-1].parts[0].content))])
+        sent = dict.fromkeys(("must", "name", "size", "kind", "note"), word)
+        return ModelResponse(parts=[ToolCallPart("show", sent)])
+
+    agent = Agent(FunctionModel(model), capabilities=[ReadJsonText()])
+
+    @agent.tool_plain
+    def show(
+        must: str | None,
+        name: Annotated[str, Field(pattern="^[a-z]{5,}$")] | None = None,
+        size: int | None = None,
+        kind: Literal["None", "none", "null", "some"] | None = None,
+        note: str = "",
+    ) -> str:
+        seen.append((must, name, size, kind, note))
+        return "shown"
+
+    assert (await agent.run("T")).output == "shown"
+    # It stays a word where a value has to be given, is a choice, or can only be text.
+    assert seen == [(word, None, None, word, word)]
 
 
 def test_every_agent_has_it(sample_config: RuntimeConfig, fake_engine: FakeEngine) -> None:

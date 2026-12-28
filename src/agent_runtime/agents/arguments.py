@@ -3,6 +3,8 @@
 Models do this most with long arguments: one bracket too many makes the whole value text. The
 schema's answer, "Input should be an object", then says nothing about the bracket, and the model
 looks for a limit that does not exist. Here the text is read, or the answer says where it breaks.
+
+They also write "None" for an argument they mean to leave out, and repeat it when it is refused.
 """
 
 from __future__ import annotations
@@ -15,12 +17,14 @@ from pydantic_ai.capabilities import AbstractCapability
 from pydantic_ai.messages import ToolCallPart
 from pydantic_ai.tools import ToolDefinition
 
+NOTHING = ("None", "none", "null")
 AROUND = 60  # characters shown before and after the place where the text breaks
 
 
 class ReadJsonText(AbstractCapability[Any]):
     """Before a tool's arguments are validated, replace JSON text by its value where the tool's
-    schema wants an object or a list and allows no text."""
+    schema wants an object or a list and allows no text, and the word None by no value where
+    the argument may be left out."""
 
     async def before_tool_validate(
         self,
@@ -39,12 +43,21 @@ class ReadJsonText(AbstractCapability[Any]):
         if not isinstance(values, dict):
             return args
         schema = tool_def.parameters_json_schema
+        parts = schema.get("properties", {})
         read = {
             name: _value(name, value)
             for name, value in values.items()
             if isinstance(value, str)
             and value.lstrip()[:1] in ("{", "[")
-            and _wants_structure(schema.get("properties", {}).get(name), schema)
+            and _wants_structure(parts.get(name), schema)
+        }
+        read |= {
+            name: None
+            for name, value in values.items()
+            if value in NOTHING
+            and name not in schema.get("required", [])
+            and "null" in _kinds(parts.get(name), schema, 0)
+            and not _names(parts.get(name), value)
         }
         return {**values, **read} if read else args
 
@@ -52,6 +65,12 @@ class ReadJsonText(AbstractCapability[Any]):
 def _wants_structure(part: Any, schema: dict[str, Any]) -> bool:
     kinds = _kinds(part, schema, 0)
     return bool(kinds & {"object", "array"}) and not kinds & {"string", "any"}
+
+
+def _names(part: Any, word: str) -> bool:
+    """Whether ``word`` is one of the fixed choices ``part`` lists, so that it means itself."""
+    options = [part, *(part.get("anyOf") or part.get("oneOf") or [])]
+    return any(word in o.get("enum", []) or word == o.get("const") for o in options)
 
 
 def _kinds(part: Any, schema: dict[str, Any], depth: int) -> set[str]:

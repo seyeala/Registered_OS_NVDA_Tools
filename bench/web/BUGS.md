@@ -6,6 +6,7 @@ in the code or a prompt caused them.
 
 | Seen in | What went wrong | Status | Test in `tests/unit/test_data_check.py` |
 |---|---|---|---|
+| FEM check on the PC, second round | An agent wrote "None" for an argument it meant to leave out, was refused, wrote it again and failed after six times. | Fixed for every tool: the word stands for no value where an argument may be left out. | `test_the_word_none_leaves_an_argument_out` in `tests/unit/test_arguments.py` |
 | FEM check on the PC | A question failed before its first request: three started at once, and the server of the status check needed more than the 5 seconds that the library allows a server to start, whatever `timeout_seconds` said. | Fixed for every MCP tool: `timeout_seconds` holds for the start too. | `test_an_mcp_server_may_take_its_timeout_to_start` in `tests/unit/test_tools.py` |
 | FEM check on the PC | Two agents needed 5 and 8 calls to find how a force is written; the example of the equation showed another kind of load. | Fixed: `fem_equations` gives the form of each kind of load. | `test_the_services_own_equations_are_offered` in `tests/unit/test_fem_tools.py` |
 | 3D runs | The check for low contrast measures the whole picture, so a small model before a plain background always fails it. A `pro` try rendered six times to mend it and ran out of tokens. | Fixed: the finding says what it measures and how much of the picture the objects fill. | `test_a_low_contrast_says_what_it_measures` in `tests/unit/test_media_tools.py` |
