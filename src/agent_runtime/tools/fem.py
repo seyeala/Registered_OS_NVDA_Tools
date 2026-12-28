@@ -28,6 +28,18 @@ SERVICE = {"env": "AGENT_RT_FEA", "name": "FEA"}
 CASE = "fea-case/1"
 MAX_STEPS = 30  # load steps whose numbers an answer holds; report.json has all
 
+# How a case writes each kind of load. The service refuses any other form.
+LOADS = {
+    "force": {"type": "force", "on": "xmax", "total": "[a number for each component]", "unit": "N"},
+    "prescribed": {
+        "type": "prescribed",
+        "on": "xmax",
+        "component": "one of the components",
+        "value": "a number",
+        "unit": "the unit of that component",
+    },
+}
+
 EquationId = Annotated[str, Field(pattern=r"^[a-z0-9]+(-[a-z0-9]+)*(@\d+\.\d+\.\d+)?$")]
 
 
@@ -68,6 +80,7 @@ def fem_equations(equation: EquationId | None = None) -> dict[str, Any]:
             "equation": {"id": contract["id"], "version": contract["version"]},
             **test["case"],
         },
+        "load_forms": [form for kind, form in LOADS.items() if kind in contract["loads"]],
         "notes": "supports and loads act on a side (xmin, xmax, ymin, ymax, zmin, zmax) or on "
         '{"between": [[low corner], [high corner]]} in mm. inputs: a list of names under '
         "materials, which replace the parameters they set. steps: load factors that rise to 1. "

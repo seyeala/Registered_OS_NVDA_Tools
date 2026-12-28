@@ -40,7 +40,7 @@ elif args[:2] == ["equation", "show"]:
     out = {"state": "verified", "source": "custom" if name == "mine" else "built-in",
            "folder": str(home), "receipt": {}, "contract": {
                "schema": "fea-equation/1", "id": name, "version": "1.0.0",
-               "not_covered": ["Radiation"], "tests": [
+               "not_covered": ["Radiation"], "loads": ["force"], "tests": [
                    {"name": "wall", "case": {"loads": []}, "expect": []}]}}
 elif args[:2] == ["input", "list"]:
     out = {"inputs": [{"input": "steel@1.0.0", "title": "Steel", "evidence": "assumed",
@@ -92,6 +92,7 @@ def test_the_services_own_equations_are_offered(home: Path) -> None:
     assert heat["not_covered"] == ["Radiation"] and "tests" not in heat
     assert [m["input"] for m in heat["materials"]] == ["steel@1.0.0"]
     assert heat["example"]["schema"] == fem.CASE and heat["example"]["equation"] == HEAT
+    assert heat["load_forms"] == [fem.LOADS["force"]]  # not the one the equation does not take
     assert str(home) not in json.dumps(heat)
 
 

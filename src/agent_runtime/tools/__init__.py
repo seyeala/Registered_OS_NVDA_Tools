@@ -405,6 +405,7 @@ def _mcp(entry: ToolEntry, checkpoint: Checkpoint) -> AbstractToolset[Any]:
     toolset: AbstractToolset[Any] = MCPToolset(
         client,
         id=entry.id,
+        init_timeout=entry.timeout_seconds,  # the default, 5 seconds, is short for a slow start
         read_timeout=entry.timeout_seconds,
         max_retries=entry.max_retries,
         process_tool_call=_mcp_tracer(entry),

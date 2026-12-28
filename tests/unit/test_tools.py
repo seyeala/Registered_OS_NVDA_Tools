@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import io
 import sys
+from typing import Any
 
 import pytest
 from fastmcp.client.transports import SSETransport, StreamableHttpTransport
@@ -13,7 +14,7 @@ from pydantic_ai.messages import ToolReturnPart
 from pydantic_ai.models.test import TestModel
 from pydantic_ai.toolsets import ApprovalRequiredToolset
 
-from agent_runtime import tools
+from agent_runtime import config, tools
 from agent_runtime.contracts import ConfigError, RuntimeConfig, ToolEntry
 from tests.conftest import FakeEngine
 
@@ -152,3 +153,11 @@ def test_mcp_transport_is_the_one_the_entry_names(
     assert type(built) is expected
     assert built.url == f"http://127.0.0.1:9{path}"
     assert built.auth is not None
+
+
+def test_an_mcp_server_may_take_its_timeout_to_start(monkeypatch: pytest.MonkeyPatch) -> None:
+    seen: dict[str, Any] = {}
+    monkeypatch.setattr(tools, "MCPToolset", lambda client, **kw: seen.update(kw))
+    entry = config.load("config").tools["demo.add"].model_copy(update={"timeout_seconds": 60})
+    tools._mcp(entry, lambda fn: fn)
+    assert seen["init_timeout"] == seen["read_timeout"] == 60
