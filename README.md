@@ -40,6 +40,25 @@ Each question ran five times, or three times in the general and coding sets, on 
 
 **Voting was tested only on the three questions Ultra missed at least once.** The two rows of the 3-question subset compare the original runs on those questions with a later voting test. In that test, the first attempt alone got 11/15 right, and voting raised the score to 14/15. See the [benchmark report and limitations](bench/results/README.md).
 
+### 3D tasks
+
+![Final pictures of the 12 runs: a DNA double helix, the Parthenon and the solar system, each made by Single, Pro, Ultra and Ultra-twice.](docs/figures/3d-tasks.jpg)
+
+Each mode built three 3D models with Blender: a DNA double helix, the Parthenon and the solar system. It had to look up the real measurements, compute the positions with Python, render a picture and a short animation, check them with the measuring tools and write a report. Each task ran once per mode, on 2026-12-27, with the same model as above.
+
+| Mode | DNA | Parthenon | Solar system | Mean tokens |
+| --- | --- | --- | --- | ---: |
+| Single (`standard`) | finished | finished, no animation | finished | 3.4 million |
+| Pro | finished | failed, out of tokens | finished | 4.5 million |
+| Ultra | work done, but marked failed by a bug | finished | finished | 4.7 million |
+| Ultra-twice | finished, animation from an earlier version | handed in unfinished | finished | 14.1 million |
+
+**No mode clearly won.** Ultra came closest to finishing all three with a picture and an animation. Pro's failed Parthenon run had made both too, but returned nothing. Pro made the best-looking solar system. Ultra-twice used about four times Single's tokens and was not better.
+
+**No model is fully right.** Ultra's Parthenon has no roof, and in Single's and Pro's the columns stand sideways to the steps. None of the DNA models is good. The agents worked from measurements and never saw their pictures, so such faults went unnoticed.
+
+**These are examples, not a score.** One run per task is too few to rank the modes, and the looks were judged by eye, not by a test. Budgets were raised to 6 million tokens a task, and 18 million for Ultra-twice. The runs also showed faults in this package, which are now fixed: Pro lost its work when its tokens ran out, Ultra failed finished work, and a bracket too many in a long scene got a misleading answer that cost Ultra-twice much of its Parthenon budget. The tasks have not been run again since ([list of faults](bench/web/BUGS.md)).
+
 ## Status
 
 All work packages of the [build plan](docs/BUILD_PLAN.md), WP0–WP17, are built: a Python package, `agent_runtime`, that runs agent tasks durably. A client submits a task and gets its id back at once; a separate worker runs it. If the worker is killed, a new worker resumes the task from its last completed step (`scripts/demo_kill_resume.sh`). Models, tools, agents, patterns and modes come from the files in `config/`. Everything listed here has offline tests that need no keys.
