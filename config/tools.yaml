@@ -196,6 +196,34 @@ tools:
     approval: never
     status: tested
 
+  # Finite elements on the worker's machine (ADR-0019). Off until an operator enables them: they need
+  # an FEA service that queues its jobs, and $AGENT_RT_MEDIA_ROOT, where the results go.
+  - id: fem.equations
+    kind: python
+    target: agent_runtime.tools.fem:fem_equations
+    effects: read
+    max_retries: 5
+    approval: never
+    status: tested
+
+  - id: fem.solve
+    kind: python
+    target: agent_runtime.tools.fem:fem_solve
+    effects: write
+    idempotency: keyed
+    max_retries: 5
+    approval: never
+    status: tested
+
+  - id: fem.result
+    kind: python
+    target: agent_runtime.tools.fem:fem_result
+    effects: write
+    idempotency: natural
+    max_retries: 5
+    approval: never
+    status: tested
+
   # What works right now on the operator's agent workbench: one tool of a large MCP server, whose
   # command is in the environment variable.
   - id: workspace.status

@@ -292,16 +292,17 @@ def _put(part: Path, made: Path, name: str) -> None:
 # -- Blender -----------------------------------------------------------------------------
 
 
-def _service(*args: str) -> dict[str, Any]:
-    done = _run([*_command(GRAPHICS_ENV), *args], ANSWER_SECONDS)
+def _service(*args: str, env: str = GRAPHICS_ENV, name: str = "graphics") -> dict[str, Any]:
+    """One answer of a job service: Blender's, or the one of ``tools/fem.py``, built alike."""
+    done = _run([*_command(env), *args], ANSWER_SECONDS)
     try:
         answer = json.loads(done.stdout)
     except ValueError as exc:
-        raise ToolFailed("the graphics service gave no answer that can be read") from exc
+        raise ToolFailed(f"the {name} service gave no answer that can be read") from exc
     if not answer.get("ok"):
         fault = answer.get("error") or {}
-        raise ToolFailed(f"graphics service: {fault.get('code')}: {_hidden(fault['message'])}"
-                         if fault.get("message") else "the graphics service refused")
+        raise ToolFailed(f"{name} service: {fault.get('code')}: {_hidden(fault['message'])}"
+                         if fault.get("message") else f"the {name} service refused")
     return answer
 
 
@@ -511,11 +512,28 @@ def render_result(
         job_id: As the tool that started the job gave it.
         wait_seconds: How long to wait for the job to finish, 1800 at most.
     """
+    job, out = _waited(job_id, wait_seconds)
+    if job["state"] == "completed":
+        answer = _service("job", "result", "--id", job_id)
+        out["files"] = _fetched(job_id, answer["artifacts"], "renders")
+        if job.get("kind") == "check":
+            out["findings"] = dict((answer.get("result") or {}).get("details") or {})
+            for path in out["files"]:
+                if path.endswith("/report.json"):
+                    out["findings"] |= _measured(_root() / path)
+                    _explained(out["findings"], _root() / path)
+    return out
+
+
+def _waited(
+    job_id: str, wait_seconds: int, **service: str
+) -> tuple[dict[str, Any], dict[str, Any]]:
+    """A job once it is over or the time is, and what to tell the agent of its state."""
     if not _JOB.fullmatch(job_id):
         raise ToolFailed(f"{job_id!r} is not a job id")
     until, pause = time.monotonic() + wait_seconds, 1.0
     while True:
-        job = _service("job", "status", "--id", job_id)["job"]
+        job = _service("job", "status", "--id", job_id, **service)["job"]
         if job["state"] not in ("queued", "running") or time.monotonic() >= until:
             break
         time.sleep(min(pause, max(until - time.monotonic(), 0)))
@@ -526,25 +544,22 @@ def render_result(
     if fault := job.get("error"):  # such as a full disk, which stops a job before it writes a log
         out["error"] = f"{fault.get('code')}: {_hidden(str(fault.get('message', '')))}"
     if job["state"] in ("failed", "blocked"):
-        lines = _service("job", "logs", "--id", job_id, "--lines", "15")["lines"]
+        lines = _service("job", "logs", "--id", job_id, "--lines", "15", **service)["lines"]
         out["log"] = _hidden("\n".join(lines))[-2000:]
-    if job["state"] == "completed":
-        short = job_id[:SHORT]
-        folder = _root() / "renders" / short
-        folder.mkdir(parents=True, exist_ok=True)
-        files = []
-        answer = _service("job", "result", "--id", job_id)
-        if job.get("kind") == "check":
-            out["findings"] = dict((answer.get("result") or {}).get("details") or {})
-        for made in answer["artifacts"]:
-            name = Path(made["name"]).name if made.get("name") else Path(made["file"]).name
-            if not (folder / name).exists():
-                part = folder / f".{name}.part"
-                shutil.copyfile(made["file"], part)
-                part.replace(folder / name)
-            files.append(f"renders/{short}/{name}")
-            if job.get("kind") == "check" and name == "report.json":
-                out["findings"] |= _measured(folder / name)
-                _explained(out["findings"], folder / name)
-        out["files"] = sorted(files)
-    return out
+    return job, out
+
+
+def _fetched(job_id: str, artifacts: list[dict[str, Any]], under: str) -> list[str]:
+    """Put a job's files into the media folder and return their paths in it."""
+    short = job_id[:SHORT]
+    folder = _root() / under / short
+    folder.mkdir(parents=True, exist_ok=True)
+    files = []
+    for made in artifacts:
+        name = Path(made["name"]).name if made.get("name") else Path(made["file"]).name
+        if not (folder / name).exists():
+            part = folder / f".{name}.part"
+            shutil.copyfile(made["file"], part)
+            part.replace(folder / name)
+        files.append(f"{under}/{short}/{name}")
+    return sorted(files)

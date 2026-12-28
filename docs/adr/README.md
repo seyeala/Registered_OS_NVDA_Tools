@@ -24,3 +24,4 @@ Each record has: **Status** (proposed, accepted, superseded), **Date**, **Contex
 | [0016](0016-programs-read-pages.md) | Programs read whole pages, and a task keeps what it has | Proposed |
 | [0017](0017-solve-twice.md) | Solve twice, settle what differs | Proposed |
 | [0018](0018-media-tools.md) | Pictures, video and sound, and single tools of an MCP server | Proposed |
+| [0019](0019-fem-tools.md) | Finite element analysis from registered equations | Proposed |
