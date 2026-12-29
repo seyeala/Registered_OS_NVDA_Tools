@@ -224,6 +224,17 @@ tools:
     approval: never
     status: tested
 
+  # Phononic bands (ADR-0020). Off until an operator enables it: it needs a Python that has numpy,
+  # scipy, gmsh and matplotlib, and $AGENT_RT_MEDIA_ROOT, where the results go.
+  - id: phononic.bands
+    kind: python
+    target: agent_runtime.tools.phononic:phononic_bands
+    effects: write
+    idempotency: natural
+    max_retries: 5
+    approval: never
+    status: tested
+
   # What works right now on the operator's agent workbench: one tool of a large MCP server, whose
   # command is in the environment variable.
   - id: workspace.status

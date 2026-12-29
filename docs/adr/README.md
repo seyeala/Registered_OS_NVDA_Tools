@@ -25,3 +25,4 @@ Each record has: **Status** (proposed, accepted, superseded), **Date**, **Contex
 | [0017](0017-solve-twice.md) | Solve twice, settle what differs | Proposed |
 | [0018](0018-media-tools.md) | Pictures, video and sound, and single tools of an MCP server | Proposed |
 | [0019](0019-fem-tools.md) | Finite element analysis from registered equations | Proposed |
+| [0020](0020-phononic-bands.md) | Phononic bands of a crystal of two materials | Proposed |
