@@ -6,6 +6,7 @@ in the code or a prompt caused them.
 
 | Seen in | What went wrong | Status | Test in `tests/unit/test_data_check.py` |
 |---|---|---|---|
+| plate with holes, a 2D phononic crystal in a 3D model | The agent set it up right but called it a 3D phononic crystal: the result did not name the kind. | Fixed: the result begins with the kind of crystal and the model. | `test_a_crystal_becomes_a_report_and_files` in `tests/unit/test_phononic_tool.py` |
 | first phononic question | The tool gave the modes as pictures and a data file only. The agent can open neither, so it guessed how the rod moves in the mode below the gap. | Fixed: each mode comes with numbers for it, and each gap with the modes at its edges. | `test_a_mode_is_told_in_numbers` in `tests/unit/test_bloch.py` |
 | FEM check on the PC, second round | An agent wrote "None" for an argument it meant to leave out, was refused, wrote it again and failed after six times. | Fixed for every tool: the word stands for no value where an argument may be left out. | `test_the_word_none_leaves_an_argument_out` in `tests/unit/test_arguments.py` |
 | FEM check on the PC | A question failed before its first request: three started at once, and the server of the status check needed more than the 5 seconds that the library allows a server to start, whatever `timeout_seconds` said. | Fixed for every MCP tool: `timeout_seconds` holds for the start too. | `test_an_mcp_server_may_take_its_timeout_to_start` in `tests/unit/test_tools.py` |

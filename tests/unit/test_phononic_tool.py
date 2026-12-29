@@ -56,6 +56,7 @@ def home(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
 def test_a_crystal_becomes_a_report_and_files(home: Path) -> None:
     made = phononic.phononic_bands(crystal())
     assert made["gaps_for_all_waves"] == [{"from_khz": 1}] and "case" not in made
+    assert made["kind"] == "a 2D phononic crystal, periodic along x and y, in a 2D model"
     picture, report = made["files"]
     assert (home / "media" / picture).read_text() == "bloch"
     case = json.loads((home / "media" / report).read_text())["case"]

@@ -183,4 +183,7 @@ def phononic_bands(
     report = json.loads((folder / "report.json").read_text(encoding="utf-8"))
     report.pop("case")
     names = sorted(p.name for p in folder.iterdir())
-    return {**report, "files": [f"phononic/{key[:12]}/{name}" for name in names]}
+    axes = " and ".join(crystal.periodic) if len(crystal.periodic) < 3 else "x, y and z"
+    kind = f"a {len(crystal.periodic)}D phononic crystal, periodic along {axes}"
+    files = [f"phononic/{key[:12]}/{name}" for name in names]
+    return {"kind": f"{kind}, in a {crystal.model} model", **report, "files": files}
