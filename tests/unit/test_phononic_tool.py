@@ -14,8 +14,11 @@ from pydantic_ai import ToolFailed
 from agent_runtime import config, tools
 from agent_runtime.tools import phononic
 
-EPOXY = {"name": "epoxy", "E_GPa": 4.35, "nu": 0.368, "density": 1180}
-STEEL = {"name": "steel", "E_GPa": 210, "nu": 0.3, "density": 7800}
+EPOXY = {"kind": "solid", "name": "epoxy", "E_GPa": 4.35, "nu": 0.368, "density": 1180}
+STEEL = {"kind": "solid", "name": "steel", "E_GPa": 210, "nu": 0.3, "density": 7800}
+WATER = {"kind": "fluid", "name": "water", "speed": 1480, "density": 1000}
+VOID = {"kind": "void"}
+BALLS = {"analysis": "3D", "cell_mm": [10, 10, 10], "shape": "sphere", "size_mm": [8, 8, 8]}
 
 STAND_IN = """
 import json, pathlib, sys
@@ -28,12 +31,12 @@ if case["bands"] == 13:
     sys.exit("RuntimeError: no luck in " + str(home / "media"))
 report = {"case": case, "gaps_for_all_waves": [{"from_khz": 1}]}
 (pathlib.Path(out) / "report.json").write_text(json.dumps(report))
-(pathlib.Path(out) / "bands.png").write_text(pathlib.Path(script).name)
+(pathlib.Path(out) / "bands.png").write_text(pathlib.Path(script).parent.name)
 """
 
 
 def crystal(**more: Any) -> phononic.Crystal:
-    plain = {"width_mm": 10, "shape": "circle", "size_mm": [8, 8]}
+    plain = {"analysis": "2D", "cell_mm": [10, 10], "shape": "circle", "size_mm": [8, 8]}
     return phononic.Crystal(**{**plain, "matrix": EPOXY, "inclusion": STEEL, **more})
 
 
@@ -52,9 +55,9 @@ def test_a_crystal_becomes_a_report_and_files(home: Path) -> None:
     made = phononic.phononic_bands(crystal())
     assert made["gaps_for_all_waves"] == [{"from_khz": 1}] and "case" not in made
     picture, report = made["files"]
-    assert (home / "media" / picture).read_text() == "phononic_solver.py"
+    assert (home / "media" / picture).read_text() == "bloch"
     case = json.loads((home / "media" / report).read_text())["case"]
-    assert case["height_mm"] == 10 and case["inclusion"]["density"] == 7800
+    assert case["cell_mm"] == [10, 10] and case["inclusion"]["density"] == 7800
     assert phononic.phononic_bands(crystal()) == made  # solved once
     assert phononic.phononic_bands(crystal(), 30)["files"] != made["files"]
     assert (home / "asked").read_text() == "xx"
@@ -75,9 +78,20 @@ def test_a_failure_is_said_and_leaves_nothing(home: Path) -> None:
         {"size_mm": [8, 6]},  # not a circle
         {"shape": "rectangle", "size_mm": [10, 10]},  # no matrix left
         {"shape": "rectangle", "size_mm": [12, 5]},
-        {"height_mm": 200},
+        {"cell_mm": [10, 200]},
         {"size_mm": [0.1, 0.1]},
         {"matrix": {**EPOXY, "nu": 0.5}},
+        {"matrix": VOID},
+        {"matrix": WATER, "inclusion": VOID},
+        {"shape": "rectangle", "size_mm": [5, 10], "inclusion": VOID},  # loose plates
+        {"analysis": "3D"},
+        {"shape": "sphere"},
+        {**BALLS, "cell_mm": [10, 10]},
+        {**BALLS, "size_mm": [8, 8, 6]},
+        {**BALLS, "size_mm": [10, 10, 10]},
+        {**BALLS, "shape": "cylinder", "size_mm": [10, 10, 5]},
+        {**BALLS, "shape": "box", "size_mm": [10, 10, 5], "inclusion": VOID},
+        {**BALLS, "cell_mm": [10, 10, 50]},
     ],
 )
 def test_a_crystal_that_cannot_be_is_refused(more: dict[str, Any]) -> None:
@@ -85,8 +99,23 @@ def test_a_crystal_that_cannot_be_is_refused(more: dict[str, Any]) -> None:
         crystal(**more)
 
 
-def test_layers_are_a_crystal() -> None:
-    assert crystal(shape="rectangle", size_mm=[5, 10]).size_mm == (5, 10)
+@pytest.mark.parametrize(
+    "more",
+    [
+        {"shape": "rectangle", "size_mm": [5, 10]},  # layers
+        {"matrix": WATER},
+        {"inclusion": WATER},
+        {"inclusion": VOID},
+        {"matrix": WATER, "inclusion": {**WATER, "name": "air", "speed": 343, "density": 1.2}},
+        BALLS,
+        {**BALLS, "matrix": WATER},
+        {**BALLS, "shape": "cylinder", "size_mm": [8, 8, 5], "cell_mm": [10, 10, 20]},
+        {**BALLS, "shape": "cylinder", "size_mm": [8, 8, 10], "inclusion": VOID},  # long holes
+        {**BALLS, "shape": "box", "size_mm": [10, 10, 5], "inclusion": WATER},
+    ],
+)
+def test_the_types_of_analysis(more: dict[str, Any]) -> None:
+    assert crystal(**more).model_dump()["cell_mm"]
 
 
 def test_it_is_registered_and_off() -> None:

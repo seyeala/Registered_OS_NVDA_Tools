@@ -1,6 +1,6 @@
 """Phononic bands on the worker's machine (ADR-0020).
 
-A Python tool (``kind: python``) that runs ``phononic_solver.py`` with an outside Python,
+A Python tool (``kind: python``) that runs the package ``bloch`` next to it with an outside Python,
 ``$AGENT_RT_PHONONIC_PYTHON``, one that has numpy, scipy, gmsh and matplotlib. Results go to
 ``$AGENT_RT_MEDIA_ROOT``.
 """
@@ -20,81 +20,134 @@ from pydantic_ai import ToolFailed
 
 from agent_runtime.tools import media
 
-__all__ = ["Crystal", "Material", "phononic_bands"]
+__all__ = ["Crystal", "Fluid", "Solid", "Void", "phononic_bands"]
 
 PYTHON_ENV = "AGENT_RT_PHONONIC_PYTHON"
-SOLVER = Path(__file__).with_name("phononic_solver.py")
-MAX_SECONDS = 1200
+SOLVER = Path(__file__).with_name("bloch") / "__main__.py"
+MAX_SECONDS = 1800
+SHAPES = {"2D": ("circle", "rectangle"), "3D": ("sphere", "cylinder", "box")}
+ROUND = {"circle": 2, "sphere": 3, "cylinder": 2}  # how many of the extents are the diameter
 
 Length = Annotated[float, Field(ge=1e-6, le=1e6)]
+Density = Annotated[float, Field(ge=0.01, le=30000, description="In kg/m3")]
 
 
-class Material(BaseModel):
-    """A linear elastic material."""
+class Solid(BaseModel):
+    """A linear elastic solid. It carries pressure and shear waves."""
 
     model_config = ConfigDict(extra="forbid")
 
+    kind: Literal["solid"]
     name: str = Field(max_length=60)
     E_GPa: float = Field(ge=1e-6, le=2000, description="Young's modulus in GPa")
     nu: float = Field(ge=0, le=0.49, description="Poisson ratio")
-    density: float = Field(ge=1, le=30000, description="In kg/m3")
+    density: Density
 
 
-class Crystal(BaseModel):
-    """A 2D crystal: a cell that repeats in x and y, with a rod in its middle that runs along z."""
+class Fluid(BaseModel):
+    """A liquid or gas at rest, without friction. It carries sound."""
 
     model_config = ConfigDict(extra="forbid")
 
-    width_mm: Length = Field(description="The cell along x: the distance between rods")
-    height_mm: Length | None = Field(default=None, description="The cell along y; null: as width")
-    shape: Literal["circle", "rectangle"] = Field(description="The cross-section of the rod")
-    size_mm: tuple[Length, Length] = Field(
-        description="The rod's extent along x and y; for a circle its diameter, twice. For layers "
-        "take a rectangle as high as the cell"
+    kind: Literal["fluid"]
+    name: str = Field(max_length=60)
+    speed: float = Field(ge=10, le=10000, description="Speed of sound in m/s")
+    density: Density
+
+
+class Void(BaseModel):
+    """Nothing: a hole in a solid."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    kind: Literal["void"]
+
+
+class Crystal(BaseModel):
+    """A cell that repeats along each axis, with an inclusion in its middle."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    analysis: Literal["2D", "3D"] = Field(
+        description="2D: the cell repeats in x and y, and all runs along z without end (rods, long "
+        "holes, layers). 3D: it repeats in x, y and z (balls, short rods, boxes); much slower"
     )
-    matrix: Material = Field(description="The material around the rod")
-    inclusion: Material = Field(description="The material of the rod")
+    cell_mm: list[Length] = Field(
+        min_length=2, max_length=3, description="The cell along x, y, and in 3D z"
+    )
+    shape: Literal["circle", "rectangle", "sphere", "cylinder", "box"] = Field(
+        description="The inclusion: circle or rectangle in 2D; sphere, cylinder (its axis along z) "
+        "or box in 3D"
+    )
+    size_mm: list[Length] = Field(
+        min_length=2,
+        max_length=3,
+        description="The extent of the inclusion along x, y, and in 3D z. A diameter is given for "
+        "each axis it lies on: circle [d, d], sphere [d, d, d], cylinder [d, d, height]. An extent "
+        "as large as the cell joins it to the next one: a rectangle or box can so be a layer",
+    )
+    matrix: Annotated[Solid | Fluid, Field(discriminator="kind")] = Field(
+        description="What is around the inclusion"
+    )
+    inclusion: Annotated[Solid | Fluid | Void, Field(discriminator="kind")] = Field(
+        description="What the inclusion is made of. A void needs a solid around it"
+    )
 
     @model_validator(mode="after")
     def _fits(self) -> Crystal:
-        cell = (self.width_mm, self.height_mm or self.width_mm)
-        if max(cell) > 10 * min(cell):
-            raise ValueError("one side of the cell may be 10 times the other at most")
-        if self.shape == "circle" and self.size_mm[0] != self.size_mm[1]:
-            raise ValueError("give the diameter of a circle twice in size_mm")
-        free = [c - s for c, s in zip(cell, self.size_mm, strict=True)]
-        layers = self.shape == "rectangle" and sorted(f == 0 for f in free) == [False, True]
-        if not layers and min(free) < 0.02 * min(cell) or max(free) < 0.02 * min(cell):
-            raise ValueError("the rod must leave 2 percent of the cell free, so that none touch")
-        if min(self.size_mm) < 0.02 * max(cell):
-            raise ValueError("the rod must be 2 percent of the cell or more")
+        dim = int(self.analysis[0])
+        cell, size = self.cell_mm, self.size_mm
+        shapes = SHAPES[self.analysis]
+        if self.shape not in shapes:
+            raise ValueError(f"a {self.analysis} shape is one of {', '.join(shapes)}")
+        if len(cell) != dim or len(size) != dim:
+            raise ValueError(f"a {self.analysis} crystal has {dim} numbers in cell_mm and size_mm")
+        if max(cell) > (10 if dim == 2 else 4) * min(cell):
+            raise ValueError(f"the cell is too long: one side may be {10 if dim == 2 else 4} times "
+                             "the other at most")  # fmt: skip
+        across = ROUND.get(self.shape, 1)
+        if len(set(size[:across])) != 1:
+            raise ValueError(f"give the diameter of a {self.shape} {across} times in size_mm")
+        free = [c - s for c, s in zip(cell, size, strict=True)]
+        least = 0.02 if dim == 2 else 0.05
+        joined = [i for i, f in enumerate(free) if f == 0]
+        if any(i < across for i in joined if self.shape in ROUND) or len(joined) == dim:
+            raise ValueError("the inclusion must not touch the next one here")
+        if any(f < least * min(cell) for i, f in enumerate(free) if i not in joined):
+            raise ValueError(f"leave {least:.0%} of the cell free between inclusions")
+        if min(size) < (0.02 if dim == 2 else 0.1) * max(cell):
+            raise ValueError("the inclusion is too small for the cell")
+        if self.inclusion.kind == "void":
+            if self.matrix.kind != "solid":
+                raise ValueError("a void needs a solid around it; for a bubble take air, a fluid")
+            if len(joined) == dim - 1:
+                raise ValueError("a layer of void leaves the solid in pieces")
         return self
 
 
 def phononic_bands(
     crystal: Crystal, bands: Annotated[int, Field(ge=4, le=60)] = 20
 ) -> dict[str, Any]:
-    """All sound and vibration waves of a 2D crystal of two materials, up to a number of bands:
-    the frequencies and mode shapes for each wave vector, from finite elements with periodic edges
-    and a phase shift. Returns the gaps in kHz where no wave passes in any direction, with the
-    modes at their edges, the modes at the corners of the zone, and files in the media folder:
-    bands.png, modes.png, report.json with all numbers, and modes.npz with the modes. A mode is
-    given in parts of 1: energy_in_rod is the part of its motion energy that is in the rod, the
-    rest is in the matrix; of the rod's part, rod_shifts is the rod moving as a whole and
-    rod_turns its turning about its axis; what is left of 1 is the rod changing shape. It says how
-    sure the numbers are under checks. It takes from half a minute to some minutes. Not covered:
-    damping, holes, fluids, 3D, and waves that run along the rods.
+    """All sound and vibration waves of a crystal of solids, fluids or holes, in 2D or 3D, up to a
+    number of bands: the frequencies and mode shapes for each wave vector, from finite elements with
+    periodic edges and a phase shift. Solids are elastic, and act with fluids where they meet.
+    Returns the gaps in kHz where no wave passes in any direction, with the modes at their edges,
+    the modes at the corners of the zone, and files in the media folder: bands.png, modes.png,
+    report.json with all numbers, and modes.npz with the modes. A mode is given in parts of 1:
+    energy_in_inclusion is the part of its motion energy that is in the inclusion, the rest is in
+    the matrix; of a solid inclusion's part, inclusion_shifts is its moving as a whole and
+    inclusion_turns its turning; what is left of 1 is its changing shape. It says how sure the
+    numbers are under checks. 2D takes up to a minute; 3D some minutes, so ask for 8 to 12 bands
+    first. Not covered: damping, flow, and in 2D waves that run along z (take a 3D cell for these).
 
     Args:
-        crystal: The cell and its two materials.
+        crystal: The type of analysis, the cell and what it is made of.
         bands: How many of the lowest frequencies to find for each wave vector.
     """
-    case = {
-        **crystal.model_dump(),
-        "height_mm": crystal.height_mm or crystal.width_mm,
-        "bands": bands,
-    }
-    code = hashlib.sha256(SOLVER.read_bytes()).hexdigest()
+    case = {**crystal.model_dump(), "bands": bands}
+    code = hashlib.sha256(
+        b"".join(p.read_bytes() for p in sorted(SOLVER.parent.glob("*.py")))
+    ).hexdigest()
     key = hashlib.sha256(json.dumps([case, code], sort_keys=True).encode()).hexdigest()
     shelf = media._root() / "phononic"
     folder = shelf / key[:12]

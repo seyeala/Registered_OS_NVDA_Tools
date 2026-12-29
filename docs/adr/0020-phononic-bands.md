@@ -1,4 +1,4 @@
-# ADR-0020: Phononic bands of a crystal of two materials
+# ADR-0020: Phononic bands of crystals, in 2D and 3D, of solids and fluids
 
 **Status:** Proposed
 **Date:** 2026-12-29
@@ -11,36 +11,48 @@ carries, and which frequencies it stops.
 
 ## Decision
 
-1. **One tool**, `phononic_bands` (`tools/phononic.py`, `kind: python`). A crystal is data: the cell, a
-   circle or rectangle in its middle, and two materials.
-2. **Its own solver**, `tools/phononic_solver.py`, shipped here and run by an outside Python
+1. **One tool**, `phononic_bands` (`tools/phononic.py`, `kind: python`), and the type of analysis is part
+   of its input. `analysis` is `2D` or `3D`. The matrix is a `solid` or a `fluid`; the inclusion is a
+   `solid`, a `fluid` or a `void`. So one call covers elastic crystals, sound in fluids, solids in
+   fluids and the reverse, and holes. A combination that makes no sense is refused with the reason.
+2. **Its own solver**, the package `tools/bloch/`, shipped here and run by an outside Python
    (`$AGENT_RT_PHONONIC_PYTHON`), as Blender runs `blender_scene.py`. The runtime gets no new
-   dependency.
-3. **The equation in the frequency domain:** K u = w² M u on one cell, with u(x + R) = exp(ik·R) u(x) on
-   its edges. The phase shift is put in exactly, by writing each edge node through its partner.
-4. **All modes up to the number asked for**, at each wave vector: on the lines between the corners of the
+   dependency. Its parts are `mesh`, `waves` (the equations), `crystal` (the zone) and `pictures`; a
+   new kind of medium belongs in `waves`, a new shape in `mesh`.
+3. **The equations in the frequency domain**, on one cell of quadratic triangles or tetrahedra. A solid
+   moves by u, a fluid has a pressure p, and they act on each other where they meet:
+   K_s u - w² M_s u = C p and K_f p - w² M_f p = w² C* u. Fluids have no friction.
+4. **Periodic edges with a phase shift:** u(x + R) = exp(ik·R) u(x), and p alike. It is put in exactly, by
+   writing each node of an edge through its partner.
+5. **All modes up to the number asked for**, at each wave vector: on the lines between the corners of the
    zone, and on a grid inside it, so that a gap is one for all directions. The modes below a frequency
-   are also counted by Sylvester's law; if the two disagree the job fails.
-5. **The mesh is refined** until a finer one changes no frequency by more than 0.3 percent, at two
-   corners of the zone. Past 40000 nodes it stops, and the result says so.
-6. **Modes are kept** for every wave vector on the path, up to 150 MB; beyond that evenly fewer, and
+   are also counted by Sylvester's law; if the two disagree the job fails. Solutions at frequency 0
+   that are no waves, as a solid that lies loose in a fluid, are counted but not reported.
+6. **The mesh is refined** until a finer one changes no frequency by more than 0.3 percent in 2D and 1
+   percent in 3D, at two corners of the zone. Past 40000 nodes, in 3D 6000, it stops, and the result
+   says so.
+7. **Modes are kept** for every wave vector on the path, up to 150 MB; beyond that evenly fewer, and
    always those of the corners. All frequencies are kept.
-7. The result's folder is named after the case, so that a repeated call returns the same files.
-
 8. **Modes are also told in numbers**, since most agents cannot see a picture: how much of the motion
-   energy is in the rod, and whether the rod shifts, turns or changes shape. Each gap comes with the
-   modes at its two edges.
+   energy is in the inclusion, and whether a solid one shifts, turns or changes shape. Each gap comes
+   with the modes at its two edges.
+9. The result's folder is named after the case, so that a repeated call returns the same files.
 
 It is off in `config/` until an operator enables it.
 
 ## Checks
 
-`tests/unit/test_phononic_solver.py`: one material against c|k+G|, layers against Rytov's exact
-relation, and the count of modes. These tests need the solver's packages and are skipped without them.
+`tests/unit/test_bloch.py`, in 2D and 3D: one medium against c|k+G|, layers of two solids and of a solid
+and a fluid against Rytov's exact relation, long rods in 3D against the same crystal in 2D, the phase
+shift on the edges, and the count of modes. These tests need the solver's packages and are skipped
+without them.
 
 ## Consequences
 
-- Covered: 2D, plane strain, waves across the rods, linear elastic, no damping, square and rectangular
-  cells. Not covered: waves with a part along the rods, holes, fluids, hexagonal cells, plates and 3D.
+- Covered: linear elastic solids, fluids without friction, holes; square, rectangular, cubic and
+  box-shaped cells; circle, rectangle, sphere, cylinder and box, one in each cell.
+- Not covered: damping, flow, hexagonal cells, plates with free faces, several inclusions in a cell,
+  piezoelectric or other coupled solids, and in 2D waves with a part along z (a 3D cell has them).
+- 3D takes minutes where 2D takes seconds.
 - A discretised cell has as many frequencies as free nodes, but only the lower ones are those of the
   crystal. So the tool takes a number of bands (60 at most), not "all".
