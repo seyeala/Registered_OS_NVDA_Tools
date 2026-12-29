@@ -176,6 +176,13 @@ class Cell:
         pairs = np.stack([2 * t, 2 * t + 1], 2).reshape(len(t), 12)
         self.stiff = (_assemble(plane, pairs, 2 * count), _assemble(along, t, count))
         self.mass = (sp.kron(m, sp.eye(2)).tocsr(), m)
+        inner = self.material == 1
+        rod = _assemble(mass[inner], t[inner], count)
+        centre = self.nodes - self.steps / 2
+        rigid = np.zeros((3, count, 3))  # the rod shifts along x or y, or turns
+        rigid[0, :, 0] = rigid[1, :, 1] = 1
+        rigid[2, :, 0], rigid[2, :, 1] = -centre[:, 1], centre[:, 0]
+        self.mass_of_rod, self.rigid = rod, rigid
         # A node on the right or upper edge is one on the left or lower edge, a step further.
         at = self.nodes / self.steps
         self.shift = (at > 1 - 1e-7).astype(int)
@@ -227,15 +234,37 @@ class Cell:
         frequency = np.sqrt(np.maximum(values, 0)) / (2 * np.pi)
         return frequency, modes, float((np.linalg.norm(left, axis=0) / scale).max())
 
+    def describe(self, modes: np.ndarray) -> np.ndarray:
+        """For each mode, parts of 1: the motion energy that is in the rod; and of the rod's own
+        energy, what is a shift of the whole rod, and what is a turn about its axis."""
+
+        def product(a: np.ndarray, b: np.ndarray, mass: sp.csr_matrix) -> complex:
+            return sum(np.vdot(a[:, i], mass @ b[:, i]) for i in range(3))
+
+        rows = []
+        along = np.zeros((len(self.nodes), 3))
+        along[:, 2] = 1
+        ways = [*self.rigid[:2], along, self.rigid[2]]
+        weights = [product(w, w, self.mass_of_rod).real for w in ways]
+        for mode in modes:
+            rod = product(mode, mode, self.mass_of_rod).real
+            part = [abs(product(w, mode, self.mass_of_rod)) ** 2 / size / max(rod, 1e-300)
+                    for w, size in zip(ways, weights, strict=True)]  # fmt: skip
+            whole = product(mode, mode, self.mass[ALONG]).real
+            rows.append((rod / whole, sum(part[:3]), part[3]))
+        return np.array(rows)
+
     def all_waves(self, k: np.ndarray, count: int) -> dict:
         """The ``count`` lowest of both families together."""
         found = [self.waves(k, family, count) for family in (IN_PLANE, ALONG)]
         frequency = np.concatenate([f for f, _, _ in found])
         order = np.argsort(frequency, kind="stable")[:count]
+        modes = np.concatenate([m for _, m, _ in found])[order]
         return {
             "frequency": frequency[order],
             "family": np.repeat([IN_PLANE, ALONG], count)[order],
-            "modes": np.concatenate([m for _, m, _ in found])[order].astype(np.complex64),
+            "rod": self.describe(modes),
+            "modes": modes.astype(np.complex64),
             "residual": max(r for _, _, r in found),
         }
 
@@ -291,6 +320,34 @@ def _one(job: tuple[np.ndarray, int, bool]) -> dict:
     return found
 
 
+def _wave(found: dict, band: int) -> dict:
+    """One mode in numbers, for a reader who cannot see the pictures."""
+    inside, shifts, turns = (round(float(x), 2) for x in found["rod"][band])
+    return {
+        "khz": round(float(found["frequency"][band]) / 1e3, 3),
+        "motion": FAMILIES[found["family"][band]],
+        "energy_in_rod": inside,
+        "rod_shifts": shifts,
+        "rod_turns": turns,
+    }
+
+
+def _with_edges(found: list[dict], at: np.ndarray, case: dict, rows: list[dict]) -> list[dict]:
+    """To each gap, the mode right below it and the one right above it, and where they are."""
+    bands = np.array([f["frequency"] for f in found])
+    edge = np.pi * 1e3 / np.array([case["width_mm"], case["height_mm"]])
+    out = []
+    for row in rows:
+        n = row["above_band"]
+        low, high = int(bands[:, n - 1].argmax()), int(bands[:, n].argmin())
+        sides = {
+            side: {"k_over_edge": [round(float(x), 3) for x in at[i] / edge], **_wave(found[i], b)}
+            for side, i, b in (("mode_below", low, n - 1), ("mode_above", high, n))
+        }
+        out.append({**row, **sides})
+    return out
+
+
 def solve(case: dict, workers: int = 4) -> dict:
     count, marks = case["bands"], corners(case)
     # Refine until a finer mesh no longer changes the frequencies at two corners of the zone.
@@ -334,13 +391,14 @@ def solve(case: dict, workers: int = 4) -> dict:
     report = {
         "waves_solved": int(everywhere.size),
         "wave_vectors": {"solved": len(found), "on_the_path": len(path), "modes_saved": len(kept)},
-        "gaps_for_all_waves": gaps(everywhere),
+        "gaps_for_all_waves": _with_edges(
+            found, np.array([*path, *grid]), case, gaps(everywhere)
+        ),
         "gaps_for_motion": single,
         "complete_below_khz": round(float(everywhere[:, -1].min()) / 1e3, 3),
         "at_corners": {
             name: [
-                {"khz": round(f / 1e3, 3), "motion": FAMILIES[m]}
-                for f, m in zip(on[i]["frequency"], on[i]["family"], strict=True)
+                _wave(on[i], band) for band in range(count)
             ]
             for (name, _), i in list(zip(marks, places, strict=True))[:-1]
         },

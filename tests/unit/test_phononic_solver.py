@@ -84,6 +84,16 @@ def test_a_mode_left_out_is_noticed(monkeypatch: pytest.MonkeyPatch) -> None:
         cell.waves(k, 0, 6)
 
 
+def test_a_mode_is_told_in_numbers() -> None:
+    cell = solver.Cell(case(), 0.07)
+    still = cell.all_waves(np.zeros(2), 4)  # at rest: three shifts of the whole crystal
+    heavy = np.pi * 0.16 * 7800
+    share = heavy / (heavy + (1 - np.pi * 0.16) * 1180)
+    assert still["rod"][:3] == pytest.approx(np.array([[share, 1, 0]] * 3), abs=1e-3)
+    assert still["rod"][3][2] > 0.95 and still["rod"][3][1] < 1e-3  # the rod turns in the epoxy
+    assert ((still["rod"] >= -1e-9) & (still["rod"] <= 1 + 1e-9)).all()
+
+
 def test_a_known_gap_and_no_gap() -> None:
     bands = np.array([[1.0, 2.0, 5.0, 5.5], [2.5, 3.0, 4.0, 4.8]]) * 1e3
     assert solver.gaps(bands) == [{"from_khz": 3.0, "to_khz": 4.0, "above_band": 2}]

@@ -74,13 +74,16 @@ class Crystal(BaseModel):
 def phononic_bands(
     crystal: Crystal, bands: Annotated[int, Field(ge=4, le=60)] = 20
 ) -> dict[str, Any]:
-    """All sound and vibration waves of a 2D crystal of two materials, up to a number of bands: the
-    frequencies and mode shapes for each wave vector, from finite elements with periodic edges and
-    a phase shift. Returns the gaps in kHz where no wave passes in any direction, the frequencies at
-    the corners of the zone, and files in the media folder: bands.png, modes.png, report.json with
-    all numbers, and modes.npz with the modes. It says how sure the numbers are under checks. It
-    takes from half a minute to some minutes. Not covered: damping, holes, fluids, 3D, and waves
-    that run along the rods.
+    """All sound and vibration waves of a 2D crystal of two materials, up to a number of bands:
+    the frequencies and mode shapes for each wave vector, from finite elements with periodic edges
+    and a phase shift. Returns the gaps in kHz where no wave passes in any direction, with the
+    modes at their edges, the modes at the corners of the zone, and files in the media folder:
+    bands.png, modes.png, report.json with all numbers, and modes.npz with the modes. A mode is
+    given in parts of 1: energy_in_rod is the part of its motion energy that is in the rod, the
+    rest is in the matrix; of the rod's part, rod_shifts is the rod moving as a whole and
+    rod_turns its turning about its axis; what is left of 1 is the rod changing shape. It says how
+    sure the numbers are under checks. It takes from half a minute to some minutes. Not covered:
+    damping, holes, fluids, 3D, and waves that run along the rods.
 
     Args:
         crystal: The cell and its two materials.

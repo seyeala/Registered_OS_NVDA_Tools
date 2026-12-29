@@ -27,6 +27,10 @@ carries, and which frequencies it stops.
    always those of the corners. All frequencies are kept.
 7. The result's folder is named after the case, so that a repeated call returns the same files.
 
+8. **Modes are also told in numbers**, since most agents cannot see a picture: how much of the motion
+   energy is in the rod, and whether the rod shifts, turns or changes shape. Each gap comes with the
+   modes at its two edges.
+
 It is off in `config/` until an operator enables it.
 
 ## Checks
