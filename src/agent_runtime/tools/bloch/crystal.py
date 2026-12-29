@@ -183,10 +183,12 @@ def where(marks: list[tuple[str, np.ndarray]], k: np.ndarray) -> str:
 
 
 def _with_edges(
-    marks: list, cell: Cell, found: list[dict], at: np.ndarray, rows: list[dict]
+    marks: list, cell: Cell, found: list[dict], at: np.ndarray, which: np.ndarray
 ) -> list[dict]:
-    """To each gap, the mode right below it and the one right above it, and where they are."""
-    bands = np.array([f["frequency"] for f in found])
+    """The gaps between some bands, given by their numbers at each k. To each gap, the mode right
+    below it and the one right above it, and where they are."""
+    bands = np.array([f["frequency"][some] for f, some in zip(found, which, strict=True)])
+    rows = gaps(bands)
     out = []
     for row in rows:
         n = row["above_band"]
@@ -195,7 +197,7 @@ def _with_edges(
             side: {
                 "wave_vector": where(marks, at[i]),
                 "k_over_edge": [round(float(x), 3) for x in at[i] * cell.steps / np.pi],
-                **_wave(cell, found[i], band),
+                **_wave(cell, found[i], int(which[i, band])),
             }
             for side, i, band in (("mode_below", low, n - 1), ("mode_above", high, n))
         }
@@ -257,11 +259,11 @@ def solve(case: dict, workers: int = 4) -> dict:
         found = list(pool.map(_one, jobs))
     on, everywhere = found[: len(path)], np.array([f["frequency"] for f in found])
     family = np.array([f["family"] for f in found])
-    single = {}
+    every, single = np.array([*path, *grid]), {}
     for i, f in enumerate(cell.families):
         n = int((family == i).sum(1).min())
-        rows = [f[m == i][:n] for f, m in zip(everywhere, family, strict=True)]
-        single[f.name] = gaps(np.array(rows)) if n > 1 else []
+        which = np.array([np.flatnonzero(m == i)[:n] for m in family])
+        single[f.name] = _with_edges(marks, cell, found, every, which) if n > 1 else []
     corner = {}
     for (name, _), i in zip(marks, places, strict=True):
         corner.setdefault(name, [_wave(cell, on[i], band) for band in range(count)])
@@ -269,7 +271,7 @@ def solve(case: dict, workers: int = 4) -> dict:
         "waves_solved": int(everywhere.size),
         "wave_vectors": {"solved": len(found), "on_the_path": len(path), "modes_saved": len(kept)},
         "gaps_for_all_waves": _with_edges(
-            marks, cell, found, np.array([*path, *grid]), gaps(everywhere)
+            marks, cell, found, every, np.tile(np.arange(count), (len(found), 1))
         ),
         **({"gaps_for_motion": single} if len(single) > 1 else {}),
         "complete_below_khz": khz(everywhere[:, -1].min()),

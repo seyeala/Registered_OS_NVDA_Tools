@@ -187,6 +187,9 @@ class _Cube:
         kinds = np.array([m["kind"] for m in cell.media])[inside]
         there = kinds != "void"
         self.quads, self.fluid = q[there] * self.box, (kinds == "fluid")[there]
+        bare = self._bare(cell)
+        self.quads = np.concatenate([self.quads, bare])
+        self.fluid = np.r_[self.fluid, np.zeros(len(bare), bool)]
         self.nets = []
         for which in (~cell.is_fluid, cell.is_fluid):
             nodes = np.unique(cell.cells[which])
@@ -199,6 +202,22 @@ class _Cube:
         self.rim_fluid = kind == "fluid" or (kind == "void" and self.nets[0] is None)
         net = self.nets[self.rim_fluid]
         self.rim_held = [self._held(net, rim * self.box) for rim in self.rims]
+
+    def _bare(self, cell: Cell) -> np.ndarray:
+        """The surfaces next to empty places, where the corner is not cut away."""
+        faces = cell.cells[:, np.array(FACES[3])].reshape(-1, 6)
+        _, name, times = np.unique(
+            np.sort(faces[:, :3], 1), axis=0, return_inverse=True, return_counts=True
+        )
+        faces = faces[times[name] == 1]
+        small = faces[:, [[0, 3, 5, 5], [3, 1, 4, 4], [5, 4, 2, 2], [3, 4, 5, 5]]].reshape(-1, 4)
+        quads = cell.nodes[small] * 1e3
+        part = quads.mean(1) / self.box
+        on_side = (np.abs(quads / self.box - part[:, None]).max(1) < 1e-9) & (
+            np.abs(part - 0.5) > 0.5 - 1e-6
+        )
+        cut = (part[:, 0] > 0.5) & (part[:, 1] < 0.5) & (part[:, 2] > 0.5)
+        return quads[~on_side.any(1) & ~cut]
 
     def _held(self, net: tuple | None, points: np.ndarray) -> tuple | None:
         """Nodes and weights that give a value at points in mm."""

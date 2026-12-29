@@ -45,7 +45,7 @@ carries, and which frequencies it stops.
 8. **Modes are also told in numbers**, since most agents cannot see a picture: how much of the motion
    energy is in each part, and whether the liveliest solid one shifts, turns or changes shape; the parts of it
    along x, y and z; the least motion over the most, and where the most is. Each gap comes with the
-   modes at its two edges. In the picture each mode has its own scale, from blue at its least motion
+   modes at its two edges, also a gap for one kind of motion. In the picture each mode has its own scale, from blue at its least motion
    to red at its most, and the outline of the parts.
 9. **The agent reads, it does not work out.** The result says what was taken for granted (`assumed`),
    so that the agent can hold it against the part, and what each number means (`how_to_read`).

@@ -292,7 +292,8 @@ HOW_TO_READ = {
     "wave_vector": "the place in the zone, named by its corners, which at_corners explains",
     "gaps_for_all_waves": "ranges in kHz without any wave, over the path and a grid of the zone, "
     "with the modes at both edges",
-    "gaps_for_motion": "gaps for one kind of motion alone; waves of the other kind may pass there",
+    "gaps_for_motion": "gaps for one kind of motion alone, with the modes at both edges; waves of "
+    "the other kind may pass there. above_band counts only the bands of this kind",
     "complete_below_khz": "all waves up to here are found; nothing is known above",
     "bands": "the lowest and highest frequency of each band over all wave vectors",
     "at_corners": "the modes at the corners of the zone: Γ is k = 0 (all cells move alike), X is "

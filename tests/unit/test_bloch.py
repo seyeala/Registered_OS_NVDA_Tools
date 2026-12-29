@@ -305,6 +305,23 @@ def test_the_pictures(dim: int, inclusion: dict[str, Any], tmp_path: Any) -> Non
     assert (tmp_path / "modes.png").stat().st_size > 20000
 
 
+def test_each_kind_of_motion_has_its_gaps_with_their_modes() -> None:
+    rubber = {"kind": "solid", "E_GPa": 0.001, "nu": 0.47, "density": 1300}
+    lead = {"kind": "solid", "E_GPa": 16, "nu": 0.44, "density": 11300}
+    cell = waves.Cell(case(parts=[part(rubber, 8, 8), part(lead, 6, 6)]), 0.08)
+    marks = crystal.corners(case())
+    at = np.array([k for _, k in marks])
+    found = [cell.waves(k, 7) for k in at]
+    which = np.array([np.flatnonzero(f["family"] == 1)[:2] for f in found])
+    (gap,) = crystal._with_edges(marks, cell, found, at, which)
+    # The lead slides in its coat; above, the epoxy slides against it.
+    below, above = gap["mode_below"], gap["mode_above"]
+    assert (gap["from_khz"], gap["to_khz"]) == (below["khz"], above["khz"])
+    assert below["motion"] == above["motion"] == "along z" and gap["above_band"] == 1
+    assert below["energy_in_parts"][1] > 0.9 and below["it_shifts"] > 0.99
+    assert sum(above["energy_in_parts"]) < 0.5 and above["wave_vector"] == "Γ"
+
+
 def test_a_known_gap_and_no_gap() -> None:
     bands = np.array([[1.0, 2.0, 5.0, 5.5], [2.5, 3.0, 4.0, 4.8]]) * 1e3
     assert crystal.gaps(bands) == [{"from_khz": 3.0, "to_khz": 4.0, "above_band": 2}]
