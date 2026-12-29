@@ -2,12 +2,14 @@
 
 from __future__ import annotations
 
+import json
 from concurrent.futures import ProcessPoolExecutor
-from itertools import pairwise, product
+from functools import lru_cache
+from itertools import pairwise, permutations, product
 
 import numpy as np
 
-from .mesh import COARSE, span
+from .mesh import COARSE, owner, span
 from .waves import Cell
 
 # For 2D and 3D models: the change of a frequency a finer mesh may make, how much finer it is, the
@@ -16,12 +18,55 @@ GOAL, FINER, MAX_NODES = {2: 0.003, 3: 0.01}, {2: 0.65, 3: 0.75}, {2: 40000, 3: 
 LINE, GRID = {2: (20, 8, 40), 3: (6, 4, 10)}, {2: 8, 3: 4}
 MORE = {1: 2.5, 2: 1.4, 3: 1}  # for a 3D model that is periodic along fewer axes
 MAX_MODE_BYTES = 150e6
+MOST_GRID = 150  # wave vectors inside the zone; else the grid is made coarser
 
 
-def alike(case: dict, i: int, j: int) -> bool:
-    """Whether the crystal stays the same when two axes are swapped."""
-    same = all(case[key][i] == case[key][j] for key in ("cell_mm", "size_mm"))
-    return same and (case["shape"] != "cylinder" or 2 not in (i, j))
+def symmetries(case: dict) -> list[np.ndarray]:
+    """The turns and mirrors, as matrices for the periodic axes, that leave the crystal as it is, if
+    need be with a shift; and each with k to -k, which never changes a frequency."""
+    return [np.array(g) for g in _symmetries(json.dumps(case, sort_keys=True))]
+
+
+@lru_cache(maxsize=4)
+def _symmetries(text: str) -> list[list]:
+    case = json.loads(text)
+    cell, ties = np.array(case["cell_mm"], float), len(case["periodic"])
+    dim, parts = len(cell), case["parts"]
+    media = [json.dumps(m) for m in (case["background"], *(p["material"] for p in parts))]
+    medium = np.array([media.index(m) for m in media])
+    points = np.random.default_rng(0).uniform(-0.5, 0.5, (20000, dim)) * cell
+    there = medium[owner(case, points + cell / 2)]
+    middles = [np.array(p["at_mm"]) - cell / 2 for p in parts]
+
+    def same(g: np.ndarray, shift: np.ndarray) -> bool:
+        for some in (slice(200), slice(None)):  # most fail at once
+            x = (points[some] @ g.T + shift) / cell + 0.5
+            x[:, :ties] %= 1
+            if not np.array_equal(medium[owner(case, x * cell)], there[some]):
+                return False
+        return True
+
+    def kept(g: np.ndarray) -> bool:
+        if not np.allclose(np.abs(g) @ cell, cell):
+            return False
+        shifts = [np.zeros(dim), *(m - g @ middles[0] for m in middles)]
+        return any(same(g, s) for s in shifts if np.allclose(s[ties:], 0))
+
+    out = {}
+    for order in permutations(range(ties)):
+        for signs in product((1, -1), repeat=dim):
+            g = np.zeros((dim, dim))
+            g[[*order, *range(ties, dim)], range(dim)] = signs
+            key = tuple(map(tuple, g[:ties, :ties].astype(int).tolist()))
+            if key not in out and kept(g):
+                for sign in (1, -1):
+                    out[tuple(tuple(sign * x for x in row) for row in key)] = True
+    return [list(map(list, key)) for key in out]
+
+
+def _alike(case: dict, a: tuple, b: tuple) -> bool:
+    """Whether waves along two directions have the same frequencies."""
+    return any(np.array_equal(g @ a, b) for g in symmetries(case))
 
 
 def corners(case: dict) -> list[tuple[str, np.ndarray]]:
@@ -30,35 +75,42 @@ def corners(case: dict) -> list[tuple[str, np.ndarray]]:
     ties, more = len(case["periodic"]), (0,) * (len(edge) - len(case["periodic"]))
     if ties == 1:
         return [("Γ", 0 * edge), ("X", edge * (1, *more))]
+    x, y, z = np.eye(3, dtype=int)[:, :ties]
     if ties == 2:
-        names = ["Γ", "X", "M", "Γ"] if alike(case, 0, 1) else ["Γ", "X", "M", "Y", "Γ"]
-        at = {"Γ": (0, 0), "X": (1, 0), "M": (1, 1), "Y": (0, 1)}
+        names = ["Γ", "X", "M", "Γ"] if _alike(case, x, y) else ["Γ", "X", "M", "Y", "Γ"]
+        if not _alike(case, (1, 1), (1, -1)):  # the two diagonals differ
+            names.append("M'")
+        at = {"Γ": (0, 0), "X": (1, 0), "M": (1, 1), "Y": (0, 1), "M'": (1, -1)}
         at = {name: (*place, *more) for name, place in at.items()}
-    elif alike(case, 0, 1) and alike(case, 1, 2):
+    elif _alike(case, x, y) and _alike(case, y, z):
         names = ["Γ", "X", "M", "Γ", "R", "X"]
         at = {"Γ": (0, 0, 0), "X": (1, 0, 0), "M": (1, 1, 0), "R": (1, 1, 1)}
     else:
         names = ["Γ", "X", "S", "Y", "Γ", "Z", "U", "R", "T", "Z"]
         at = {"Γ": (0, 0, 0), "X": (1, 0, 0), "S": (1, 1, 0), "Y": (0, 1, 0), "Z": (0, 0, 1),
               "U": (1, 0, 1), "R": (1, 1, 1), "T": (0, 1, 1)}  # fmt: skip
-        if alike(case, 0, 1):  # X and Y are the same, and so are U and T
+        if _alike(case, x, y):  # X and Y are the same, and so are U and T
             names = ["Γ", "X", "S", "Γ", "Z", "U", "R", "Z"]
     return [(name, edge * at[name]) for name in names]
 
 
 def inner(case: dict) -> list[np.ndarray]:
-    """A grid in the part of the zone that holds, by symmetry, all wave vectors."""
+    """A grid over the zone, with one wave vector of all that are alike by symmetry."""
     edge = np.pi * 1e3 / np.array(case["cell_mm"])
     dim, ties = len(edge), len(case["periodic"])
     if ties == 1:
         return []  # the way from Γ to X is all there is
-    n = GRID[dim]
-    pairs = [(i, j) for j in range(ties) for i in range(j) if alike(case, i, j)]
-    return [
-        edge * (*at, *[0] * (dim - ties)) / n
-        for at in product(range(n + 1), repeat=ties)
-        if all(at[i] >= at[j] for i, j in pairs)
-    ]
+    every = np.array(symmetries(case))
+    for n in range(GRID[dim], 0, -1):
+        grid = np.array(list(product(range(n, -n, -1), repeat=ties)))
+        first = {}
+        for at in grid:
+            same = every @ at
+            same = np.where(same == -n, n, same)  # one side of the zone is the other
+            first[max(map(tuple, same.tolist()))] = True
+        if len(first) <= MOST_GRID:
+            break
+    return [edge * (*at, *[0] * (dim - ties)) / n for at in first]
 
 
 def gaps(bands: np.ndarray) -> list[dict]:
@@ -93,21 +145,23 @@ def _one(job: tuple[np.ndarray, int, bool]) -> dict:
 
 def _wave(cell: Cell, found: dict, band: int) -> dict:
     """One mode in numbers, for a reader who cannot see the pictures."""
-    inside, shifts, turns = (round(float(x), 2) for x in found["said"][band])
+    said, look = found["said"][band], found["plot"][band]
     out = {
         "khz": khz(found["frequency"][band]),
         "motion": cell.families[found["family"][band]].name,
-        "energy_in_inclusion": inside,
-    }
-    if cell.media[1]["kind"] == "solid":
-        out |= {"inclusion_shifts": shifts, "inclusion_turns": turns}
-    look = found["plot"][band]
-    return out | {
         "along_xyz": [round(float(x), 2) for x in look["along"]],
         "least_over_most": round(look["least"], 2),
         "most_in": look["in"],
         "most_at_mm": look["at_mm"],
     }
+    if len(said) > 1:
+        out["energy_in_parts"] = [round(float(x), 2) for x in said[1:, 0]]
+        solid = [i for i, m in enumerate(cell.media) if i and m["kind"] == "solid"]
+        if solid:  # of the solid part that moves most
+            one = max(solid, key=lambda i: said[i, 0])
+            shifts, turns = (round(float(x), 2) for x in said[one, 1:])
+            out |= {"liveliest_part": one, "it_shifts": shifts, "it_turns": turns}
+    return out
 
 
 def _table(rows: list[dict]) -> dict:

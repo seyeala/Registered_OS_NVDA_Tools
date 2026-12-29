@@ -22,8 +22,9 @@ from __future__ import annotations
 import numpy as np
 import scipy.sparse as sp
 import scipy.sparse.linalg as sla
+from scipy.sparse.csgraph import connected_components
 
-from .mesh import Mesh, make
+from .mesh import Mesh, make, settle
 
 PRESSURE = 3  # the unknowns at a node: ux, uy, uz, p
 STILL = 1e-3  # a wave vector shorter than this, over the size of the cell, is taken for 0
@@ -93,7 +94,12 @@ class Cell:
     """One cell of the crystal: its matrices, and its waves for a wave vector."""
 
     def __init__(self, case: dict, h: float) -> None:
-        self.media = (case["matrix"], case["inclusion"])
+        case, self.moved = settle(case)
+        self.case = case  # as it was solved
+        self.media = [case["background"], *(p["material"] for p in case["parts"])]
+        self.names = ["the background", *(f"part {i + 1}" for i in range(len(case["parts"])))]
+        self.steps = np.array(case["cell_mm"]) / 1e3
+        self.dim, self.ties = len(self.steps), len(case["periodic"])
         for curved in (True, False):
             mesh = make(case, h, curved)
             self._take(mesh)
@@ -101,10 +107,9 @@ class Cell:
                 break
         else:
             raise RuntimeError("the mesh has elements that are turned inside out")
-        self.steps = np.array(case["cell_mm"]) / 1e3
-        self.dim, self.ties = len(self.steps), len(case["periodic"])
         self._scalars()
         self._partners()
+        self._hangs_together()
         self.slowest = min(s for m in self._real() for s in speeds(m))
         self.low = -((0.3 * self.slowest / self.steps.max()) ** 2)  # a shift below every w^2
         self.none = (ZERO * self.slowest / self.steps.max() * 2 * np.pi) ** 2  # a w^2 as good as 0
@@ -119,10 +124,19 @@ class Cell:
 
     def _take(self, mesh: Mesh) -> None:
         """The mesh without what is empty, and the slopes of the functions at every point."""
-        keep = np.array([m["kind"] != "void" for m in self.media])[mesh.inside.astype(int)]
+        of = np.array([i for i, _ in mesh.pieces] + [0])  # the last is for -1, the background
+        inside, kinds = of[mesh.piece], np.array([m["kind"] for m in self.media])
+        keep = kinds[inside] != "void"
+        if not keep.any():
+            raise ValueError("the cell is empty")
+        if (kinds[inside] == "fluid").any() and not keep.all():
+            corner = mesh.cells[:, : mesh.nodes.shape[1] + 1]
+            wet = np.isin(corner, corner[kinds[inside] == "fluid"]).sum(1) >= corner.shape[1] - 1
+            if (wet & ~keep).any():
+                raise ValueError("a fluid can not be next to an empty place: take air, a fluid")
         used, cells = np.unique(mesh.cells[keep], return_inverse=True)
         self.nodes, self.cells = mesh.nodes[used], cells.reshape(-1, mesh.cells.shape[1])
-        self.inside = mesh.inside[keep].astype(int)
+        self.inside, self.piece, self.pieces = inside[keep], mesh.piece[keep], mesh.pieces
         dim = self.nodes.shape[1]
         self.points, self.good = [], True
         for at, weight in RULE[dim]:
@@ -154,10 +168,15 @@ class Cell:
         solid, fluid = np.flatnonzero(~self.is_fluid), np.flatnonzero(self.is_fluid)
         rho = self._of(lambda m: m["density"])
         self.motion, self.flow = [], []  # for each medium: mass, and grad p grad q / r
-        for medium in (0, 1):
+        for medium in range(len(self.media)):
             a, b = solid[self.inside[solid] == medium], fluid[self.inside[fluid] == medium]
             self.motion.append(self._matrix(rho[a, None, None] * ones[a], a))
             self.flow.append(self._matrix(dots[b] / rho[b, None, None], b))
+        self.bodies = []  # for each copy of a solid part: its number, its steps, its mass
+        for n, (i, step) in enumerate(self.pieces):
+            a = solid[self.piece[solid] == n]
+            if len(a):
+                self.bodies.append((i, step, self._matrix(rho[a, None, None] * ones[a], a)))
         lam = self._of(lambda m: lame(m)[0] if m["kind"] == "solid" else 0)[solid]
         mu = self._of(lambda m: lame(m)[1] if m["kind"] == "solid" else 0)[solid]
         self.shear = self._matrix(mu[:, None, None] * dots[solid], solid)
@@ -208,17 +227,61 @@ class Cell:
         first = {tuple(p): i for i, p in enumerate(base) if not self.shift[i].any()}
         self.own = np.array([first[tuple(p)] for p in base])  # no partner is a KeyError
 
+    def _bodies(self, which: np.ndarray) -> list[tuple[np.ndarray, int]]:
+        """The bodies some elements make in the whole crystal: which elements are of each, and along
+        how many ways it reaches from cell to cell without end."""
+        cells, count = self.cells[which], len(self.nodes)
+        rows = np.repeat(cells[:, 0], cells.shape[1])
+        links = sp.csr_matrix((np.ones(len(rows)), (rows, cells.ravel())), (count, count))
+        _, lump = connected_components(links, directed=False)
+        used = np.unique(cells)
+        # A way from lump to lump over a side is a step in the lattice. A way round to the start
+        # that has steps in it leads to another cell.
+        steps = self.shift[used].tolist()
+        ways = {
+            (a, b, tuple(step))
+            for a, b, step in zip(lump[used], lump[self.own[used]], steps, strict=True)
+            if any(step)
+        }
+        left, out = set(lump[used].tolist()), []
+        while left:
+            place, more = {min(left): np.zeros(self.dim)}, True
+            while more:
+                more = False
+                for a, b, step in ways:  # a node of a is one of b, a step further
+                    if (a in place) != (b in place):
+                        if a in place:
+                            place[b] = place[a] - step
+                        else:
+                            place[a] = place[b] + step
+                        more = True
+            loops = [place[b] + step - place[a] for a, b, step in ways if a in place]
+            of = np.isin(lump[cells[:, 0]], list(place))
+            out.append((which[of], int(np.linalg.matrix_rank([*loops, np.zeros(self.dim)]))))
+            left -= set(place)
+        return out
+
+    def _hangs_together(self) -> None:
+        """What is in the cell must be one body that reaches from cell to cell along every periodic
+        axis; else it falls apart and stops no wave, for none can pass."""
+        first, *others = self._bodies(np.arange(len(self.cells)))
+        if others:
+            raise ValueError("some of the cell hangs in empty space, joined to nothing")
+        if first[1] < self.ties:
+            raise ValueError("nothing joins the cell to the next one along a periodic direction")
+
     def _families(self) -> list[Family]:
         """Waves that do not mix. In a 2D model, motion along z goes its own way, through solids
-        only; if these do not reach the next cell, nothing travels, and it is left out."""
+        only. In those that do not reach the next cell nothing travels, and they are left out."""
         solid = not self.is_fluid.all()
         if not solid:
             return [Family(self, "sound", [])]
         if self.dim == 3:
             return [Family(self, "all directions", [0, 1, 2])]
         out = [Family(self, "in the plane", [0, 1])]
-        if self.shift[np.unique(self.cells[~self.is_fluid])].any():
-            out.append(Family(self, "along z", [2]))
+        far = [some for some, ways in self._bodies(np.flatnonzero(~self.is_fluid)) if ways]
+        if far:
+            out.append(Family(self, "along z", [2], np.concatenate(far)))
         return out
 
     # -- waves -----------------------------------------------------------------------------
@@ -239,7 +302,7 @@ class Cell:
         if still:  # the waves that would stand still at k = 0
             fastest = max(s for m in self._real() for s in speeds(m))
             frequency[frequency < 1.5 * fastest * np.linalg.norm(k) / (2 * np.pi)] = 0
-        said = [self.describe(m, s) for m, s in zip(modes, squares, strict=True)]
+        said = [self.describe(m, s, k) for m, s in zip(modes, squares, strict=True)]
         return {
             "frequency": frequency,
             "square": squares,
@@ -250,29 +313,37 @@ class Cell:
             "residual": max(r for _, _, r in found),
         }
 
-    def describe(self, mode: np.ndarray, square: float) -> tuple[float, float, float]:
-        """Parts of 1: the motion energy that is in the inclusion; and of a solid inclusion's own
-        energy, what is a shift of the whole, and what is a turn about its middle."""
+    def describe(self, mode: np.ndarray, square: float, k: np.ndarray) -> np.ndarray:
+        """For the background and each part, in parts of 1: the motion energy that is in it; and of
+        a solid part's own energy, what is a shift of the whole, and what a turn about its middle. A
+        part that crosses a side is put together again, with the phase of each of its pieces."""
         u, p = mode[:, :3], mode[:, PRESSURE]
-
-        def energy(medium: int) -> float:
-            mass, flow = self.motion[medium], self.flow[medium]
-            moved = sum(np.vdot(u[:, i], mass @ u[:, i]).real for i in range(3))
-            return moved + (np.vdot(p, flow @ p).real / square**2 if square else 0)
-
-        inner, mass = energy(1), self.motion[1]
-        part = inner / (inner + energy(0))
-        if self.media[1]["kind"] != "solid" or inner <= 0:
-            return part, 0.0, 0.0
-        x = np.zeros((len(self.nodes), 3))
-        x[:, : self.dim] = self.nodes - self.steps / 2
-        shares = []
-        for way in range(6 if self.dim == 3 else 4):
-            axis = np.eye(3)[way if way < 3 else (way - 3 if self.dim == 3 else 2)]
-            rigid = np.tile(axis, (len(x), 1)) if way < 3 else np.cross(axis, x)
-            pull = mass @ rigid
-            shares.append(abs(np.vdot(pull, u)) ** 2 / np.vdot(pull, rigid) / inner)
-        return part, float(sum(shares[:3])), float(sum(shares[3:]))
+        out = np.zeros((len(self.media), 3))
+        for i, (mass, flow) in enumerate(zip(self.motion, self.flow, strict=True)):
+            moved = sum(np.vdot(u[:, j], mass @ u[:, j]).real for j in range(3))
+            out[i, 0] = moved + (np.vdot(p, flow @ p).real / square**2 if square else 0)
+        for i in {i for i, _, _ in self.bodies}:
+            own = [(step * self.steps, mass) for j, step, mass in self.bodies if j == i]
+            weigh = [(np.asarray(m.sum(1)).ravel(), self.nodes - r) for r, m in own]
+            middle = sum(w @ x for w, x in weigh) / sum(w.sum() for w, _ in weigh)
+            pull, square_of = 0, 0
+            for (r, mass), (_, at) in zip(own, weigh, strict=True):
+                x = np.zeros((len(at), 3))
+                x[:, : self.dim] = at - middle
+                turns = np.eye(3)[[2] if self.dim == 2 else [0, 1, 2]]
+                rigid = [np.tile(axis, (len(x), 1)) for axis in np.eye(3)]
+                rigid = np.array([*rigid, *(np.cross(axis, x) for axis in turns)])
+                heavy = np.array([mass @ one for one in rigid])
+                pull = pull + np.exp(-1j * k @ r) * np.einsum("anc,nc->a", heavy, u)
+                square_of = square_of + np.einsum("anc,bnc->ab", heavy, rigid)
+            if out[i, 0] > 0:
+                shift, turn = (
+                    (pull[w].conj() @ np.linalg.pinv(square_of[w, w]) @ pull[w]).real / out[i, 0]
+                    for w in (slice(3), slice(3, None))
+                )
+                out[i, 1:] = shift, turn
+        out[:, 0] /= out[:, 0].sum()
+        return out
 
     def look(self, mode: np.ndarray, square: float) -> dict:
         """What a picture of a mode shows, in numbers: the parts of its motion energy along x, y
@@ -287,16 +358,20 @@ class Cell:
                 along[: self.dim] += part / square
         far = np.maximum(*(np.linalg.norm(u, axis=1) for u in self.movement(mode, square)))
         most = int(far.argmax())
-        inside = {int(i) for i in self.inside[(self.cells == most).any(1)]}
+        inside = sorted({int(i) for i in self.inside[(self.cells == most).any(1)]})
         evenly = far.min() > 0.98 * far.max()
         return {
             "along": along / along.sum(),
             "least": float(far.min() / far.max()),
-            "at_mm": None if evenly else [round(float(x), 3) for x in self.nodes[most] * 1e3],
-            "in": "all of it" if evenly else ("matrix", "inclusion", "where they meet")[
-                2 if len(inside) == 2 else inside.pop()
-            ],
+            "at_mm": None if evenly else self._as_given(self.nodes[most] * 1e3),
+            "in": "all of it" if evenly else " on ".join(self.names[i] for i in reversed(inside)),
         }  # fmt: skip
+
+    def _as_given(self, at: np.ndarray) -> list[float]:
+        """A place (in mm) in the cell as it was asked for."""
+        out = at - self.moved
+        out = np.where(self.moved != 0, out % (self.steps * 1e3), out)
+        return [round(float(x), 3) for x in out]
 
     def movement(self, mode: np.ndarray, square: float) -> tuple[np.ndarray, np.ndarray]:
         """How the nodes of the solid and those of the fluid move, for pictures. At a wall both have
@@ -319,9 +394,13 @@ class Cell:
 class Family:
     """The unknowns of waves that mix, their matrices, and their modes."""
 
-    def __init__(self, cell: Cell, name: str, moves: list[int]) -> None:
+    def __init__(
+        self, cell: Cell, name: str, moves: list[int], some: np.ndarray | None = None
+    ) -> None:
+        """``some``: the solid elements that move, if not all."""
         self.cell, self.name = cell, name
-        solid = np.unique(cell.cells[~cell.is_fluid]) if moves else np.empty(0, int)
+        some = ~cell.is_fluid if some is None else some
+        solid = np.unique(cell.cells[some]) if moves else np.empty(0, int)
         fluid = np.unique(cell.cells[cell.is_fluid]) if moves != [2] else np.empty(0, int)
         self.node = np.concatenate([np.tile(solid, len(moves)), fluid])
         self.kind = np.concatenate([np.repeat(moves, len(solid)), np.full(len(fluid), PRESSURE)])
@@ -331,7 +410,7 @@ class Family:
         self.free, self.column = np.unique(
             place[self.kind, cell.own[self.node]], return_inverse=True
         )
-        mass = cell.motion[0] + cell.motion[1]
+        mass = sum(cell.motion)
         on = [np.flatnonzero(self.kind == i) for i in range(4)]
 
         def big(blocks: dict) -> sp.csr_matrix:
@@ -355,7 +434,7 @@ class Family:
                      for i in moves for j in moves}  # fmt: skip
         self.k_solid, self.m_solid = big(stiff), big({(i, i): mass for i in moves})
         self.scale, self.mixed = 1.0, bool(len(solid) and len(fluid))
-        flow = big({(3, 3): cell.flow[0] + cell.flow[1]}) if len(fluid) else big({})
+        flow = big({(3, 3): sum(cell.flow)}) if len(fluid) else big({})
         squeeze = big({(3, 3): cell.squeeze}) if len(fluid) else big({})
         meet = big({})
         if self.mixed:  # p is counted in units that make both halves alike in size

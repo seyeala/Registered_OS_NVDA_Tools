@@ -8,18 +8,19 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-from pydantic import ValidationError
-from pydantic_ai import ToolFailed
+from pydantic_ai import ModelRetry, Tool, ToolFailed
 
 from agent_runtime import config, tools
 from agent_runtime.tools import phononic
 
-EPOXY = {"kind": "solid", "name": "epoxy", "E_GPa": 4.35, "nu": 0.368, "density": 1180}
-STEEL = {"kind": "solid", "name": "steel", "E_GPa": 210, "nu": 0.3, "density": 7800}
-WATER = {"kind": "fluid", "name": "water", "speed": 1480, "density": 1000}
-VOID = {"kind": "void"}
-BALLS = {"periodic": "xyz", "model": "3D", "cell_mm": [10, 10, 10], "shape": "sphere"}
-BALLS["size_mm"] = [8, 8, 8]
+MATERIALS: dict[str, Any] = {
+    "epoxy": {"E_GPa": 4.35, "nu": 0.368, "density": 1180},
+    "steel": {"E_GPa": 210, "nu": 0.3, "density": 7800},
+    "water": {"speed": 1480, "density": 1000},
+}
+ROD = {"shape": "circle", "size_mm": [8], "material": "steel"}
+BALL = {"shape": "sphere", "size_mm": [8], "material": "steel"}
+LAYER = {"shape": "rectangle", "size_mm": [5, 10], "material": "steel"}
 
 STAND_IN = """
 import json, pathlib, sys
@@ -36,10 +37,28 @@ report = {"case": case, "gaps_for_all_waves": [{"from_khz": 1}]}
 """
 
 
-def crystal(**more: Any) -> phononic.Crystal:
-    plain = {"periodic": "xy", "model": "2D", "cell_mm": [10, 10], "shape": "circle"}
-    plain["size_mm"] = [8, 8]
-    return phononic.Crystal(**{**plain, "matrix": EPOXY, "inclusion": STEEL, **more})
+def ask(
+    crystal: str = "2D",
+    size: tuple[float, ...] = (10, 10),
+    *parts: dict[str, Any],
+    background: str = "epoxy",
+    bands: int | None = None,
+) -> dict[str, Any]:
+    """The call, checked as that of an agent is."""
+    cell = {"size_mm": size, "background": background, "parts": parts or [ROD]}
+    call = {"crystal": crystal, "unit_cell": cell, "materials": MATERIALS, "bands": bands}
+    return Tool(phononic.phononic_bands).function_schema.validator.validate_python(call)
+
+
+def run(*args: Any, **more: Any) -> dict[str, Any]:
+    call = ask(*args, **more)
+    return phononic.phononic_bands(**call)
+
+
+def solved(*args: Any, **more: Any) -> dict[str, Any]:
+    """The case that goes to the solver."""
+    call = ask(*args, **more)
+    return phononic._case(call["crystal"], call["unit_cell"], call["materials"])
 
 
 @pytest.fixture
@@ -54,7 +73,7 @@ def home(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
 
 
 def test_a_crystal_becomes_a_report_and_files(home: Path) -> None:
-    made = phononic.phononic_bands(crystal())
+    made = run()
     assert made["gaps_for_all_waves"] == [{"from_khz": 1}] and "case" not in made
     said = "a 2D phononic crystal, as it repeats along x and y, solved with a 2D model"
     assert made["kind"] == said
@@ -62,84 +81,88 @@ def test_a_crystal_becomes_a_report_and_files(home: Path) -> None:
     picture, report = made["files"]
     assert (home / "media" / picture).read_text() == "bloch"
     case = json.loads((home / "media" / report).read_text())["case"]
-    assert case["cell_mm"] == [10, 10] and case["inclusion"]["density"] == 7800
-    assert phononic.phononic_bands(crystal()) == made  # solved once
-    assert phononic.phononic_bands(crystal(), 30)["files"] != made["files"]
+    assert case["cell_mm"] == [10, 10] and case["periodic"] == "xy" and case["bands"] == 20
+    (rod,) = case["parts"]
+    assert rod["material"] == {"kind": "solid", "name": "steel", **MATERIALS["steel"]}
+    assert rod["size_mm"] == [8, 8] and rod["at_mm"] == [5, 5]
+    assert run() == made  # solved once
+    assert run(bands=30)["files"] != made["files"]
     assert (home / "asked").read_text() == "xx"
     assert len(list((home / "media/phononic").iterdir())) == 2  # nothing half done stays
 
 
 def test_the_agent_is_told_what_was_assumed(home: Path) -> None:
-    plate = {**BALLS, "periodic": "xy", "cell_mm": [10, 10, 9]}
-    said = phononic.phononic_bands(crystal(**plate))["assumed"]
+    said = run("2D", (10, 10, 9), BALL)["assumed"]
     assert any("9 mm along z, with free surfaces" in line for line in said)
     assert not any("plane strain" in line for line in said)
-    said = phononic._assumed(crystal(periodic="x", matrix=WATER))
-    assert any("free surfaces and rigid walls" in s for s in said) and "bonded" not in str(said)
-    assert "the holes are empty" in phononic._assumed(crystal(inclusion=VOID))
+    said = phononic._assumed(solved("1D", background="water"))
+    assert any("free surfaces and rigid walls" in s for s in said)
+    said = phononic._assumed(solved("2D", (10, 10), {**ROD, "material": "empty"}))
+    assert any("not even air" in s for s in said)
 
 
 def test_a_failure_is_said_and_leaves_nothing(home: Path) -> None:
     with pytest.raises(ToolFailed, match="no luck") as failed:
-        phononic.phononic_bands(crystal(), 13)
+        run(bands=13)
     assert str(home) not in str(failed.value)
     assert not list((home / "media/phononic").iterdir())
 
 
-@pytest.mark.parametrize(
-    "more",
-    [
-        {"size_mm": [10, 10]},  # rods that touch
-        {"size_mm": [8, 6]},  # not a circle
-        {"shape": "rectangle", "size_mm": [10, 10]},  # no matrix left
-        {"shape": "rectangle", "size_mm": [12, 5]},
-        {"cell_mm": [10, 200]},
-        {"size_mm": [0.1, 0.1]},
-        {"matrix": {**EPOXY, "nu": 0.5}},
-        {"matrix": VOID},
-        {"matrix": WATER, "inclusion": VOID},
-        {"shape": "rectangle", "size_mm": [5, 10], "inclusion": VOID},  # loose plates
-        {"periodic": "xyz", "model": "3D"},
-        {"shape": "sphere"},
-        {"periodic": "xyz"},  # needs a 3D model
-        {"periodic": "x", "shape": "rectangle", "size_mm": [5, 10], "inclusion": VOID},
-        {**BALLS, "periodic": "xy", "cell_mm": [10, 10, 0.5], "size_mm": [8, 8, 0.4]},
-        {**BALLS, "cell_mm": [10, 10]},
-        {**BALLS, "size_mm": [8, 8, 6]},
-        {**BALLS, "size_mm": [10, 10, 10]},
-        {**BALLS, "shape": "cylinder", "size_mm": [10, 10, 5]},
-        {**BALLS, "shape": "box", "size_mm": [10, 10, 5], "inclusion": VOID},
-        {**BALLS, "cell_mm": [10, 10, 50]},
-    ],
-)
-def test_a_crystal_that_cannot_be_is_refused(more: dict[str, Any]) -> None:
-    with pytest.raises(ValidationError):
-        crystal(**more)
+def test_what_can_not_be_is_sent_back_with_what_to_change(home: Path) -> None:
+    with pytest.raises(ModelRetry, match="part 1: 'gold' is not in materials"):
+        run("2D", (10, 10), {**ROD, "material": "gold"})
+    assert not (home / "asked").exists()
+
+
+POLYGON = {"shape": "polygon", "material": "steel", "points_mm": [[0, 0], [4, 0], [0, 4]]}
 
 
 @pytest.mark.parametrize(
-    "more",
+    "crystal, size, part, said",
     [
-        {"shape": "rectangle", "size_mm": [5, 10]},  # layers
-        {"matrix": WATER},
-        {"inclusion": WATER},
-        {"inclusion": VOID},
-        {"matrix": WATER, "inclusion": {**WATER, "name": "air", "speed": 343, "density": 1.2}},
-        {"periodic": "x"},  # a strip
-        {"periodic": "x", "cell_mm": [10, 2], "shape": "rectangle", "size_mm": [5, 2]},
-        {**BALLS, "periodic": "x"},  # a bar
-        {**BALLS, "periodic": "xy"},  # a plate, and one with holes right through
-        {**BALLS, "periodic": "xy", "cell_mm": [10, 10, 2], "shape": "cylinder",
-         "size_mm": [8, 8, 2], "inclusion": VOID},
-        BALLS,
-        {**BALLS, "matrix": WATER},
-        {**BALLS, "shape": "cylinder", "size_mm": [8, 8, 5], "cell_mm": [10, 10, 20]},
-        {**BALLS, "shape": "cylinder", "size_mm": [8, 8, 10], "inclusion": VOID},  # long holes
-        {**BALLS, "shape": "box", "size_mm": [10, 10, 5], "inclusion": WATER},
+        ("3D", (10, 10), ROD, "needs a unit cell with x, y and z"),
+        ("2D", (10, 200), ROD, "too long"),
+        ("3D", (10, 10, 50), BALL, "too long"),
+        ("2D", (10, 10), {**ROD, "size_mm": [10]}, "just touches"),
+        ("3D", (10, 10, 10), {**BALL, "size_mm": [10]}, "just touches"),
+        ("2D", (10, 10), {**ROD, "size_mm": [8, 6]}, "a circle has 1 numbers"),
+        ("2D", (10, 10), {**ROD, "size_mm": [0.1]}, "too thin"),
+        ("2D", (10, 10), {**ROD, "at_mm": [1, 2, 3]}, "at_mm has 2"),
+        ("2D", (10, 10), {**ROD, "turn_deg": 30}, "turn_deg is not"),
+        ("2D", (10, 10), {**LAYER, "size_mm": [12, 5]}, "longer than the cell along x"),
+        ("2D", (10, 10), BALL, "a sphere is for a unit cell with 3"),
+        ("2D", (10, 10, 5), ROD, "a circle is for a unit cell with 2"),
+        ("2D", (10, 10), {**ROD, "points_mm": [[0, 0]]}, "points_mm is for a polygon"),
+        ("2D", (10, 10), {**POLYGON, "points_mm": []}, "a polygon needs it"),
+        ("2D", (10, 10), {**POLYGON, "points_mm": [[0, 0], [1, 1], [2, 2]]}, "one line"),
+        ("2D", (10, 10), {**POLYGON, "points_mm": [[0, 0], [4, 4], [4, 0], [0, 5]]}, "crosses"),
+        ("2D", (10, 10, 5), POLYGON, "a polygon has 1 numbers"),
     ],
 )
-def test_the_types_of_crystal(more: dict[str, Any]) -> None:
-    assert crystal(**more).model_dump()["cell_mm"]
+def test_a_cell_that_can_not_be_is_refused(
+    crystal: str, size: tuple[float, ...], part: dict[str, Any], said: str
+) -> None:
+    with pytest.raises(ValueError, match=said):
+        solved(crystal, size, part)
+
+
+def test_the_types_of_crystal() -> None:
+    assert solved("1D", (10, 4), {**LAYER, "size_mm": [5, 4]})["periodic"] == "x"
+    assert solved("1D", (10, 10, 10), BALL)["periodic"] == "x"
+    assert solved("3D", (10, 10, 10), BALL)["periodic"] == "xyz"
+    rod = {"shape": "cylinder", "size_mm": [4, 10], "material": "empty", "axis": "y"}
+    assert solved("3D", (10, 10, 10), rod)["parts"][0]["size_mm"] == [4, 10, 4]
+    prism = {**POLYGON, "size_mm": [5]}
+    assert solved("2D", (10, 10, 5), prism)["parts"][0]["size_mm"] == [8, 8, 5]
+
+
+def test_a_hexagonal_cell_and_a_plate_with_pillars() -> None:
+    two = solved("2D", (10, 17.320508), ROD, {**ROD, "at_mm": [0, 0]})
+    assert [p["at_mm"] for p in two["parts"]] == [[5, 8.660254], [0, 0]]
+    plate = {"shape": "box", "size_mm": [10, 10, 2], "at_mm": [5, 5, 1], "material": "epoxy"}
+    pillar = {"shape": "cylinder", "size_mm": [5, 5], "at_mm": [5, 5, 4.5], "material": "steel"}
+    made = solved("2D", (10, 10, 7), plate, pillar, background="empty")
+    assert made["background"] == {"kind": "void"} and len(made["parts"]) == 2
 
 
 def test_it_is_registered_and_off() -> None:

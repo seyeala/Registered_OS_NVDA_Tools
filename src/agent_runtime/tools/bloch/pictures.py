@@ -8,7 +8,7 @@ from pathlib import Path
 import numpy as np
 
 from .crystal import corners
-from .mesh import is_inside
+from .mesh import level, owner, pieces
 from .waves import FACES, Cell
 
 HEAT = "turbo"  # from blue, the least, over green and yellow to red, the most
@@ -21,7 +21,7 @@ def write(case: dict, solved: dict, out: Path) -> None:
         json.dumps({"case": case, **solved["report"]}, indent=1, ensure_ascii=False), "utf-8"
     )
     np.savez(
-        out / "modes.npz", nodes_m=cell.nodes, elements=cell.cells, in_inclusion=cell.inside,
+        out / "modes.npz", nodes_m=cell.nodes, elements=cell.cells, part=cell.inside,
         k_per_m=path, frequency_hz=np.array([w["frequency"] for w in on]),
         family=np.array([w["family"] for w in on]), modes_at=np.array(solved["kept"]),
         modes_ux_uy_uz_p=np.array([on[i]["modes"] for i in solved["kept"]]),
@@ -77,7 +77,7 @@ def _modes(plt, case: dict, solved: dict, out: Path) -> None:
         figsize=(1.75 * wide + 0.8, 2.25 * len(first) + 0.3),
         subplot_kw={"projection": "3d"} if solid else {},
     )  # fmt: skip
-    draw = _Cube(case, cell) if solid else _Flat(case, cell)
+    draw = _Cube(cell.case, cell) if solid else _Flat(cell.case, cell)
     for (name, i), row in zip(first.items(), axes, strict=True):
         for j, ax in enumerate(row):
             hz = on[i]["frequency"][j]
@@ -101,7 +101,7 @@ def _modes(plt, case: dict, solved: dict, out: Path) -> None:
     bar.outline.set_visible(False)
     said = "How far each point moves, for each mode from its minimum to its maximum"
     if solid:
-        said += ". The front corner is cut away to show the inclusion"
+        said += ". The front corner is cut away to show the inside"
     if len(cell.families) > 1:
         said += ". Blue number: motion in the plane; orange: along z"
     fig.suptitle(said, fontsize=10, color=SOFT)
@@ -127,16 +127,19 @@ class _Flat:
             t = cell.cells[which]
             pieces = ([0, 3, 5], [3, 1, 4], [5, 4, 2], [3, 4, 5])
             self.parts.append(np.vstack([t[:, p] for p in pieces]))
-        # The outline of the inclusion: edges that both materials have, or one next to a void.
+        # The outline of the parts: edges between two of them, or of one next to a void.
         edges = cell.cells[:, np.array(FACES[2])].reshape(-1, 3)
-        owner = np.repeat(cell.inside, 3)
+        part = np.repeat(cell.inside, 3)
         _, name, times = np.unique(
             np.sort(edges[:, :2], 1), axis=0, return_inverse=True, return_counts=True
         )
-        both = np.isin(name, name[owner == 0]) & np.isin(name, name[owner == 1])
+        least, most = np.full(len(times), len(cell.media)), np.zeros(len(times), int)
+        np.minimum.at(least, name, part)
+        np.maximum.at(most, name, part)
+        both = (least != most)[name] & (part == least[name])
         at = self.mm[edges[:, 2]] / case["cell_mm"]
         alone = (times[name] == 1) & (np.abs(at - 0.5).max(1) < 0.5 - 1e-6)
-        rim = (both & (owner == 0)) | alone
+        rim = both | alone
         self.rim, self.rim_fluid = edges[rim], np.repeat(cell.is_fluid, 3)[rim]
 
     def __call__(self, ax, least: float, *moves: np.ndarray) -> None:
@@ -180,7 +183,7 @@ class _Cube:
         q = np.concatenate(quads)
         q[:, :, 1] = 1 - q[:, :, 1]
         centre = np.clip(q.mean(1), 1e-6, 1 - 1e-6) * self.box
-        inside = is_inside(case, centre).astype(int)
+        inside = owner(case, centre)
         kinds = np.array([m["kind"] for m in cell.media])[inside]
         there = kinds != "void"
         self.quads, self.fluid = q[there] * self.box, (kinds == "fluid")[there]
@@ -190,11 +193,12 @@ class _Cube:
             own = cell.nodes[nodes] / cell.steps
             self.nets.append((nodes, own, Delaunay(own)) if len(nodes) else None)
         self.weights = [self._held(net, self.quads.reshape(-1, 3)) for net in self.nets]
-        # The outline of the inclusion, on the matrix's side.
+        # The outline of the parts, which moves with the background.
         self.rims = _outline(case)
-        net = self.nets[case["matrix"]["kind"] == "fluid"]
+        kind = case["background"]["kind"]
+        self.rim_fluid = kind == "fluid" or (kind == "void" and self.nets[0] is None)
+        net = self.nets[self.rim_fluid]
         self.rim_held = [self._held(net, rim * self.box) for rim in self.rims]
-        self.rim_fluid = case["matrix"]["kind"] == "fluid"
 
     def _held(self, net: tuple | None, points: np.ndarray) -> tuple | None:
         """Nodes and weights that give a value at points in mm."""
@@ -236,27 +240,30 @@ class _Cube:
         ax.set_axis_off()
 
 
-def _outline(case: dict) -> list[np.ndarray]:
-    """Where the inclusion meets the matrix on the faces that ``_Cube`` shows, as lines in parts of
-    the cell: on the three cuts, and on an outer side that the inclusion reaches."""
-    half = np.array(case["size_mm"]) / np.array(case["cell_mm"]) / 2
-    out = []
+def _outline(case: dict, n: int = 160) -> list[np.ndarray]:
+    """Where the parts end on the faces that ``_Cube`` shows, as lines in parts of the cell: on the
+    three cuts, and on the outer sides that a part reaches."""
+    from contourpy import contour_generator
+
+    box, out = np.array(case["cell_mm"], float), []
+    at = np.linspace(1e-6, 1 - 1e-6, n + 1)
+    a, b = np.meshgrid(at, at, indexing="ij")
     for axis in range(3):
-        a, b = (i for i in range(3) if i != axis)
-        around = case["shape"] == "sphere" or (case["shape"] == "cylinder" and axis == 2)
-        turn = np.linspace(0, 2 * np.pi, 361)
-        ring = np.c_[np.cos(turn), np.sin(turn)]
-        if not around:  # a rectangle, by stretching the circle to a square
-            ring /= np.abs(ring).max(1)[:, None]
-        for at, cut in ((0.5, True), (1.0, False)):
-            if not cut and half[axis] < 0.5 - 1e-9:
-                continue
-            rim = np.zeros((len(ring), 3))
-            rim[:, axis] = at
-            rim[:, a], rim[:, b] = 0.5 + half[a] * ring[:, 0], 0.5 + half[b] * ring[:, 1]
-            seen = (rim[:, [a, b]] >= 0.5 - 1e-9).all(1) == cut
-            seen &= ~((rim[:, [a, b]] > 1 - 1e-9) | (rim[:, [a, b]] < 1e-9)).any(1)
-            rim[:, 1] = 1 - rim[:, 1]
-            start = np.flatnonzero(np.diff(np.r_[False, seen, False]))
-            out += [rim[i:j] for i, j in zip(start[::2], start[1::2], strict=True) if j - i > 1]
+        others = [i for i in range(3) if i != axis]
+        for place, cut in ((0.5, True), (1 - 1e-6, False)):
+            points = np.zeros((a.size, 3))
+            points[:, axis], points[:, others] = place, np.c_[a.ravel(), b.ravel()]
+            hidden = (points[:, others] >= 0.5).all(1) != cut
+            points[:, 1] = 1 - points[:, 1]  # as in _Cube
+            there = owner(case, points * box)
+            for i, part in enumerate(case["parts"], 1):
+                far = np.min(
+                    [level(part, (points - step) * box) for j, step in pieces(case) if j == i], 0
+                )
+                far = np.where(hidden | (there > i), np.nan, far).reshape(a.shape)
+                for line in contour_generator(at, at, np.ma.masked_invalid(far.T)).lines(1.0):
+                    rim = np.full((len(line), 3), place)
+                    rim[:, others] = line
+                    rim[:, 1] = 1 - rim[:, 1]
+                    out.append(rim)
     return out

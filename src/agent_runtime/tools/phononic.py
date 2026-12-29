@@ -15,169 +15,147 @@ import tempfile
 from pathlib import Path
 from typing import Annotated, Any, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, model_validator
-from pydantic_ai import ToolFailed
+from pydantic import BaseModel, ConfigDict, Field
+from pydantic_ai import ModelRetry, ToolFailed
 
 from agent_runtime.tools import media
 
-__all__ = ["Crystal", "Fluid", "Solid", "Void", "phononic_bands"]
+__all__ = ["Fluid", "Part", "Solid", "UnitCell", "phononic_bands"]
 
 PYTHON_ENV = "AGENT_RT_PHONONIC_PYTHON"
 SOLVER = Path(__file__).with_name("bloch") / "__main__.py"
 MAX_SECONDS = 1800
-SHAPES = {"2D": ("circle", "rectangle"), "3D": ("sphere", "cylinder", "box")}
-ROUND = {"circle": 2, "sphere": 3, "cylinder": 2}  # how many of the extents are the diameter
+EMPTY = "empty"
+AXES = {"1D": "x", "2D": "xy", "3D": "xyz"}
+BANDS = {"2D": 20, "3D": 12}  # if not asked for, by the model
+# For each shape: the model it is for, and the numbers in size_mm.
+SHAPES = {
+    "circle": (2, 1), "rectangle": (2, 2),
+    "sphere": (3, 1), "cylinder": (3, 2), "box": (3, 3),
+}  # fmt: skip
 
 Length = Annotated[float, Field(ge=1e-6, le=1e6)]
+Place = Annotated[float, Field(ge=-1e6, le=1e6)]
 Density = Annotated[float, Field(ge=0.01, le=30000, description="In kg/m3")]
 
 
 class Solid(BaseModel):
-    """A linear elastic solid. It carries pressure and shear waves."""
+    """A metal, polymer, rubber, rock."""
 
     model_config = ConfigDict(extra="forbid")
 
-    kind: Literal["solid"]
-    name: str = Field(max_length=60)
     E_GPa: float = Field(ge=1e-6, le=2000, description="Young's modulus in GPa")
     nu: float = Field(ge=0, le=0.49, description="Poisson ratio")
     density: Density
 
 
 class Fluid(BaseModel):
-    """A liquid or gas at rest, without friction. It carries sound."""
+    """A liquid or gas."""
 
     model_config = ConfigDict(extra="forbid")
 
-    kind: Literal["fluid"]
-    name: str = Field(max_length=60)
     speed: float = Field(ge=10, le=10000, description="Speed of sound in m/s")
     density: Density
 
 
-class Void(BaseModel):
-    """Nothing: a hole in a solid."""
+class Part(BaseModel):
+    """A body in the unit cell."""
 
     model_config = ConfigDict(extra="forbid")
 
-    kind: Literal["void"]
+    shape: Literal["circle", "rectangle", "polygon", "sphere", "cylinder", "box"] = Field(
+        description="circle, rectangle or polygon in a flat cell; sphere, cylinder, box or polygon "
+        "(with a height along z) in a 3D cell"
+    )
+    material: str = Field(description='A name from ``materials``, or "empty" for a hole')
+    size_mm: list[Length] = Field(
+        default=[],
+        max_length=3,
+        description="circle, sphere [diameter]; rectangle [x, y]; box [x, y, z]; cylinder "
+        "[diameter, length]; polygon [] in a flat cell, [height] in a 3D one",
+    )
+    at_mm: list[Place] | None = Field(
+        default=None,
+        min_length=2,
+        max_length=3,
+        description="Where its middle is, from a corner of the cell. Default: the cell's middle",
+    )
+    axis: Literal["x", "y", "z"] = Field(default="z", description="Along which a cylinder lies")
+    turn_deg: float = Field(
+        default=0, ge=-360, le=360, description="A turn about z, for a rectangle, box or polygon"
+    )
+    points_mm: list[Annotated[list[Place], Field(min_length=2, max_length=2)]] = Field(
+        default=[],
+        max_length=100,
+        description="The corners [x, y] of a polygon in order, as seen from at_mm",
+    )
 
 
-class Crystal(BaseModel):
-    """A cell with an inclusion in its middle, that repeats along one, two or three axes."""
+class UnitCell(BaseModel):
+    """What repeats: a rectangle or box of the background material, with parts laid over it."""
 
     model_config = ConfigDict(extra="forbid")
 
-    periodic: Literal["x", "xy", "xyz"] = Field(
-        description="The axes along which the cell repeats, with periodic sides and a phase shift: "
-        "x is a 1D phononic crystal, xy a 2D one, xyz a 3D one (3D model only). The sides across "
-        "the other axes are surfaces: free for a solid, a rigid wall for a fluid"
-    )
-    model: Literal["2D", "3D"] = Field(
-        description="2D: all runs along z without end, in plane strain. 3D: the cell has a size in "
-        "z as well; much slower. Examples: a wide layered plate is x in 2D, a bar x in 3D, "
-        "long rods xy in 2D, a plate with holes or posts xy in 3D with its thickness along z"
-    )
-    cell_mm: list[Length] = Field(
-        min_length=2, max_length=3, description="The cell along x, y, and in 3D z: the period "
-        "along a periodic axis, else the width or thickness"
-    )
-    shape: Literal["circle", "rectangle", "sphere", "cylinder", "box"] = Field(
-        description="The inclusion: circle or rectangle in 2D; sphere, cylinder (its axis along z) "
-        "or box in 3D"
-    )
     size_mm: list[Length] = Field(
         min_length=2,
         max_length=3,
-        description="The extent of the inclusion along x, y, and in 3D z. A diameter is given for "
-        "each axis it lies on: circle [d, d], sphere [d, d, d], cylinder [d, d, height]. An extent "
-        "as large as the cell joins it to the next one: a rectangle or box can so be a layer",
+        description="[x, y] for something long along z, as rods or layers (a 2D model); [x, y, z] "
+        "for anything with a real thickness or height (a 3D model, slower). Along an axis that "
+        "repeats it is the period, along another the width or thickness of the part",
     )
-    matrix: Annotated[Solid | Fluid, Field(discriminator="kind")] = Field(
-        description="What is around the inclusion"
+    background: str = Field(description='A name from ``materials``, or "empty"')
+    parts: list[Part] = Field(
+        default=[],
+        max_length=40,
+        description="Where parts overlap the later one counts. One that crosses a side that "
+        "repeats comes back in on the other side; one that crosses a free side is cut off there",
     )
-    inclusion: Annotated[Solid | Fluid | Void, Field(discriminator="kind")] = Field(
-        description="What the inclusion is made of. A void needs a solid around it"
-    )
-
-    @model_validator(mode="after")
-    def _fits(self) -> Crystal:
-        dim = int(self.model[0])
-        if len(self.periodic) > dim:
-            raise ValueError("a crystal that is periodic along x, y and z needs a 3D model")
-        cell, size = self.cell_mm, self.size_mm
-        shapes = SHAPES[self.model]
-        if self.shape not in shapes:
-            raise ValueError(f"a {self.model} shape is one of {', '.join(shapes)}")
-        if len(cell) != dim or len(size) != dim:
-            raise ValueError(f"a {self.model} crystal has {dim} numbers in cell_mm and size_mm")
-        ties, most = len(self.periodic), 10 if dim == 2 else 4
-        if max(cell[:ties]) > most * min(cell[:ties]) or max(cell) > 10 * min(cell):
-            raise ValueError(f"the cell is too long: one period may be {most} times the other, "
-                             "and one side 10 times another at most")  # fmt: skip
-        across = ROUND.get(self.shape, 1)
-        if len(set(size[:across])) != 1:
-            raise ValueError(f"give the diameter of a {self.shape} {across} times in size_mm")
-        free = [c - s for c, s in zip(cell, size, strict=True)]
-        least = 0.02 if dim == 2 else 0.05
-        joined = [i for i, f in enumerate(free) if f == 0]
-        if any(i < across for i in joined if self.shape in ROUND) or len(joined) == dim:
-            raise ValueError("the inclusion must not touch the next one here")
-        if any(f < least * min(cell) for i, f in enumerate(free) if i not in joined):
-            raise ValueError(f"leave {least:.0%} of the cell free between inclusions")
-        small = min(s for s, f in zip(size, free, strict=True) if f)
-        if small < (0.02 if dim == 2 else 0.1) * max(cell):
-            raise ValueError("the inclusion is too small for the cell")
-        if self.inclusion.kind == "void":
-            if self.matrix.kind != "solid":
-                raise ValueError("a void needs a solid around it; for a bubble take air, a fluid")
-            if len(joined) == dim - 1:
-                raise ValueError("a void right across leaves the solid in pieces")
-        return self
 
 
 def phononic_bands(
-    crystal: Crystal, bands: Annotated[int, Field(ge=4, le=60)] = 20
+    crystal: Literal["1D", "2D", "3D"],
+    unit_cell: UnitCell,
+    materials: dict[str, Solid | Fluid],
+    bands: Annotated[int, Field(ge=4, le=60)] | None = None,
 ) -> dict[str, Any]:
-    """All sound and vibration waves of a phononic crystal, up to a number of bands: the
-    frequencies and mode shapes for each wave vector, from finite elements with periodic sides and
-    a phase shift, and the gaps, where no wave passes along any periodic direction.
+    """The band structure, mode shapes and band gaps of a phononic crystal (PnC). Give its type, its
+    unit cell and its materials; everything else is done here: the periodic sides with their phase
+    shift, the wave vectors, the mesh, the count of modes and the checks.
 
-    You choose the kind of crystal and the model. Decide in this order, from the real part:
+    Examples of cells, a is the period, in mm:
 
-    1. ``periodic``: along which axes does the pattern repeat, many times over? One: x. Two: xy.
-       Three: xyz. An axis along which the part has its real, finite size is not periodic.
-    2. ``model``: 2D if nothing changes along z over a length much larger than the cell, and the
-       waves of interest run across z. 3D if the part has a finite thickness along z, or the
-       inclusion ends (a ball, a short post), or it is a bar with four free sides.
+    - long rods, square: 2D, size [a, a], one circle
+    - long rods, hexagonal: 2D, size [a, 1.7320508 a], a circle in the middle and one at [0, 0]
+    - plate with holes or posts: 2D, size [a, a, thickness], a cylinder [diameter, thickness]
+    - pillars on a plate: 2D, size [a, a, plate + pillar], background "empty", a box for the plate
+      and a cylinder on it
+    - coated rod or ball: the coat first, then the core over it
+    - layered plate: 1D, size [a, thickness], one rectangle [layer, thickness]
+    - bar or beam: 1D, size [a, width, height]
+    - balls in a block, cubic: 3D, size [a, a, a], one sphere; body-centred: one more at [0, 0, 0]
 
-       - layers or strips across a wide plate: x, 2D; cell [period, plate thickness], rectangle
-         [layer, plate thickness]
-       - layers without end, waves in all directions of the plane: xy, 2D; rectangle as high as the
-         cell
-       - bar or beam with a pattern along it: x, 3D; cell [period, width, height]
-       - long rods or long holes: xy, 2D
-       - plate with holes or posts: xy, 3D; cell [period, period, plate thickness]; cylinder as high
-         as the plate for one that goes right through
-       - balls, short rods or boxes in a block: xyz, 3D
-    3. The materials: ``solid`` if it resists shear (metal, polymer, rubber, rock), ``fluid`` for
-       liquids and gases. A hole in a solid is a ``void``, also with air in it, as air hardly moves
-       a solid; take air as a fluid only if the sound in the air is asked for. Look values up, do
-       not guess them, and tell the user which you took.
-    4. ``bands``: a 2D model takes up to a minute, so 20 are fine. A 3D one takes some minutes: 8 to
-       12 first. If ``complete_below_khz`` is under the frequency asked for, ask for more.
+    Any cell that repeats will do. One that holds n smallest cells has the same gaps, and n times as
+    many bands, folded.
 
-    The result says which kind was solved, what was assumed, what each number means and how sure it
-    is: read ``kind``, ``assumed``, ``how_to_read`` and ``checks``, and tell the user about any
-    assumption that does not fit the real part. Files in the media folder: bands.png, modes.png
-    (motion from blue, the least, to red, the most), report.json and modes.npz. Not covered:
-    damping, flow, hexagonal cells, several inclusions in a cell.
+    The result says what was assumed (``assumed``) and what each number means (``how_to_read``).
+    Files in the media folder: bands.png, modes.png (motion from blue, the least, to red, the most),
+    report.json, modes.npz. Not covered: damping, flow, piezoelectric materials.
 
     Args:
-        crystal: Along which axes it is periodic, the model, the cell and what it is made of.
-        bands: How many of the lowest frequencies to find for each wave vector.
+        crystal: The type of PnC, by the axes it repeats along: 1D x, 2D x and y, 3D x, y and z. The
+            sides across the other axes are free surfaces, for a fluid rigid walls.
+        unit_cell: What repeats.
+        materials: The properties of each material, by name. Look them up, do not guess, and tell
+            the user which you took.
+        bands: How many of the lowest bands. Default 20 for a flat cell (a minute), 12 for a 3D one
+            (some minutes). Ask for more if ``complete_below_khz`` is too low.
     """
-    case = {**crystal.model_dump(), "bands": bands}
+    try:
+        case = _case(crystal, unit_cell, materials)
+    except ValueError as error:
+        raise ModelRetry(str(error)) from None
+    model = f"{len(unit_cell.size_mm)}D"
+    case["bands"] = bands or BANDS[model]
     code = hashlib.sha256(
         b"".join(p.read_bytes() for p in sorted(SOLVER.parent.glob("*.py")))
     ).hexdigest()
@@ -204,16 +182,109 @@ def phononic_bands(
     report = json.loads((folder / "report.json").read_text(encoding="utf-8"))
     report.pop("case")
     names = sorted(p.name for p in folder.iterdir())
-    axes = " and ".join(crystal.periodic) if len(crystal.periodic) < 3 else "x, y and z"
-    kind = f"a {len(crystal.periodic)}D phononic crystal, as it repeats along {axes}"
+    axes = {"1D": "x", "2D": "x and y", "3D": "x, y and z"}[crystal]
     files = [f"phononic/{key[:12]}/{name}" for name in names]
     return {
-        "kind": f"{kind}, solved with a {crystal.model} model",
-        "assumed": _assumed(crystal),
+        "kind": f"a {crystal} phononic crystal, as it repeats along {axes}, solved with a {model} "
+        "model",
+        "assumed": _assumed(case),
         **report,
         "how_to_read": HOW_TO_READ,
         "files": files,
     }
+
+
+def _case(crystal: str, cell: UnitCell, materials: dict[str, Solid | Fluid]) -> dict[str, Any]:
+    """The call as the solver takes it. Raises ValueError with what to change."""
+    size, dim, ties = cell.size_mm, len(cell.size_mm), len(AXES[crystal])
+    if ties > dim:
+        raise ValueError("a 3D crystal needs a unit cell with x, y and z in size_mm")
+    most = 10 if dim == 2 else 4
+    if max(size[:ties]) > most * min(size[:ties]) or max(size) > 10 * min(size):
+        raise ValueError(f"the cell is too long: one period may be {most} times another, and one "
+                         "side 10 times another at most")  # fmt: skip
+
+    def medium(name: str) -> dict[str, Any]:
+        if name == EMPTY:
+            return {"kind": "void"}
+        if name not in materials:
+            raise ValueError(f"{name!r} is not in materials, which has {', '.join(materials)}")
+        one = materials[name]
+        return {"kind": one.__class__.__name__.lower(), "name": name, **one.model_dump()}
+
+    parts = []
+    for i, part in enumerate(cell.parts, 1):
+        try:
+            parts.append({**_shape(part, size, ties), "material": medium(part.material)})
+        except ValueError as error:
+            raise ValueError(f"part {i}: {error}") from None
+    return {
+        "cell_mm": size,
+        "periodic": AXES[crystal],
+        "background": medium(cell.background),
+        "parts": parts,
+    }
+
+
+def _shape(part: Part, cell: list[float], ties: int) -> dict[str, Any]:
+    """Its extent along x, y (and z) before a turn, its middle, and what else tells its shape."""
+    dim, shape, size = len(cell), part.shape, list(part.size_mm)
+    need, count = SHAPES.get(shape, (dim, dim - 2))
+    if need != dim:
+        raise ValueError(f"a {shape} is for a unit cell with {need} numbers in size_mm")
+    if len(size) != count:
+        raise ValueError(f"a {shape} has {count} numbers in size_mm here")
+    if bool(part.points_mm) != (shape == "polygon"):
+        raise ValueError("points_mm is for a polygon, and a polygon needs it")
+    if part.turn_deg and shape not in ("rectangle", "box", "polygon"):
+        raise ValueError(f"turn_deg is not for a {shape}")
+    if shape in ("circle", "sphere"):
+        size *= dim
+    elif shape == "cylinder":
+        size = [size[1] if axis == part.axis else size[0] for axis in "xyz"]
+    elif shape == "polygon":
+        x, y = zip(*part.points_mm, strict=True)
+        _simple(part.points_mm)
+        # As far from at_mm on both sides, which need not be the middle.
+        size = [2 * max(map(abs, x)), 2 * max(map(abs, y)), *size]
+    at = part.at_mm or [c / 2 for c in cell]
+    if len(at) != dim:
+        raise ValueError(f"at_mm has {dim} numbers here")
+    at = [a % c if i < ties else a for i, (a, c) in enumerate(zip(at, cell, strict=True))]
+    extent = size
+    if shape == "polygon":
+        extent = [max(x) - min(x), max(y) - min(y), *size[2:]]
+    for i, axis in enumerate("xyz"[:ties]):
+        if extent[i] > cell[i] * (1 + 1e-9):
+            raise ValueError(f"it is longer than the cell along {axis}")
+        along = shape == "cylinder" and axis == part.axis
+        if shape in ("circle", "sphere", "cylinder") and not along and extent[i] >= cell[i]:
+            raise ValueError("it just touches its copy in the next cell: make it smaller")
+    if min(extent) < (0.02 if dim == 2 else 0.05) * max(cell[:ties]):
+        raise ValueError("it is too thin for the cell")
+    return {"shape": shape, "size_mm": size, "at_mm": at, "axis": part.axis,
+            "turn_deg": part.turn_deg, "points_mm": part.points_mm}  # fmt: skip
+
+
+def _simple(dots: list[list[float]]) -> None:
+    """Raises if a polygon is flat or crosses itself."""
+
+    def side(a: list[float], b: list[float], c: list[float]) -> float:
+        return (b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0])
+
+    n = len(dots)
+    area = sum(side([0, 0], a, b) for a, b in zip(dots, [*dots[1:], dots[0]], strict=True))
+    if n < 3 or abs(area) < 1e-9 * max(abs(x) for dot in dots for x in dot) ** 2:
+        raise ValueError("a polygon needs three corners or more, not in one line")
+    lines = [(dots[i], dots[(i + 1) % n]) for i in range(n)]
+    for i in range(n):
+        for j in range(i + 1, n):
+            (a, b), (c, d) = lines[i], lines[j]
+            if a == b or c == d:
+                raise ValueError("two corners of the polygon are the same")
+            crossed = side(a, b, c) * side(a, b, d) <= 0 and side(c, d, a) * side(c, d, b) <= 0
+            if crossed and (j - i) % n not in (1, n - 1):
+                raise ValueError("the polygon crosses itself: give its corners in order")
 
 
 HOW_TO_READ = {
@@ -225,40 +296,44 @@ HOW_TO_READ = {
     "complete_below_khz": "all waves up to here are found; nothing is known above",
     "bands": "the lowest and highest frequency of each band over all wave vectors",
     "at_corners": "the modes at the corners of the zone: Γ is k = 0 (all cells move alike), X is "
-    "half a wave in a cell along x, M along x and y, R along x, y and z",
+    "half a wave in a cell along x, Y along y, Z along z, M or S along x and y (M' with y turned "
+    "round), U along x and z, T along y and z, R along all three",
     "k_over_edge": "the wave vector along x, y, z over the edge of the zone, pi / cell",
     "along_xyz": "parts of the motion energy along x, y and z. Along the wave vector: a pressure "
     "or stretching wave; across it: a shear, bending or twisting one",
-    "energy_in_inclusion": "part of the motion energy in the inclusion; the rest is in the matrix",
-    "inclusion_shifts, inclusion_turns": "parts of the inclusion's own energy: moving as a whole, "
-    "turning about its middle; what is left of 1 is changing shape",
+    "energy_in_parts": "the share of the motion energy in each part, in the order given; the rest "
+    "is in the background",
+    "liveliest_part, it_shifts, it_turns": "the solid part with the most of it, by its number from "
+    "1, and the shares of its own energy: moving as a whole, turning about its middle; what is "
+    "left of 1 is changing shape",
     "least_over_most": "the least displacement over the most: 1 means all moves alike, 0 that some "
     "point stands still",
-    "most_in, most_at_mm": "where the displacement is largest, from a corner of the cell",
+    "most_in, most_at_mm": "where the displacement is largest, from a corner of the cell; "
+    "``part 2 on part 1`` is where they meet",
     "change_with_a_finer_mesh": "the largest relative change of a frequency when the mesh is made "
     "finer: the error of the numbers, without that of the material values",
 }
 
 
-def _assumed(crystal: Crystal) -> list[str]:
+def _assumed(case: dict[str, Any]) -> list[str]:
     """What the model takes for granted, in words an agent can hold against the real part."""
-    kinds = {crystal.matrix.kind, crystal.inclusion.kind}
-    out = [f"the pattern repeats without end along {', '.join(crystal.periodic)}"]
-    if crystal.model == "2D":
+    cell, periodic = case["cell_mm"], case["periodic"]
+    kinds = {m["kind"] for m in (case["background"], *(p["material"] for p in case["parts"]))}
+    out = [f"the pattern repeats without end along {', '.join(periodic)}"]
+    if len(cell) == 2:
         out.append("nothing changes along z, and the part is long along z (plane strain); waves "
                    "that run along z are left out")  # fmt: skip
-    for axis, length in zip("xyz", crystal.cell_mm, strict=False):
-        if axis not in crystal.periodic:
+    for axis, length in zip("xyz", cell, strict=False):
+        if axis not in periodic:
             sides = {"solid": "free surfaces", "fluid": "rigid walls"}
             at = " and ".join(sides[k] for k in ("solid", "fluid") if k in kinds)
-            out.append(f"the part is {length:g} mm along {axis}, with {at} at its two sides, and "
+            out.append(f"the cell is {length:g} mm along {axis}, with {at} at its two sides, and "
                        "nothing around it")  # fmt: skip
-    if kinds == {"solid"}:
-        out.append("the two solids are bonded")
     if "solid" in kinds:
-        out.append("solids are linear elastic, the same in all directions, without damping")
+        out.append("solids are linear elastic, the same in all directions, without damping, and "
+                   "bonded where they meet")  # fmt: skip
     if "fluid" in kinds:
         out.append("fluids are at rest, without friction")
     if "void" in kinds:
-        out.append("the holes are empty")
+        out.append("empty places have nothing in them, not even air")
     return out
