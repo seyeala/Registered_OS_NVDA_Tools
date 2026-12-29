@@ -9,8 +9,9 @@ import numpy as np
 
 from .crystal import corners
 from .mesh import is_inside
-from .waves import Cell
+from .waves import FACES, Cell
 
+HEAT = "turbo"  # from blue, the least, over green and yellow to red, the most
 COLORS, INK, SOFT = ("#2a78d6", "#eb6834"), "#222222", "#666666"
 
 
@@ -73,7 +74,8 @@ def _modes(plt, case: dict, solved: dict, out: Path) -> None:
     wide, solid = min(case["bands"], 8), cell.dim == 3
     fig, axes = plt.subplots(
         len(first), wide, squeeze=False, layout="constrained",
-        figsize=(1.75 * wide, 2.05 * len(first)), subplot_kw={"projection": "3d"} if solid else {},
+        figsize=(1.75 * wide + 0.8, 2.25 * len(first) + 0.3),
+        subplot_kw={"projection": "3d"} if solid else {},
     )  # fmt: skip
     draw = _Cube(case, cell) if solid else _Flat(case, cell)
     for (name, i), row in zip(first.items(), axes, strict=True):
@@ -83,20 +85,39 @@ def _modes(plt, case: dict, solved: dict, out: Path) -> None:
             every = np.concatenate(parts)
             turn = np.exp(-1j * np.angle(every.ravel()[np.abs(every).argmax()]))
             most = np.linalg.norm(every, axis=1).max() or 1
-            draw(ax, *(p * turn / most for p in parts))
+            least = on[i]["plot"][j]["least"]
+            draw(ax, least, *(p * turn / most for p in parts))
             color = COLORS[on[i]["family"][j]] if len(cell.families) > 1 else INK
-            ax.set_title(f"{hz / 1e3:.4g} kHz", fontsize=9, color=color)
+            ax.set_title(f"{hz / 1e3:.4g} kHz\n", fontsize=9, color=color)
+            ax.annotate(f"min {least:.2g}, max 1", (0.5, 1), (0, 5), "axes fraction",
+                        "offset points", fontsize=7.5, color=SOFT, ha="center")  # fmt: skip
         if solid:
-            row[0].text2D(-0.02, 0.5, name, transform=row[0].transAxes, fontsize=14)
+            row[0].text2D(0.0, 0.92, name, transform=row[0].transAxes, fontsize=14)
         else:
             row[0].set_ylabel(name, rotation=0, labelpad=12, fontsize=14, color=INK)
-    said = "How far each point moves (darker: more)"
+    heat = plt.cm.ScalarMappable(cmap=_heat())
+    bar = fig.colorbar(heat, ax=axes, shrink=0.8, aspect=30, pad=0.02)
+    bar.set_ticks([0, 1], labels=["min", "max"])
+    bar.outline.set_visible(False)
+    said = "How far each point moves, for each mode from its minimum to its maximum"
     if solid:
         said += ". The front corner is cut away to show the inclusion"
     if len(cell.families) > 1:
         said += ". Blue number: motion in the plane; orange: along z"
     fig.suptitle(said, fontsize=10, color=SOFT)
     fig.savefig(out / "modes.png", dpi=130)
+
+
+def _heat():
+    from matplotlib import colormaps
+    from matplotlib.colors import ListedColormap
+
+    return ListedColormap(colormaps[HEAT](np.linspace(0.08, 0.95, 256)))  # its ends are near black
+
+
+def _spread(far: np.ndarray, least: float) -> np.ndarray:
+    """From 0 at the least motion of a mode to 1 at the most. All is most if all moves alike."""
+    return np.ones_like(far) if least > 0.98 else np.clip((far - least) / (1 - least), 0, 1)
 
 
 class _Flat:
@@ -106,13 +127,31 @@ class _Flat:
             t = cell.cells[which]
             pieces = ([0, 3, 5], [3, 1, 4], [5, 4, 2], [3, 4, 5])
             self.parts.append(np.vstack([t[:, p] for p in pieces]))
+        # The outline of the inclusion: edges that both materials have, or one next to a void.
+        edges = cell.cells[:, np.array(FACES[2])].reshape(-1, 3)
+        owner = np.repeat(cell.inside, 3)
+        _, name, times = np.unique(
+            np.sort(edges[:, :2], 1), axis=0, return_inverse=True, return_counts=True
+        )
+        both = np.isin(name, name[owner == 0]) & np.isin(name, name[owner == 1])
+        at = self.mm[edges[:, 2]] / case["cell_mm"]
+        alone = (times[name] == 1) & (np.abs(at - 0.5).max(1) < 0.5 - 1e-6)
+        rim = (both & (owner == 0)) | alone
+        self.rim, self.rim_fluid = edges[rim], np.repeat(cell.is_fluid, 3)[rim]
 
-    def __call__(self, ax, *moves: np.ndarray) -> None:
+    def __call__(self, ax, least: float, *moves: np.ndarray) -> None:
+        from matplotlib.collections import LineCollection
+
         for t, move in zip(self.parts, moves, strict=True):
             if len(t):
                 moved = self.mm + self.push * move.real[:, :2]
                 far = np.minimum(np.linalg.norm(move, axis=1), 1)
-                ax.tricontourf(*moved.T, t, far, levels=np.linspace(0, 1.001, 17), cmap="Blues")
+                ax.tripcolor(*moved.T, t, _spread(far, least), cmap=_heat(), vmin=0, vmax=1,
+                             shading="gouraud", rasterized=True)  # fmt: skip
+        if len(self.rim):
+            on = np.where(self.rim_fluid[:, None, None], moves[1][self.rim], moves[0][self.rim])
+            lines = self.mm[self.rim] + self.push * on.real[:, :, :2]
+            ax.add_collection(LineCollection(lines[:, [0, 2, 1]], colors=INK, lw=0.7))
         ax.set(aspect="equal", xticks=[], yticks=[])
         ax.spines[:].set_visible(False)
 
@@ -121,7 +160,7 @@ class _Cube:
     """The sides of the cell that are seen, with the front corner cut out to its middle."""
 
     def __init__(self, case: dict, cell: Cell, n: int = 26) -> None:
-        from scipy.spatial import Delaunay, cKDTree
+        from scipy.spatial import Delaunay
 
         self.box = np.array(case["cell_mm"], float)
         edges = np.linspace(0, 1, n + 1)
@@ -145,25 +184,35 @@ class _Cube:
         kinds = np.array([m["kind"] for m in cell.media])[inside]
         there = kinds != "void"
         self.quads, self.fluid = q[there] * self.box, (kinds == "fluid")[there]
-        self.weights = []
+        self.nets = []
         for which in (~cell.is_fluid, cell.is_fluid):
             nodes = np.unique(cell.cells[which])
-            if not len(nodes):
-                self.weights.append(None)
-                continue
             own = cell.nodes[nodes] / cell.steps
-            net = Delaunay(own)
-            at = np.clip(self.quads.reshape(-1, 3) / self.box, 1e-7, 1 - 1e-7)
-            found = net.find_simplex(at, tol=1e-6)
-            turn = net.transform[found]
-            part = np.einsum("nij,nj->ni", turn[:, :3], at - turn[:, 3])
-            weight, near = np.c_[part, 1 - part.sum(1)], net.simplices[found]
-            lost = (found < 0) | ~np.isfinite(weight).all(1)  # just outside: as the nearest node
-            near[lost], weight[lost] = cKDTree(own).query(at[lost])[1][:, None], 0.25
-            self.weights.append((nodes[near], weight))
+            self.nets.append((nodes, own, Delaunay(own)) if len(nodes) else None)
+        self.weights = [self._held(net, self.quads.reshape(-1, 3)) for net in self.nets]
+        # The outline of the inclusion, on the matrix's side.
+        self.rims = _outline(case)
+        net = self.nets[case["matrix"]["kind"] == "fluid"]
+        self.rim_held = [self._held(net, rim * self.box) for rim in self.rims]
+        self.rim_fluid = case["matrix"]["kind"] == "fluid"
 
-    def __call__(self, ax, *moves: np.ndarray) -> None:
-        from matplotlib import colormaps
+    def _held(self, net: tuple | None, points: np.ndarray) -> tuple | None:
+        """Nodes and weights that give a value at points in mm."""
+        from scipy.spatial import cKDTree
+
+        if net is None:
+            return None
+        nodes, own, mesh = net
+        at = np.clip(points / self.box, 1e-7, 1 - 1e-7)
+        found = mesh.find_simplex(at, tol=1e-6)
+        turn = mesh.transform[found]
+        part = np.einsum("nij,nj->ni", turn[:, :3], at - turn[:, 3])
+        weight, near = np.c_[part, 1 - part.sum(1)], mesh.simplices[found]
+        lost = (found < 0) | ~np.isfinite(weight).all(1)  # just outside: as the nearest node
+        near[lost], weight[lost] = cKDTree(own).query(at[lost])[1][:, None], 0.25
+        return nodes[near], weight
+
+    def __call__(self, ax, least: float, *moves: np.ndarray) -> None:
         from mpl_toolkits.mplot3d.art3d import Poly3DCollection
 
         values = np.zeros((*self.quads.shape,), complex)
@@ -174,9 +223,40 @@ class _Cube:
                 values[on] = got.reshape(values.shape)[on]
         far = np.minimum(np.linalg.norm(values, axis=2).mean(1), 1)
         moved = self.quads + 0.08 * self.box.min() * values.real
-        faces = colormaps["Blues"](0.08 + 0.92 * far)
+        faces = _heat()(_spread(far, least))
         ax.add_collection3d(Poly3DCollection(moved, facecolors=faces, edgecolors=faces, lw=0.2))
+        toward = np.array([0.012, -0.012, 0.012]) * self.box.min()  # just in front of the faces
+        for rim, (nodes, weight) in zip(self.rims, self.rim_held, strict=True):
+            move = np.einsum("ni,nic->nc", weight, moves[self.rim_fluid][nodes]).real
+            line = rim * self.box + 0.08 * self.box.min() * move + toward
+            ax.plot(*line.T, color=INK, lw=0.8, zorder=10)
         ax.set(xlim=(0, self.box[0]), ylim=(0, self.box[1]), zlim=(0, self.box[2]))
         ax.set_box_aspect(tuple(self.box), zoom=1.05)  # it changes an array
         ax.view_init(24, -38)
         ax.set_axis_off()
+
+
+def _outline(case: dict) -> list[np.ndarray]:
+    """Where the inclusion meets the matrix on the faces that ``_Cube`` shows, as lines in parts of
+    the cell: on the three cuts, and on an outer side that the inclusion reaches."""
+    half = np.array(case["size_mm"]) / np.array(case["cell_mm"]) / 2
+    out = []
+    for axis in range(3):
+        a, b = (i for i in range(3) if i != axis)
+        around = case["shape"] == "sphere" or (case["shape"] == "cylinder" and axis == 2)
+        turn = np.linspace(0, 2 * np.pi, 361)
+        ring = np.c_[np.cos(turn), np.sin(turn)]
+        if not around:  # a rectangle, by stretching the circle to a square
+            ring /= np.abs(ring).max(1)[:, None]
+        for at, cut in ((0.5, True), (1.0, False)):
+            if not cut and half[axis] < 0.5 - 1e-9:
+                continue
+            rim = np.zeros((len(ring), 3))
+            rim[:, axis] = at
+            rim[:, a], rim[:, b] = 0.5 + half[a] * ring[:, 0], 0.5 + half[b] * ring[:, 1]
+            seen = (rim[:, [a, b]] >= 0.5 - 1e-9).all(1) == cut
+            seen &= ~((rim[:, [a, b]] > 1 - 1e-9) | (rim[:, [a, b]] < 1e-9)).any(1)
+            rim[:, 1] = 1 - rim[:, 1]
+            start = np.flatnonzero(np.diff(np.r_[False, seen, False]))
+            out += [rim[i:j] for i, j in zip(start[::2], start[1::2], strict=True) if j - i > 1]
+    return out

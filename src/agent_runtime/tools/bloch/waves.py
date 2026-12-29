@@ -245,6 +245,7 @@ class Cell:
             "square": squares,
             "family": np.repeat(np.arange(len(found)), count)[order],
             "said": np.array(said),
+            "plot": [self.look(m, s) for m, s in zip(modes, squares, strict=True)],
             "modes": modes.astype(np.complex64),
             "residual": max(r for _, _, r in found),
         }
@@ -272,6 +273,30 @@ class Cell:
             pull = mass @ rigid
             shares.append(abs(np.vdot(pull, u)) ** 2 / np.vdot(pull, rigid) / inner)
         return part, float(sum(shares[:3])), float(sum(shares[3:]))
+
+    def look(self, mode: np.ndarray, square: float) -> dict:
+        """What a picture of a mode shows, in numbers: the parts of its motion energy along x, y
+        and z, the least motion over the most, and where the most is, if not everywhere."""
+        along = np.array([sum(np.vdot(u, m @ u).real for m in self.motion) for u in mode[:, :3].T])
+        cells = self.cells[self.is_fluid]
+        if len(cells) and square:
+            rho = self._of(lambda m: m["density"])[self.is_fluid]
+            for _, slope, volume in self.points:
+                pull = np.einsum("eni,en->ei", slope[self.is_fluid], mode[cells, PRESSURE])
+                part = (np.abs(pull) ** 2 * (volume[self.is_fluid] / rho)[:, None]).sum(0)
+                along[: self.dim] += part / square
+        far = np.maximum(*(np.linalg.norm(u, axis=1) for u in self.movement(mode, square)))
+        most = int(far.argmax())
+        inside = {int(i) for i in self.inside[(self.cells == most).any(1)]}
+        evenly = far.min() > 0.98 * far.max()
+        return {
+            "along": along / along.sum(),
+            "least": float(far.min() / far.max()),
+            "at_mm": None if evenly else [round(float(x), 3) for x in self.nodes[most] * 1e3],
+            "in": "all of it" if evenly else ("matrix", "inclusion", "where they meet")[
+                2 if len(inside) == 2 else inside.pop()
+            ],
+        }  # fmt: skip
 
     def movement(self, mode: np.ndarray, square: float) -> tuple[np.ndarray, np.ndarray]:
         """How the nodes of the solid and those of the fluid move, for pictures. At a wall both have

@@ -57,6 +57,7 @@ def test_a_crystal_becomes_a_report_and_files(home: Path) -> None:
     made = phononic.phononic_bands(crystal())
     assert made["gaps_for_all_waves"] == [{"from_khz": 1}] and "case" not in made
     assert made["kind"] == "a 2D phononic crystal, periodic along x and y, in a 2D model"
+    assert any("plane strain" in line for line in made["assumed"])
     picture, report = made["files"]
     assert (home / "media" / picture).read_text() == "bloch"
     case = json.loads((home / "media" / report).read_text())["case"]
@@ -65,6 +66,16 @@ def test_a_crystal_becomes_a_report_and_files(home: Path) -> None:
     assert phononic.phononic_bands(crystal(), 30)["files"] != made["files"]
     assert (home / "asked").read_text() == "xx"
     assert len(list((home / "media/phononic").iterdir())) == 2  # nothing half done stays
+
+
+def test_the_agent_is_told_what_was_assumed(home: Path) -> None:
+    plate = {**BALLS, "periodic": "xy", "cell_mm": [10, 10, 9]}
+    said = phononic.phononic_bands(crystal(**plate))["assumed"]
+    assert any("9 mm along z, with free surfaces" in line for line in said)
+    assert not any("plane strain" in line for line in said)
+    said = phononic._assumed(crystal(periodic="x", matrix=WATER))
+    assert any("free surfaces and rigid walls" in s for s in said) and "bonded" not in str(said)
+    assert "the holes are empty" in phononic._assumed(crystal(inclusion=VOID))
 
 
 def test_a_failure_is_said_and_leaves_nothing(home: Path) -> None:

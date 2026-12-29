@@ -37,9 +37,15 @@ carries, and which frequencies it stops.
 7. **Modes are kept** for every wave vector on the path, up to 150 MB; beyond that evenly fewer, and
    always those of the corners. All frequencies are kept.
 8. **Modes are also told in numbers**, since most agents cannot see a picture: how much of the motion
-   energy is in the inclusion, and whether a solid one shifts, turns or changes shape. Each gap comes
-   with the modes at its two edges.
-9. The result's folder is named after the case, so that a repeated call returns the same files.
+   energy is in the inclusion, and whether a solid one shifts, turns or changes shape; the parts of it
+   along x, y and z; the least motion over the most, and where the most is. Each gap comes with the
+   modes at its two edges. In the picture each mode has its own scale, from blue at its least motion
+   to red at its most, and the outline of the inclusion.
+9. **The agent picks, with what it needs to pick.** The tool's description says how to get from a real
+   part to `periodic`, `model`, the cell and the media. The result says what was taken for granted
+   (`assumed`), so that the agent can hold it against the part, and what each number means
+   (`how_to_read`).
+10. The result's folder is named after the case, so that a repeated call returns the same files.
 
 It is off in `config/` until an operator enables it.
 

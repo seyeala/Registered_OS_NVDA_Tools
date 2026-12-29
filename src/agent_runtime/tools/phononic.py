@@ -141,16 +141,37 @@ def phononic_bands(
 ) -> dict[str, Any]:
     """All sound and vibration waves of a phononic crystal, up to a number of bands: the
     frequencies and mode shapes for each wave vector, from finite elements with periodic sides and
-    a phase shift. The crystal is periodic along one, two or three axes, in a 2D or 3D model, and
-    made of solids, fluids or holes. Solids are elastic, and act with fluids where they meet.
-    Returns the gaps in kHz where no wave passes along any periodic direction, with the modes at
-    their edges, the modes at the corners of the zone, and files in the media folder: bands.png,
-    modes.png, report.json with all numbers, and modes.npz with the modes. A mode is given in
-    parts of 1: energy_in_inclusion is the part of its motion energy that is in the inclusion, the
-    rest is in the matrix; of a solid inclusion's part, inclusion_shifts is its moving as a whole
-    and inclusion_turns its turning; what is left of 1 is its changing shape. It says how sure the
-    numbers are under checks. 2D takes up to a minute; 3D some minutes, so ask for 8 to 12 bands
-    first. Not covered: damping, flow, and in a 2D model waves that run along z.
+    a phase shift, and the gaps, where no wave passes along any periodic direction.
+
+    You choose the kind of crystal and the model. Decide in this order, from the real part:
+
+    1. ``periodic``: along which axes does the pattern repeat, many times over? One: x. Two: xy.
+       Three: xyz. An axis along which the part has its real, finite size is not periodic.
+    2. ``model``: 2D if nothing changes along z over a length much larger than the cell, and the
+       waves of interest run across z. 3D if the part has a finite thickness along z, or the
+       inclusion ends (a ball, a short post), or it is a bar with four free sides.
+
+       - layers or strips across a wide plate: x, 2D; cell [period, plate thickness], rectangle
+         [layer, plate thickness]
+       - layers without end, waves in all directions of the plane: xy, 2D; rectangle as high as the
+         cell
+       - bar or beam with a pattern along it: x, 3D; cell [period, width, height]
+       - long rods or long holes: xy, 2D
+       - plate with holes or posts: xy, 3D; cell [period, period, plate thickness]; cylinder as high
+         as the plate for one that goes right through
+       - balls, short rods or boxes in a block: xyz, 3D
+    3. The materials: ``solid`` if it resists shear (metal, polymer, rubber, rock), ``fluid`` for
+       liquids and gases. A hole in a solid is a ``void``, also with air in it, as air hardly moves
+       a solid; take air as a fluid only if the sound in the air is asked for. Look values up, do
+       not guess them, and tell the user which you took.
+    4. ``bands``: a 2D model takes up to a minute, so 20 are fine. A 3D one takes some minutes: 8 to
+       12 first. If ``complete_below_khz`` is under the frequency asked for, ask for more.
+
+    The result says which kind was solved, what was assumed, what each number means and how sure it
+    is: read ``kind``, ``assumed``, ``how_to_read`` and ``checks``, and tell the user about any
+    assumption that does not fit the real part. Files in the media folder: bands.png, modes.png
+    (motion from blue, the least, to red, the most), report.json and modes.npz. Not covered:
+    damping, flow, hexagonal cells, several inclusions in a cell.
 
     Args:
         crystal: Along which axes it is periodic, the model, the cell and what it is made of.
@@ -186,4 +207,56 @@ def phononic_bands(
     axes = " and ".join(crystal.periodic) if len(crystal.periodic) < 3 else "x, y and z"
     kind = f"a {len(crystal.periodic)}D phononic crystal, periodic along {axes}"
     files = [f"phononic/{key[:12]}/{name}" for name in names]
-    return {"kind": f"{kind}, in a {crystal.model} model", **report, "files": files}
+    return {
+        "kind": f"{kind}, in a {crystal.model} model",
+        "assumed": _assumed(crystal),
+        **report,
+        "how_to_read": HOW_TO_READ,
+        "files": files,
+    }
+
+
+HOW_TO_READ = {
+    "gaps_for_all_waves": "ranges in kHz without any wave, over the path and a grid of the zone, "
+    "with the modes at both edges",
+    "gaps_for_motion": "gaps for one kind of motion alone; waves of the other kind may pass there",
+    "complete_below_khz": "all waves up to here are found; nothing is known above",
+    "bands": "the lowest and highest frequency of each band over all wave vectors",
+    "at_corners": "the modes at the corners of the zone: Γ is k = 0 (all cells move alike), X is "
+    "half a wave in a cell along x, M along x and y, R along x, y and z",
+    "k_over_edge": "the wave vector along x, y, z over the edge of the zone, pi / cell",
+    "along_xyz": "parts of the motion energy along x, y and z. Along the wave vector: a pressure "
+    "or stretching wave; across it: a shear, bending or twisting one",
+    "energy_in_inclusion": "part of the motion energy in the inclusion; the rest is in the matrix",
+    "inclusion_shifts, inclusion_turns": "parts of the inclusion's own energy: moving as a whole, "
+    "turning about its middle; what is left of 1 is changing shape",
+    "least_over_most": "the least displacement over the most: 1 means all moves alike, 0 that some "
+    "point stands still",
+    "most_in, most_at_mm": "where the displacement is largest, from a corner of the cell",
+    "change_with_a_finer_mesh": "the largest relative change of a frequency when the mesh is made "
+    "finer: the error of the numbers, without that of the material values",
+}
+
+
+def _assumed(crystal: Crystal) -> list[str]:
+    """What the model takes for granted, in words an agent can hold against the real part."""
+    kinds = {crystal.matrix.kind, crystal.inclusion.kind}
+    out = [f"the pattern repeats without end along {', '.join(crystal.periodic)}"]
+    if crystal.model == "2D":
+        out.append("nothing changes along z, and the part is long along z (plane strain); waves "
+                   "that run along z are left out")  # fmt: skip
+    for axis, length in zip("xyz", crystal.cell_mm, strict=False):
+        if axis not in crystal.periodic:
+            sides = {"solid": "free surfaces", "fluid": "rigid walls"}
+            at = " and ".join(sides[k] for k in ("solid", "fluid") if k in kinds)
+            out.append(f"the part is {length:g} mm along {axis}, with {at} at its two sides, and "
+                       "nothing around it")  # fmt: skip
+    if kinds == {"solid"}:
+        out.append("the two solids are bonded")
+    if "solid" in kinds:
+        out.append("solids are linear elastic, the same in all directions, without damping")
+    if "fluid" in kinds:
+        out.append("fluids are at rest, without friction")
+    if "void" in kinds:
+        out.append("the holes are empty")
+    return out

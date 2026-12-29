@@ -101,7 +101,18 @@ def _wave(cell: Cell, found: dict, band: int) -> dict:
     }
     if cell.media[1]["kind"] == "solid":
         out |= {"inclusion_shifts": shifts, "inclusion_turns": turns}
-    return out
+    look = found["plot"][band]
+    return out | {
+        "along_xyz": [round(float(x), 2) for x in look["along"]],
+        "least_over_most": round(look["least"], 2),
+        "most_in": look["in"],
+        "most_at_mm": look["at_mm"],
+    }
+
+
+def _table(rows: list[dict]) -> dict:
+    """Rows of the same keys, with these said once."""
+    return {"columns": list(rows[0]), "rows": [list(row.values()) for row in rows]}
 
 
 def _with_edges(cell: Cell, found: list[dict], at: np.ndarray, rows: list[dict]) -> list[dict]:
@@ -192,7 +203,15 @@ def solve(case: dict, workers: int = 4) -> dict:
         ),
         **({"gaps_for_motion": single} if len(single) > 1 else {}),
         "complete_below_khz": khz(everywhere[:, -1].min()),
-        "at_corners": corner,
+        "bands": _table(
+            [
+                {"band": i + 1, "from_khz": khz(low), "to_khz": khz(high)}
+                for i, (low, high) in enumerate(
+                    zip(everywhere.min(0), everywhere.max(0), strict=True)
+                )
+            ]
+        ),
+        "at_corners": {name: _table(rows) for name, rows in corner.items()},
         "checks": {
             "modes_missing": 0,  # else Cell.waves had raised
             "largest_residual": float(f"{max(f['residual'] for f in found):.1e}"),

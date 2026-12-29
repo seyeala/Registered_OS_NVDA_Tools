@@ -241,6 +241,19 @@ def test_a_mode_is_told_in_numbers() -> None:
     assert ((still["said"] >= -1e-9) & (still["said"] <= 1 + 1e-9)).all()
 
 
+def test_a_mode_is_told_as_its_picture_shows_it() -> None:
+    cell = waves.Cell(case(inclusion=EPOXY, size_mm=[4, 4]), 0.08)  # plain waves along x
+    found = cell.waves(np.array([0.5, 0]) * np.pi / cell.steps, 3)
+    looks = [p["along"].round(3).tolist() for p in found["plot"]]
+    assert looks == [[0, 1, 0], [0, 0, 1], [1, 0, 0]] or looks == [[0, 0, 1], [0, 1, 0], [1, 0, 0]]
+    assert all(p["least"] > 0.99 and p["at_mm"] is None for p in found["plot"])
+    sound = waves.Cell(case(matrix=WATER), 0.08).waves(np.array([1, 0]) * np.pi / 0.01, 1)
+    (look,) = sound["plot"]
+    assert look["along"].sum() == pytest.approx(1) and look["in"] in ("matrix", "where they meet")
+    x, y = np.abs(np.array(look["at_mm"]) - 5)
+    assert x < 1.5 and y > 3.5 and look["least"] < 0.2  # through the narrow way over the rod
+
+
 def test_the_parts_of_the_zone_that_are_solved() -> None:
     def names(**more: Any) -> str:
         return "".join(name for name, _ in crystal.corners(case(len(more["cell_mm"]), **more)))
