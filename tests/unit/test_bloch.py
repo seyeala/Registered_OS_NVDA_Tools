@@ -10,7 +10,7 @@ np = pytest.importorskip("numpy")
 pytest.importorskip("scipy")
 pytest.importorskip("gmsh")
 
-from agent_runtime.tools.bloch import crystal, waves  # noqa: E402
+from agent_runtime.tools.bloch import crystal, pictures, waves  # noqa: E402
 
 STEEL = {"kind": "solid", "E_GPa": 210, "nu": 0.3, "density": 7800}
 EPOXY = {"kind": "solid", "E_GPa": 4.35, "nu": 0.368, "density": 1180}
@@ -116,6 +116,27 @@ def test_the_edges_differ_by_the_phase_shift(matrix: dict[str, Any], inclusion: 
     assert np.allclose(modes[:, far], np.exp(1j * k[0] * 0.01) * modes[:, near], rtol=1e-4)
 
 
+@pytest.mark.parametrize("matrix, inclusion", [(EPOXY, STEEL), (WATER, STEEL), (EPOXY, VOID)])
+def test_a_3d_cell_is_periodic_along_all_three_axes(
+    matrix: dict[str, Any], inclusion: dict[str, Any]
+) -> None:
+    sides = {"cell_mm": [10, 11, 12], "size_mm": [6, 6, 6]}
+    cell = waves.Cell(case(3, matrix=matrix, inclusion=inclusion, **sides), 0.25)
+    k = np.array([0.6, 0.25, 0.4]) * np.pi / cell.steps
+    found = cell.waves(k, 5)
+    place = {tuple(np.round(x, 9)): i for i, x in enumerate(cell.nodes)}
+    for axis in range(3):
+        far = np.flatnonzero(cell.nodes[:, axis] > cell.steps[axis] - 1e-9)
+        step = np.eye(3)[axis] * cell.steps
+        near = [place[tuple(np.round(x - step, 9) + 0.0)] for x in cell.nodes[far]]
+        assert len(far) > 20 and np.abs(found["modes"][:, far]).max() > 0
+        shift = np.exp(1j * k[axis] * cell.steps[axis])
+        assert np.allclose(found["modes"][:, far], shift * found["modes"][:, near], rtol=1e-4)
+        # A whole turn of the phase over the cell is no change at all.
+        again = k + 2 * np.pi * np.eye(3)[axis] / cell.steps
+        assert cell.waves(again, 5)["frequency"] == pytest.approx(found["frequency"], rel=1e-6)
+
+
 @pytest.mark.parametrize("matrix, name", [(EPOXY, "eigsh"), (WATER, "eigs")])
 def test_a_mode_left_out_is_noticed(
     matrix: dict[str, Any], name: str, monkeypatch: pytest.MonkeyPatch
@@ -155,6 +176,20 @@ def test_the_parts_of_the_zone_that_are_solved() -> None:
     assert names(cell_mm=[10, 9, 8], size_mm=[4] * 3) == "ΓXSYΓZURTZ"
     assert len(crystal.inner(case(3))) == 35
     assert len(crystal.inner(case(3, size_mm=[8, 7, 6]))) == 125
+
+
+@pytest.mark.parametrize("dim, inclusion", [(3, STEEL), (3, VOID), (2, WATER)])
+def test_the_pictures(dim: int, inclusion: dict[str, Any], tmp_path: Any) -> None:
+    pyplot = pytest.importorskip("matplotlib.pyplot")
+    one = case(dim, inclusion=inclusion, bands=4)
+    cell, marks = waves.Cell(one, 0.25 if dim == 3 else 0.1), crystal.corners(one)
+    path = np.array([k for _, k in marks])
+    on = [cell.waves(k, 4) for k in path]
+    every = list(range(len(path)))
+    solved = {"cell": cell, "path": path, "on": on, "places": every, "kept": every}
+    pictures._crystal(pyplot, one, solved, tmp_path)
+    pictures._modes(pyplot, one, solved, tmp_path)
+    assert all((tmp_path / f"{n}.png").stat().st_size > 20000 for n in ("crystal", "modes"))
 
 
 def test_a_known_gap_and_no_gap() -> None:

@@ -129,16 +129,18 @@ def phononic_bands(
     crystal: Crystal, bands: Annotated[int, Field(ge=4, le=60)] = 20
 ) -> dict[str, Any]:
     """All sound and vibration waves of a crystal of solids, fluids or holes, in 2D or 3D, up to a
-    number of bands: the frequencies and mode shapes for each wave vector, from finite elements with
-    periodic edges and a phase shift. Solids are elastic, and act with fluids where they meet.
-    Returns the gaps in kHz where no wave passes in any direction, with the modes at their edges,
-    the modes at the corners of the zone, and files in the media folder: bands.png, modes.png,
-    report.json with all numbers, and modes.npz with the modes. A mode is given in parts of 1:
+    number of bands: the frequencies and mode shapes for each wave vector, from finite elements
+    with periodic edges and a phase shift. Solids are elastic, and act with fluids where they
+    meet. Returns the gaps in kHz where no wave passes in any direction, with the modes at their
+    edges, the modes at the corners of the zone, and files in the media folder: crystal.png (the
+    cell with its periodic sides and the crystal, drawn in 3D), bands.png, modes.png, report.json
+    with all numbers, and modes.npz with the modes. A mode is given in parts of 1:
     energy_in_inclusion is the part of its motion energy that is in the inclusion, the rest is in
     the matrix; of a solid inclusion's part, inclusion_shifts is its moving as a whole and
     inclusion_turns its turning; what is left of 1 is its changing shape. It says how sure the
     numbers are under checks. 2D takes up to a minute; 3D some minutes, so ask for 8 to 12 bands
-    first. Not covered: damping, flow, and in 2D waves that run along z (take a 3D cell for these).
+    first. Not covered: damping, flow, and in 2D waves that run along z (take a 3D cell for
+    these).
 
     Args:
         crystal: The type of analysis, the cell and what it is made of.

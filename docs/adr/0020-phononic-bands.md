@@ -36,7 +36,9 @@ carries, and which frequencies it stops.
 8. **Modes are also told in numbers**, since most agents cannot see a picture: how much of the motion
    energy is in the inclusion, and whether a solid one shifts, turns or changes shape. Each gap comes
    with the modes at its two edges.
-9. The result's folder is named after the case, so that a repeated call returns the same files.
+9. **The crystal is drawn in 3D** (`crystal.png`): the cell with the pairs of sides that are tied, the cells
+   side by side, and in 3D a wave that runs on through them with its phase shift along x, y and z.
+10. The result's folder is named after the case, so that a repeated call returns the same files.
 
 It is off in `config/` until an operator enables it.
 
@@ -44,7 +46,7 @@ It is off in `config/` until an operator enables it.
 
 `tests/unit/test_bloch.py`, in 2D and 3D: one medium against c|k+G|, layers of two solids and of a solid
 and a fluid against Rytov's exact relation, long rods in 3D against the same crystal in 2D, the phase
-shift on the edges, and the count of modes. These tests need the solver's packages and are skipped
+shift on the sides along x, y and z, a whole turn of the phase as no change, and the count of modes. These tests need the solver's packages and are skipped
 without them.
 
 ## Consequences

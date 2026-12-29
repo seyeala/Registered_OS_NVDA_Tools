@@ -1,4 +1,4 @@
-"""The files of a solved crystal: report.json, modes.npz, bands.png and modes.png."""
+"""The files of a solved crystal: report.json, modes.npz, crystal.png, bands.png, modes.png."""
 
 from __future__ import annotations
 
@@ -11,6 +11,7 @@ from .crystal import corners
 from .mesh import is_inside
 from .waves import Cell
 
+AXES = ("#2a78d6", "#1baf7a", "#eb6834")  # the sides across x, y and z
 COLORS, INK, SOFT = ("#2a78d6", "#eb6834"), "#222222", "#666666"
 
 
@@ -32,8 +33,149 @@ def write(case: dict, solved: dict, out: Path) -> None:
 
     grey = dict.fromkeys(("axes.labelcolor", "xtick.color", "ytick.color"), SOFT)
     plt.rcParams.update({**grey, "text.color": INK, "axes.edgecolor": "#cccccc", "font.size": 11})
+    _crystal(plt, case, solved, out)
     _bands(plt, case, solved, out)
     _modes(plt, case, solved, out)
+
+
+def _box(low: np.ndarray, size: np.ndarray) -> list[np.ndarray]:
+    """The six sides, in pairs along x, y and z: the near one and the far one."""
+    out = []
+    for axis in range(3):
+        a, b = (i for i in range(3) if i != axis)
+        for at in (0, 1):
+            corner = np.zeros((4, 3))
+            corner[:, axis], corner[[1, 2], a], corner[[2, 3], b] = at, 1, 1
+            out.append(low + corner * size)
+    return out
+
+
+def _body(case: dict, size: np.ndarray, middle: np.ndarray) -> list[np.ndarray]:
+    """The surface of the inclusion as flat pieces."""
+    if case["shape"] in ("rectangle", "box"):
+        return _box(middle - size / 2, size)
+    turn = np.linspace(0, 2 * np.pi, 29)
+    if case["shape"] == "sphere":
+        up = np.linspace(0, np.pi, 15)
+        rings = [np.c_[np.sin(v) * np.cos(turn), np.sin(v) * np.sin(turn), 0 * turn + np.cos(v)]
+                 for v in up]  # fmt: skip
+    else:
+        rings = [np.c_[r * np.cos(turn), r * np.sin(turn), 0 * turn + z]
+                 for r, z in ((0, -1), (1, -1), (1, 1), (0, 1))]  # fmt: skip
+    rings = [middle + r * size / 2 for r in rings]
+    return [
+        np.array([a[i], a[i + 1], b[i + 1], b[i]])
+        for a, b in zip(rings, rings[1:], strict=False)
+        for i in range(len(turn) - 1)
+    ]
+
+
+def _crystal(plt, case: dict, solved: dict, out: Path) -> None:
+    """The cell with the pairs of sides that are tied, the crystal it makes, and in 3D a wave that
+    runs on through its cells. A 2D crystal is drawn as deep as it is wide."""
+    from mpl_toolkits.mplot3d.art3d import Poly3DCollection
+
+    dim, cell = len(case["cell_mm"]), solved["cell"]
+    deep = [min(case["cell_mm"])] * (3 - dim)
+    box, size = np.array([*case["cell_mm"], *deep]), np.array([*case["size_mm"], *deep])
+    fig = plt.figure(figsize=(5.2 * dim, 6.2), layout="constrained")
+    fig.get_layout_engine().set(rect=(0, 0.13, 1, 0.84))  # the equations go below
+    axes = [fig.add_subplot(1, dim, i + 1, projection="3d", computed_zorder=False)
+            for i in range(dim)]  # fmt: skip
+    light = np.array([0.35, -0.6, 0.72])
+    void = case["inclusion"]["kind"] == "void"
+
+    def inclusion(ax, at: np.ndarray, order: float) -> None:
+        faces = np.array(_body(case, size, at + box / 2))
+        normal = np.cross(faces[:, 2] - faces[:, 0], faces[:, 3] - faces[:, 1])
+        normal /= np.maximum(np.linalg.norm(normal, axis=1), 1e-12)[:, None]
+        away = np.sign(((faces.mean(1) - at - box / 2) * normal).sum(1))
+        shade = 0.62 + 0.3 * np.clip((normal * away[:, None]) @ light, -1, 1)
+        rgb = np.repeat(shade[:, None], 3, 1)
+        ax.add_collection3d(Poly3DCollection(
+            faces, facecolors=np.c_[rgb, np.full(len(rgb), 0.35 if void else 1.0)],
+            edgecolors="none" if len(faces) > 6 else "#888888", lw=0.4, zorder=order))  # fmt: skip
+
+    def frame(ax, at: np.ndarray, order: float) -> None:
+        clear = {"facecolors": (0, 0, 0, 0), "edgecolors": "#999999", "lw": 0.7}
+        ax.add_collection3d(Poly3DCollection(_box(at, box), **clear, zorder=order))
+
+    def finish(ax, span: np.ndarray, title: str) -> None:
+        ax.set(xlim=(0, span[0]), ylim=(0, span[1]), zlim=(0, span[2]))
+        ax.set_box_aspect(tuple(span), zoom=0.92)
+        ax.view_init(22, -56)
+        ax.set_axis_off()
+        ax.set_title(title, fontsize=12, color=INK)
+
+    one, many = axes[:2]
+    sides = _box(np.zeros(3), box)
+    for axis in range(dim):
+        # Seen from -y, +x and above: the far side along x and z is in front, and the near along y.
+        front = sides[2 * axis + (axis != 1)], sides[2 * axis + (axis == 1)]
+        for face, order, alpha in ((front[1], 1, 0.30), (front[0], 5, 0.16)):
+            one.add_collection3d(Poly3DCollection(
+                [face], facecolors=[(*_rgb(AXES[axis]), alpha)], edgecolors=AXES[axis], lw=1.4,
+                zorder=order))  # fmt: skip
+        start = np.array([0, 0, 0]) if axis != 1 else np.array([box[0], 0, 0])
+        tip = 1.25 * box * np.eye(3)[axis]
+        one.quiver(*start, *tip, color=AXES[axis], lw=2.4, arrow_length_ratio=0.1, zorder=8)
+        name, step = "xyz"[axis], f"{case['cell_mm'][axis]:g} mm"
+        one.text(*(start + 1.06 * tip), name, fontsize=14, color=INK, zorder=9)
+        left, high = 0.17 / dim, 0.02 + 0.042 * (dim - 1 - axis)
+        fig.text(left, high, "■", fontsize=11, color=AXES[axis])
+        fig.text(left + 0.05 / dim, high, fontsize=11, color=INK,
+                 s=f"u({name} + {step}) = exp(i k{name} · {step}) · u({name})")  # fmt: skip
+    inclusion(one, np.zeros(3), 3)
+    finish(one, box, "One cell: opposite sides are tied")
+
+    count = np.array([2, 2, 2] if dim == 3 else [3, 3, 1])
+    # From the back to the front, so that what is near covers what is far.
+    places = sorted(np.ndindex(*count), key=lambda p: p[0] - 1.5 * p[1] + 0.6 * p[2])
+    for i, place in enumerate(places):
+        inclusion(many, box * place, 2 + 0.01 * i)
+        frame(many, box * place, 1.99 + 0.01 * i)
+    finish(many, box * count, "The cell repeats along " + ("x, y and z" if dim == 3 else "x and y"))
+    if dim == 3:
+        _running(axes[2], case, solved, cell, box, finish)
+    fig.savefig(out / "crystal.png", dpi=130)
+
+
+def _running(ax, case: dict, solved: dict, cell: Cell, box: np.ndarray, finish) -> None:
+    """The first mode half way to R, with the phase shift from cell to cell along x, y and z."""
+    from matplotlib import colormaps
+    from mpl_toolkits.mplot3d.art3d import Poly3DCollection
+
+    names, kept = [name for name, _ in corners(case)], solved["kept"]
+    end = solved["places"][names.index("R")]
+    # A wave vector with a part along each axis, else that of R itself.
+    path = solved["path"] * cell.steps / np.pi
+    fit = [i for i in kept if (path[i] > 0.3).all()]
+    i = min(fit, key=lambda j: np.abs(path[j] - 0.5).max()) if fit else end
+    mode, hz = solved["on"][i]["modes"][0].astype(complex), solved["on"][i]["frequency"][0]
+    draw = _Cube(case, cell, 14, whole=True)
+    values = draw.values(*cell.movement(mode, (2 * np.pi * hz) ** 2))
+    values /= np.linalg.norm(values, axis=2).max() or 1
+    quads, moves = [], []
+    for place in np.ndindex(2, 2, 2):
+        # Only the outside of the block: the far side along x and z, the near one along y.
+        seen = [draw.side == axis for axis in range(3) if place[axis] == (0 if axis == 1 else 1)]
+        if seen:
+            on = np.any(seen, axis=0)
+            quads.append(draw.quads[on] + box * place)
+            moves.append(values[on] * np.exp(1j * np.pi * path[i] @ np.array(place)))
+    quads, moves = np.concatenate(quads), np.concatenate(moves).real
+    far = np.minimum(np.linalg.norm(moves, axis=2).mean(1), 1)
+    faces = colormaps["Blues"](0.08 + 0.92 * far)
+    ax.add_collection3d(Poly3DCollection(quads + 0.12 * box.min() * moves, facecolors=faces,
+                                         edgecolors=faces, lw=0.2))  # fmt: skip
+    at = ", ".join(f"{p:.2g}" for p in path[i])
+    ax.text2D(0.5, 0.02, f"wave vector: ({at}) of the way to the zone's edge\ndarker: moves more",
+              transform=ax.transAxes, fontsize=11, color=SOFT, ha="center")  # fmt: skip
+    finish(ax, 2 * box, f"A wave at {hz / 1e3:.4g} kHz over 2 x 2 x 2 cells")
+
+
+def _rgb(color: str) -> tuple[float, ...]:
+    return tuple(int(color[i : i + 2], 16) / 255 for i in (1, 3, 5))
 
 
 def _bands(plt, case: dict, solved: dict, out: Path) -> None:
@@ -122,16 +264,17 @@ class _Flat:
 
 
 class _Cube:
-    """The sides of the cell that are seen, with the front corner cut out to its middle."""
+    """The sides of the cell that are seen, with the front corner cut out to its middle, or, if
+    ``whole``, not cut."""
 
-    def __init__(self, case: dict, cell: Cell, n: int = 26) -> None:
+    def __init__(self, case: dict, cell: Cell, n: int = 26, whole: bool = False) -> None:
         from scipy.spatial import Delaunay, cKDTree
 
         self.box = np.array(case["cell_mm"], float)
         edges = np.linspace(0, 1, n + 1)
         a, b = (x.ravel() for x in np.meshgrid(edges[:-1], edges[:-1], indexing="ij"))
         step = 1 / n
-        quads = []
+        quads, side = [], []
         # Seen from (+x, -y, +z): in a mirrored y, the cut corner has all of x, y, z over 1/2.
         for axis in range(3):
             for at, cut in ((1.0, False), (0.5, True)):
@@ -141,7 +284,9 @@ class _Cube:
                     one[:, c, axis], one[:, c, others[0]] = at, a + da
                     one[:, c, others[1]] = b + db
                 middle = one.mean(1)[:, others]
-                quads.append(one[(middle > 0.5).all(1) == cut])
+                keep = (middle > 0.5).all(1) == cut if not whole else np.full(len(one), not cut)
+                quads.append(one[keep])
+                side.append(np.full(keep.sum(), axis))
         q = np.concatenate(quads)
         q[:, :, 1] = 1 - q[:, :, 1]
         centre = np.clip(q.mean(1), 1e-6, 1 - 1e-6) * self.box
@@ -149,6 +294,7 @@ class _Cube:
         kinds = np.array([m["kind"] for m in cell.media])[inside]
         there = kinds != "void"
         self.quads, self.fluid = q[there] * self.box, (kinds == "fluid")[there]
+        self.side = np.concatenate(side)[there]
         self.weights = []
         for which in (~cell.is_fluid, cell.is_fluid):
             nodes = np.unique(cell.cells[which])
@@ -166,16 +312,21 @@ class _Cube:
             near[lost], weight[lost] = cKDTree(own).query(at[lost])[1][:, None], 0.25
             self.weights.append((nodes[near], weight))
 
-    def __call__(self, ax, *moves: np.ndarray) -> None:
-        from matplotlib import colormaps
-        from mpl_toolkits.mplot3d.art3d import Poly3DCollection
-
+    def values(self, *moves: np.ndarray) -> np.ndarray:
+        """How the corners of the pieces move, out of how the nodes do."""
         values = np.zeros((*self.quads.shape,), complex)
         for on, held, move in zip((~self.fluid, self.fluid), self.weights, moves, strict=True):
             if held is not None:
                 nodes, weight = held
                 got = np.einsum("ni,nic->nc", weight, move[nodes])
                 values[on] = got.reshape(values.shape)[on]
+        return values
+
+    def __call__(self, ax, *moves: np.ndarray) -> None:
+        from matplotlib import colormaps
+        from mpl_toolkits.mplot3d.art3d import Poly3DCollection
+
+        values = self.values(*moves)
         far = np.minimum(np.linalg.norm(values, axis=2).mean(1), 1)
         moved = self.quads + 0.08 * self.box.min() * values.real
         faces = colormaps["Blues"](0.08 + 0.92 * far)
