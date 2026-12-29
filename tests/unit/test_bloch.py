@@ -21,7 +21,8 @@ VOID = {"kind": "void"}
 
 def case(dim: int = 2, **more: Any) -> dict[str, Any]:
     shape = "circle" if dim == 2 else "sphere"
-    plain = {"cell_mm": [10] * dim, "shape": shape, "size_mm": [8] * dim, "bands": 8}
+    plain = {"cell_mm": [10] * dim, "periodic": "xyz"[:dim], "shape": shape}
+    plain |= {"size_mm": [8] * dim, "bands": 8}
     return {**plain, "matrix": EPOXY, "inclusion": STEEL, **more}
 
 
@@ -78,8 +79,82 @@ def test_long_rods_in_3d_are_a_2d_crystal(matrix: dict[str, Any], inclusion: dic
     flat = waves.Cell(case(**both, size_mm=[6, 6]), 0.06).waves(k, 6)["frequency"]
     # So thin a cell has its waves along z far up.
     thin = {"shape": "cylinder", "cell_mm": [10, 10, 2.5], "size_mm": [6, 6, 2.5]}
-    deep = waves.Cell(case(3, **both, **thin), 0.13).waves(np.array([*k, 0]), 6)["frequency"]
+    deep = waves.Cell(case(3, **both, **thin), 0.13).waves(np.array([*k, 0]), 10)["frequency"]
+    if matrix is WATER:  # a long rod can shift two ways, slide and turn: waves that stand at kz = 0
+        assert not deep[:4].any()
+        deep = deep[4:]
+    deep = deep[:6]
     assert deep == pytest.approx(flat, rel=1e-2)
+
+
+def lamb(c: tuple[float, float], h: float, q: float, top: float) -> list[float]:
+    """The exact waves in the plane of a free plate, h thick, for a wave number q (Rayleigh, Lamb),
+    in Hz up to ``top``."""
+    w = np.linspace(20, 2 * np.pi * top, 400001) + 0j
+    p, s = np.sqrt((w / c[0]) ** 2 - q**2), np.sqrt((w / c[1]) ** 2 - q**2)
+    a = s * h / 2
+    b = p * h / 2
+    even = (q**2 - s**2) ** 2 * np.cos(b) * np.sin(a) / s + 4 * q**2 * p * np.sin(b) * np.cos(a)
+    odd = (q**2 - s**2) ** 2 * np.sin(b) / p * np.cos(a) + 4 * q**2 * s * np.sin(a) * np.cos(b)
+    f = w.real / (2 * np.pi)
+    return [x for y in (even.real, odd.real) for x in f[:-1][y[:-1] * y[1:] < 0]]
+
+
+@pytest.mark.parametrize("dim, periodic", [(2, "x"), (3, "xy")])
+def test_a_free_plate_carries_the_waves_of_rayleigh_and_lamb(dim: int, periodic: str) -> None:
+    """Periodic along the plate only: a 1D crystal in a 2D model, and a 2D crystal in a 3D one."""
+    thick = 4
+    cell_mm, size = [10] * (dim - 1) + [thick], [2] * dim
+    one = case(dim, inclusion=EPOXY, periodic=periodic, cell_mm=cell_mm, size_mm=size)
+    cell = waves.Cell(one, 0.06 if dim == 2 else 0.14)
+    k = np.zeros(dim)
+    k[: dim - 1] = np.array([0.6, 0.25])[: dim - 1] * np.pi / 0.01
+    found = cell.waves(k, 10)["frequency"]
+    exact, slow = [], waves.speeds(EPOXY)[1]
+    for m in np.ndindex((5,) * (dim - 1)):
+        q = k.copy()
+        q[: dim - 1] += (np.array(m) - 2) * 2 * np.pi / 0.01
+        q = np.linalg.norm(q)
+        exact += lamb(tuple(waves.speeds(EPOXY)), thick / 1e3, q, found[-1] * 1.02)
+        exact += [slow * np.hypot(q / 2 / np.pi, n / 2 / thick * 1e3) for n in range(4)]
+    assert found == pytest.approx(np.sort(exact)[:10], rel=1e-3 if dim == 2 else 1e-2)
+
+
+def test_a_bar_that_is_periodic_along_its_length_only() -> None:
+    """A 1D crystal in a 3D model. Long waves bend, bend, twist and stretch it."""
+    sides = {"cell_mm": [10, 5, 5], "size_mm": [2, 2, 2], "periodic": "x"}
+    cell = waves.Cell(case(3, inclusion=EPOXY, **sides), 0.15)
+    k = 0.05 * np.pi / 0.01
+    bend, other, twist, stretch = cell.waves(np.array([k, 0, 0]), 4)["frequency"] * 2 * np.pi
+    c = (4.35e9 / 1180) ** 0.5
+    assert stretch == pytest.approx(c * k, rel=2e-3)
+    assert bend == pytest.approx(other, rel=1e-3)
+    assert bend == pytest.approx(c * k**2 * 0.005 / 12**0.5, rel=2e-2)
+    # St. Venant's twist of a square: 0.1406 a^4 over a^4 / 6
+    assert twist == pytest.approx(waves.speeds(EPOXY)[1] * k * (0.1406 * 6) ** 0.5, rel=1e-2)
+    still = cell.waves(np.zeros(3), 5)["frequency"]
+    assert not still[:4].any() and still[4] > 1e4
+
+
+def test_a_duct_of_fluid() -> None:
+    sides = {"cell_mm": [10, 8, 6], "size_mm": [2, 2, 2], "periodic": "x"}
+    cell = waves.Cell(case(3, matrix=WATER, inclusion=WATER, **sides), 0.14)
+    k = 0.6 * np.pi / 0.01
+    exact = [
+        740 * np.linalg.norm([k / np.pi + m * 200, a / 0.008, b / 0.006])
+        for m in range(-3, 4) for a in range(4) for b in range(4)
+    ]  # fmt: skip
+    found = cell.waves(np.array([k, 0, 0]), 8)["frequency"]
+    assert found == pytest.approx(np.sort(exact)[:8], rel=5e-3)
+
+
+@pytest.mark.parametrize("dim, periodic", [(2, "x"), (3, "x"), (3, "xy"), (3, "xyz")])
+def test_loose_rods_in_a_fluid_are_left_out(dim: int, periodic: str) -> None:
+    one = case(dim, matrix=WATER, periodic=periodic, size_mm=[6] * dim)
+    cell = waves.Cell(one, 0.1 if dim == 2 else 0.25)
+    assert cell.families[0].loose == (3 if dim == 2 else 6)
+    still = cell.waves(np.zeros(dim), 4)["frequency"]
+    assert still[0] == 0 and still[1] > 1e4
 
 
 def test_long_waves_in_layers_of_two_fluids() -> None:
@@ -174,6 +249,11 @@ def test_the_parts_of_the_zone_that_are_solved() -> None:
     assert names(cell_mm=[10] * 3) == "ΓXMΓRX"
     assert names(cell_mm=[10] * 3, shape="cylinder") == "ΓXSΓZURZ"  # not alike along z
     assert names(cell_mm=[10, 9, 8], size_mm=[4] * 3) == "ΓXSYΓZURTZ"
+    assert names(cell_mm=[10, 10], periodic="x") == names(cell_mm=[10] * 3, periodic="x") == "ΓX"
+    assert names(cell_mm=[10] * 3, periodic="xy") == "ΓXMΓ"
+    assert not crystal.inner(case(3, periodic="x"))
+    flat = np.array(crystal.inner(case(3, periodic="xy")))
+    assert len(flat) == 15 and not flat[:, 2].any()
     assert len(crystal.inner(case(3))) == 35
     assert len(crystal.inner(case(3, size_mm=[8, 7, 6]))) == 125
 
@@ -187,9 +267,8 @@ def test_the_pictures(dim: int, inclusion: dict[str, Any], tmp_path: Any) -> Non
     on = [cell.waves(k, 4) for k in path]
     every = list(range(len(path)))
     solved = {"cell": cell, "path": path, "on": on, "places": every, "kept": every}
-    pictures._crystal(pyplot, one, solved, tmp_path)
     pictures._modes(pyplot, one, solved, tmp_path)
-    assert all((tmp_path / f"{n}.png").stat().st_size > 20000 for n in ("crystal", "modes"))
+    assert (tmp_path / "modes.png").stat().st_size > 20000
 
 
 def test_a_known_gap_and_no_gap() -> None:

@@ -7,13 +7,14 @@ from itertools import product
 
 import numpy as np
 
-from .mesh import COARSE
+from .mesh import COARSE, span
 from .waves import Cell
 
-# For 2D and 3D: the change of a frequency a finer mesh may make, how much finer it is, the most
-# nodes, the wave vectors on a line as long as the first side of the zone, and the grid inside.
+# For 2D and 3D models: the change of a frequency a finer mesh may make, how much finer it is, the
+# most nodes, the wave vectors on a line as long as the first side of the zone, and the grid inside.
 GOAL, FINER, MAX_NODES = {2: 0.003, 3: 0.01}, {2: 0.65, 3: 0.75}, {2: 40000, 3: 6000}
 LINE, GRID = {2: (20, 8, 40), 3: (6, 4, 10)}, {2: 8, 3: 4}
+MORE = {1: 2.5, 2: 1.4, 3: 1}  # for a 3D model that is periodic along fewer axes
 MAX_MODE_BYTES = 150e6
 
 
@@ -26,9 +27,13 @@ def alike(case: dict, i: int, j: int) -> bool:
 def corners(case: dict) -> list[tuple[str, np.ndarray]]:
     """The way between the corners of the zone, which has the edges of all its symmetric parts."""
     edge = np.pi * 1e3 / np.array(case["cell_mm"])
-    if len(edge) == 2:
+    ties, more = len(case["periodic"]), (0,) * (len(edge) - len(case["periodic"]))
+    if ties == 1:
+        return [("Γ", 0 * edge), ("X", edge * (1, *more))]
+    if ties == 2:
         names = ["Γ", "X", "M", "Γ"] if alike(case, 0, 1) else ["Γ", "X", "M", "Y", "Γ"]
         at = {"Γ": (0, 0), "X": (1, 0), "M": (1, 1), "Y": (0, 1)}
+        at = {name: (*place, *more) for name, place in at.items()}
     elif alike(case, 0, 1) and alike(case, 1, 2):
         names = ["Γ", "X", "M", "Γ", "R", "X"]
         at = {"Γ": (0, 0, 0), "X": (1, 0, 0), "M": (1, 1, 0), "R": (1, 1, 1)}
@@ -44,12 +49,14 @@ def corners(case: dict) -> list[tuple[str, np.ndarray]]:
 def inner(case: dict) -> list[np.ndarray]:
     """A grid in the part of the zone that holds, by symmetry, all wave vectors."""
     edge = np.pi * 1e3 / np.array(case["cell_mm"])
-    dim = len(edge)
+    dim, ties = len(edge), len(case["periodic"])
+    if ties == 1:
+        return []  # the way from Γ to X is all there is
     n = GRID[dim]
-    pairs = [(i, j) for j in range(dim) for i in range(j) if alike(case, i, j)]
+    pairs = [(i, j) for j in range(ties) for i in range(j) if alike(case, i, j)]
     return [
-        edge * at / n
-        for at in map(np.array, product(range(n + 1), repeat=dim))
+        edge * (*at, *[0] * (dim - ties)) / n
+        for at in product(range(n + 1), repeat=ties)
         if all(at[i] >= at[j] for i, j in pairs)
     ]
 
@@ -124,8 +131,9 @@ def fine_enough(case: dict, workers: int) -> tuple[Cell, float]:
     """A cell whose frequencies a finer mesh hardly changes, at two corners of the zone."""
     dim, count = len(case["cell_mm"]), case["bands"]
     marks = dict(corners(case))
-    probe = [marks["X"], marks["M" if dim == 2 else "R"]]
-    h = COARSE[dim] * min(case["cell_mm"]) / case["cell_mm"][0]
+    ties = len(case["periodic"])
+    probe = [marks["X"], [marks["X"] / 2, marks.get("M"), marks.get("R")][ties - 1]]
+    h = COARSE[dim] * span(case) / case["cell_mm"][0]
     cell, old = None, None
     with ProcessPoolExecutor(min(workers, 2)) as pool:
         while True:
@@ -151,6 +159,8 @@ def solve(case: dict, workers: int = 4) -> dict:
     cell, change = fine_enough(case, workers)
     path, places = [], [0]
     per, least, most = LINE[dim]
+    if dim == 3:
+        per, most = per * MORE[len(case["periodic"])], 20
     for (_, a), (_, b) in zip(marks, marks[1:], strict=False):
         length = np.linalg.norm(b - a) * cell.steps[0] / np.pi
         steps = int(np.clip(round(per * length), least, most))

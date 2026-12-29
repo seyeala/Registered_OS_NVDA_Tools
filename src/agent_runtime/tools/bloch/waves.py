@@ -9,7 +9,8 @@ An elastic solid moves by u, an ideal fluid is told by its pressure p. For one f
 r is the density and B the bulk modulus. The sides of the cell are periodic with a phase shift:
 u(x + R) = exp(i k R) u(x) for a lattice step R and wave vector k, and p alike. It is put into the
 equations exactly, by a matrix P that writes every node through those left after the shift; each
-matrix A becomes P* A P.
+matrix A becomes P* A P. A crystal is periodic along x, along x and y, or along all three axes. The
+other sides are surfaces: free for a solid, a rigid wall for a fluid. There k has no part.
 
 No mode is left out unseen. With D(s) = [K_s - s M_s, -C; -C*, K_f / s - M_f], which is Hermitian
 and falls as s grows, the number of negative pivots of D(s) is the number of modes with w^2 < s
@@ -101,12 +102,17 @@ class Cell:
         else:
             raise RuntimeError("the mesh has elements that are turned inside out")
         self.steps = np.array(case["cell_mm"]) / 1e3
-        self.dim = len(self.steps)
+        self.dim, self.ties = len(self.steps), len(case["periodic"])
         self._scalars()
         self._partners()
         self.slowest = min(s for m in self._real() for s in speeds(m))
         self.low = -((0.3 * self.slowest / self.steps.max()) ** 2)  # a shift below every w^2
+        self.none = (ZERO * self.slowest / self.steps.max() * 2 * np.pi) ** 2  # a w^2 as good as 0
         self.families = self._families()
+        k = np.zeros(self.dim)
+        k[: self.ties] = np.array([0.55, 0.4, 0.45])[: self.ties] * np.pi / self.steps[: self.ties]
+        for family in self.families:
+            family.count_loose(k)
 
     def _real(self) -> list[dict]:
         return [m for m in self.media if m["kind"] != "void"]
@@ -197,12 +203,13 @@ class Cell:
         """A node on a far side is one on the near side, a step further."""
         at = self.nodes / self.steps
         self.shift = (at > 1 - 1e-7).astype(int)
+        self.shift[:, self.ties :] = 0
         base = np.round(at - self.shift, 6) + 0.0
         first = {tuple(p): i for i, p in enumerate(base) if not self.shift[i].any()}
         self.own = np.array([first[tuple(p)] for p in base])  # no partner is a KeyError
 
     def _families(self) -> list[Family]:
-        """Waves that do not mix. In 2D, motion along the rods goes its own way, through solids
+        """Waves that do not mix. In a 2D model, motion along z goes its own way, through solids
         only; if these do not reach the next cell, nothing travels, and it is left out."""
         solid = not self.is_fluid.all()
         if not solid:
@@ -211,7 +218,7 @@ class Cell:
             return [Family(self, "all directions", [0, 1, 2])]
         out = [Family(self, "in the plane", [0, 1])]
         if self.shift[np.unique(self.cells[~self.is_fluid])].any():
-            out.append(Family(self, "along the rods", [2]))
+            out.append(Family(self, "along z", [2]))
         return out
 
     # -- waves -----------------------------------------------------------------------------
@@ -222,18 +229,20 @@ class Cell:
         k = np.asarray(k, float)
         still = not np.any(np.abs(k * self.steps) > STILL)
         if still:  # right at 0 waves and mere shifts are alike
-            k = np.full(self.dim, STILL) / self.steps
+            k = np.where(np.arange(self.dim) < self.ties, STILL, 0) / self.steps
         found = [f.solve(k, count) for f in self.families]
         squares = np.concatenate([s for s, _, _ in found])
         order = np.argsort(squares, kind="stable")[:count]
         modes = np.concatenate([m for _, m, _ in found])[order]
-        frequency = np.sqrt(squares[order]) / (2 * np.pi)
+        squares = np.where(squares > self.none, squares, 0)[order]
+        frequency = np.sqrt(squares) / (2 * np.pi)
         if still:  # the waves that would stand still at k = 0
             fastest = max(s for m in self._real() for s in speeds(m))
             frequency[frequency < 1.5 * fastest * np.linalg.norm(k) / (2 * np.pi)] = 0
-        said = [self.describe(m, s) for m, s in zip(modes, squares[order], strict=True)]
+        said = [self.describe(m, s) for m, s in zip(modes, squares, strict=True)]
         return {
             "frequency": frequency,
+            "square": squares,
             "family": np.repeat(np.arange(len(found)), count)[order],
             "said": np.array(said),
             "modes": modes.astype(np.complex64),
@@ -248,7 +257,7 @@ class Cell:
         def energy(medium: int) -> float:
             mass, flow = self.motion[medium], self.flow[medium]
             moved = sum(np.vdot(u[:, i], mass @ u[:, i]).real for i in range(3))
-            return moved + np.vdot(p, flow @ p).real / square**2
+            return moved + (np.vdot(p, flow @ p).real / square**2 if square else 0)
 
         inner, mass = energy(1), self.motion[1]
         part = inner / (inner + energy(0))
@@ -329,32 +338,45 @@ class Family:
             self.scale = float(np.sqrt(a[a > 0].mean() / b[b > 0].mean()))
             meet = big({(i, 3): cell.meet[i] for i in moves}) * self.scale
         self.k_fluid, self.m_fluid = flow * self.scale**2, squeeze * self.scale**2
-        self.c = meet
+        self.c, self.loose = meet, 0
 
-    def solve(self, k: np.ndarray, count: int) -> tuple[np.ndarray, np.ndarray, float]:
-        """The lowest w^2 with their modes, and the largest residual. Raises if one is missing.
+    def count_loose(self, k: np.ndarray) -> None:
+        """Some solutions with w = 0 are no waves: a solid that floats in a fluid may lie anywhere,
+        and a fluid shut into a solid may be under any pressure. They are
+        counted at a k where all waves are far from 0, and ``solve`` leaves as many out at every k.
+        Those left are waves: a long rod in a fluid that slides has w = 0 only if k is across it."""
+        if self.mixed:
+            ask = 8
+            while True:
+                squares = self._modes(self._parts(k)[1], ask)[0]
+                self.loose = int((squares < self.cell.none).sum())
+                if self.loose < ask:
+                    break
+                ask *= 2
 
-        Some solutions with w = 0 are no waves: a solid that floats in a fluid may lie anywhere, and
-        a fluid shut into a solid may be under any pressure. They count, but are left out."""
+    def _parts(self, k: np.ndarray) -> tuple[sp.csr_matrix, list]:
+        """P, and all matrices with the phase shift put in."""
         cell = self.cell
         turn = np.exp(1j * (cell.shift @ (k * cell.steps)))[self.node]
         size = (len(self.node), len(self.free))
         p = sp.csr_matrix((turn, (np.arange(len(turn)), self.column)), size)
-        parts = [
-            (p.conj().T @ a @ p).tocsc()
-            for a in (self.k_solid, self.m_solid, self.k_fluid, self.m_fluid, self.c)
-        ]
-        none = (ZERO * cell.slowest / cell.steps.max() * 2 * np.pi) ** 2
+        every = (self.k_solid, self.m_solid, self.k_fluid, self.m_fluid, self.c)
+        return p, [(p.conj().T @ a @ p).tocsc() for a in every]
+
+    def solve(self, k: np.ndarray, count: int) -> tuple[np.ndarray, np.ndarray, float]:
+        """The lowest w^2 with their modes, and the largest residual. Raises if one is missing."""
+        cell = self.cell
+        p, parts = self._parts(k)
         more = 6
         while True:
-            ask = count + more + (6 if self.mixed else 0)
-            if ask > size[1] - 2:
+            ask = count + self.loose + more
+            if ask > len(self.free) - 2:
                 raise RuntimeError("the mesh is too coarse for so many bands")
             squares, v, left = self._modes(parts, ask)
-            start = int((squares < none).sum())
             # Count at a place where the frequencies leave room.
-            need = start + count
+            need = self.loose + count
             room = np.diff(squares[need - 1 :]) > 1e-5 * np.abs(squares[need:])
+            room &= squares[need:] > cell.none  # below it all is rounding
             for at in need + np.flatnonzero(room):
                 found = self._below(parts, (squares[at - 1] + squares[at]) / 2)
                 if found is not None:
@@ -366,7 +388,7 @@ class Family:
             if more > 60:
                 raise RuntimeError(f"the count of modes does not agree at k = {k}")
             more *= 3
-        pick = slice(start, need)
+        pick = slice(self.loose, need)
         full = p @ v[:, pick]
         modes = np.zeros((count, len(cell.nodes), 4), complex)
         modes[:, self.node, self.kind] = full.T

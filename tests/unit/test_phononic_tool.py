@@ -18,7 +18,8 @@ EPOXY = {"kind": "solid", "name": "epoxy", "E_GPa": 4.35, "nu": 0.368, "density"
 STEEL = {"kind": "solid", "name": "steel", "E_GPa": 210, "nu": 0.3, "density": 7800}
 WATER = {"kind": "fluid", "name": "water", "speed": 1480, "density": 1000}
 VOID = {"kind": "void"}
-BALLS = {"analysis": "3D", "cell_mm": [10, 10, 10], "shape": "sphere", "size_mm": [8, 8, 8]}
+BALLS = {"periodic": "xyz", "model": "3D", "cell_mm": [10, 10, 10], "shape": "sphere"}
+BALLS["size_mm"] = [8, 8, 8]
 
 STAND_IN = """
 import json, pathlib, sys
@@ -36,7 +37,8 @@ report = {"case": case, "gaps_for_all_waves": [{"from_khz": 1}]}
 
 
 def crystal(**more: Any) -> phononic.Crystal:
-    plain = {"analysis": "2D", "cell_mm": [10, 10], "shape": "circle", "size_mm": [8, 8]}
+    plain = {"periodic": "xy", "model": "2D", "cell_mm": [10, 10], "shape": "circle"}
+    plain["size_mm"] = [8, 8]
     return phononic.Crystal(**{**plain, "matrix": EPOXY, "inclusion": STEEL, **more})
 
 
@@ -84,8 +86,11 @@ def test_a_failure_is_said_and_leaves_nothing(home: Path) -> None:
         {"matrix": VOID},
         {"matrix": WATER, "inclusion": VOID},
         {"shape": "rectangle", "size_mm": [5, 10], "inclusion": VOID},  # loose plates
-        {"analysis": "3D"},
+        {"periodic": "xyz", "model": "3D"},
         {"shape": "sphere"},
+        {"periodic": "xyz"},  # needs a 3D model
+        {"periodic": "x", "shape": "rectangle", "size_mm": [5, 10], "inclusion": VOID},
+        {**BALLS, "periodic": "xy", "cell_mm": [10, 10, 0.5], "size_mm": [8, 8, 0.4]},
         {**BALLS, "cell_mm": [10, 10]},
         {**BALLS, "size_mm": [8, 8, 6]},
         {**BALLS, "size_mm": [10, 10, 10]},
@@ -107,6 +112,12 @@ def test_a_crystal_that_cannot_be_is_refused(more: dict[str, Any]) -> None:
         {"inclusion": WATER},
         {"inclusion": VOID},
         {"matrix": WATER, "inclusion": {**WATER, "name": "air", "speed": 343, "density": 1.2}},
+        {"periodic": "x"},  # a strip
+        {"periodic": "x", "cell_mm": [10, 2], "shape": "rectangle", "size_mm": [5, 2]},
+        {**BALLS, "periodic": "x"},  # a bar
+        {**BALLS, "periodic": "xy"},  # a plate, and one with holes right through
+        {**BALLS, "periodic": "xy", "cell_mm": [10, 10, 2], "shape": "cylinder",
+         "size_mm": [8, 8, 2], "inclusion": VOID},
         BALLS,
         {**BALLS, "matrix": WATER},
         {**BALLS, "shape": "cylinder", "size_mm": [8, 8, 5], "cell_mm": [10, 10, 20]},
@@ -114,7 +125,7 @@ def test_a_crystal_that_cannot_be_is_refused(more: dict[str, Any]) -> None:
         {**BALLS, "shape": "box", "size_mm": [10, 10, 5], "inclusion": WATER},
     ],
 )
-def test_the_types_of_analysis(more: dict[str, Any]) -> None:
+def test_the_types_of_crystal(more: dict[str, Any]) -> None:
     assert crystal(**more).model_dump()["cell_mm"]
 
 

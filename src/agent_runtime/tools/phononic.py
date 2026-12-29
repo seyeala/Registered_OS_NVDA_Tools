@@ -64,16 +64,23 @@ class Void(BaseModel):
 
 
 class Crystal(BaseModel):
-    """A cell that repeats along each axis, with an inclusion in its middle."""
+    """A cell with an inclusion in its middle, that repeats along one, two or three axes."""
 
     model_config = ConfigDict(extra="forbid")
 
-    analysis: Literal["2D", "3D"] = Field(
-        description="2D: the cell repeats in x and y, and all runs along z without end (rods, long "
-        "holes, layers). 3D: it repeats in x, y and z (balls, short rods, boxes); much slower"
+    periodic: Literal["x", "xy", "xyz"] = Field(
+        description="The axes along which the cell repeats, with periodic sides and a phase shift: "
+        "x is a 1D phononic crystal, xy a 2D one, xyz a 3D one (3D model only). The sides across "
+        "the other axes are surfaces: free for a solid, a rigid wall for a fluid"
+    )
+    model: Literal["2D", "3D"] = Field(
+        description="2D: all runs along z without end, in plane strain. 3D: the cell has a size in "
+        "z as well; much slower. Examples: a wide layered plate is x in 2D, a bar x in 3D, "
+        "long rods xy in 2D, a plate with holes or posts xy in 3D with its thickness along z"
     )
     cell_mm: list[Length] = Field(
-        min_length=2, max_length=3, description="The cell along x, y, and in 3D z"
+        min_length=2, max_length=3, description="The cell along x, y, and in 3D z: the period "
+        "along a periodic axis, else the width or thickness"
     )
     shape: Literal["circle", "rectangle", "sphere", "cylinder", "box"] = Field(
         description="The inclusion: circle or rectangle in 2D; sphere, cylinder (its axis along z) "
@@ -95,16 +102,19 @@ class Crystal(BaseModel):
 
     @model_validator(mode="after")
     def _fits(self) -> Crystal:
-        dim = int(self.analysis[0])
+        dim = int(self.model[0])
+        if len(self.periodic) > dim:
+            raise ValueError("a crystal that is periodic along x, y and z needs a 3D model")
         cell, size = self.cell_mm, self.size_mm
-        shapes = SHAPES[self.analysis]
+        shapes = SHAPES[self.model]
         if self.shape not in shapes:
-            raise ValueError(f"a {self.analysis} shape is one of {', '.join(shapes)}")
+            raise ValueError(f"a {self.model} shape is one of {', '.join(shapes)}")
         if len(cell) != dim or len(size) != dim:
-            raise ValueError(f"a {self.analysis} crystal has {dim} numbers in cell_mm and size_mm")
-        if max(cell) > (10 if dim == 2 else 4) * min(cell):
-            raise ValueError(f"the cell is too long: one side may be {10 if dim == 2 else 4} times "
-                             "the other at most")  # fmt: skip
+            raise ValueError(f"a {self.model} crystal has {dim} numbers in cell_mm and size_mm")
+        ties, most = len(self.periodic), 10 if dim == 2 else 4
+        if max(cell[:ties]) > most * min(cell[:ties]) or max(cell) > 10 * min(cell):
+            raise ValueError(f"the cell is too long: one period may be {most} times the other, "
+                             "and one side 10 times another at most")  # fmt: skip
         across = ROUND.get(self.shape, 1)
         if len(set(size[:across])) != 1:
             raise ValueError(f"give the diameter of a {self.shape} {across} times in size_mm")
@@ -115,35 +125,35 @@ class Crystal(BaseModel):
             raise ValueError("the inclusion must not touch the next one here")
         if any(f < least * min(cell) for i, f in enumerate(free) if i not in joined):
             raise ValueError(f"leave {least:.0%} of the cell free between inclusions")
-        if min(size) < (0.02 if dim == 2 else 0.1) * max(cell):
+        small = min(s for s, f in zip(size, free, strict=True) if f)
+        if small < (0.02 if dim == 2 else 0.1) * max(cell):
             raise ValueError("the inclusion is too small for the cell")
         if self.inclusion.kind == "void":
             if self.matrix.kind != "solid":
                 raise ValueError("a void needs a solid around it; for a bubble take air, a fluid")
             if len(joined) == dim - 1:
-                raise ValueError("a layer of void leaves the solid in pieces")
+                raise ValueError("a void right across leaves the solid in pieces")
         return self
 
 
 def phononic_bands(
     crystal: Crystal, bands: Annotated[int, Field(ge=4, le=60)] = 20
 ) -> dict[str, Any]:
-    """All sound and vibration waves of a crystal of solids, fluids or holes, in 2D or 3D, up to a
-    number of bands: the frequencies and mode shapes for each wave vector, from finite elements
-    with periodic edges and a phase shift. Solids are elastic, and act with fluids where they
-    meet. Returns the gaps in kHz where no wave passes in any direction, with the modes at their
-    edges, the modes at the corners of the zone, and files in the media folder: crystal.png (the
-    cell with its periodic sides and the crystal, drawn in 3D), bands.png, modes.png, report.json
-    with all numbers, and modes.npz with the modes. A mode is given in parts of 1:
-    energy_in_inclusion is the part of its motion energy that is in the inclusion, the rest is in
-    the matrix; of a solid inclusion's part, inclusion_shifts is its moving as a whole and
-    inclusion_turns its turning; what is left of 1 is its changing shape. It says how sure the
+    """All sound and vibration waves of a phononic crystal, up to a number of bands: the
+    frequencies and mode shapes for each wave vector, from finite elements with periodic sides and
+    a phase shift. The crystal is periodic along one, two or three axes, in a 2D or 3D model, and
+    made of solids, fluids or holes. Solids are elastic, and act with fluids where they meet.
+    Returns the gaps in kHz where no wave passes along any periodic direction, with the modes at
+    their edges, the modes at the corners of the zone, and files in the media folder: bands.png,
+    modes.png, report.json with all numbers, and modes.npz with the modes. A mode is given in
+    parts of 1: energy_in_inclusion is the part of its motion energy that is in the inclusion, the
+    rest is in the matrix; of a solid inclusion's part, inclusion_shifts is its moving as a whole
+    and inclusion_turns its turning; what is left of 1 is its changing shape. It says how sure the
     numbers are under checks. 2D takes up to a minute; 3D some minutes, so ask for 8 to 12 bands
-    first. Not covered: damping, flow, and in 2D waves that run along z (take a 3D cell for
-    these).
+    first. Not covered: damping, flow, and in a 2D model waves that run along z.
 
     Args:
-        crystal: The type of analysis, the cell and what it is made of.
+        crystal: Along which axes it is periodic, the model, the cell and what it is made of.
         bands: How many of the lowest frequencies to find for each wave vector.
     """
     case = {**crystal.model_dump(), "bands": bands}

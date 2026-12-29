@@ -6,7 +6,14 @@ from dataclasses import dataclass
 
 import numpy as np
 
-COARSE = {2: 1 / 14, 3: 1 / 6}  # the first size of an element, over the cell's shortest side
+COARSE = {2: 1 / 14, 3: 1 / 6}  # the first size of an element, over ``span``
+
+
+def span(case: dict) -> float:
+    """The shortest side of the cell in mm. One with free surfaces may be thinner: the quadratic
+    elements bend, so few are enough across a plate."""
+    ties = len(case["periodic"])
+    return min(c * (1 if i < ties else 5) for i, c in enumerate(case["cell_mm"]))
 
 
 @dataclass
@@ -77,9 +84,10 @@ def make(case: dict, h: float, curved: bool = True) -> Mesh:
             move = [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1]
             move[4 * axis + 3] = cell[axis]
             far, near = side(axis, cell[axis]), side(axis, 0)
-            mesh.setPeriodic(dim - 1, far, near, move)
+            if axis < len(case["periodic"]):  # the others are free surfaces
+                mesh.setPeriodic(dim - 1, far, near, move)
             sides += far + near
-        _sizes(gmsh, dim, h, cell, size, sides)
+        _sizes(gmsh, dim, h, span(case) / scale, cell, size, sides)
         gmsh.option.setNumber("Mesh.SecondOrderLinear", 0 if curved else 1)
         try:
             mesh.generate(dim)
@@ -101,7 +109,9 @@ def make(case: dict, h: float, curved: bool = True) -> Mesh:
     return Mesh(nodes, renamed.reshape(-1, cells[0].shape[1]), np.concatenate(inside))
 
 
-def _sizes(gmsh, dim: int, h: float, cell: list, size: list, sides: list[int]) -> None:
+def _sizes(
+    gmsh, dim: int, h: float, least: float, cell: list, size: list, sides: list[int]
+) -> None:
     for name in ("ExtendFromBoundary", "FromPoints", "FromCurvature"):
         gmsh.option.setNumber(f"Mesh.MeshSize{name}", 0)
     field = gmsh.model.mesh.field
@@ -110,9 +120,10 @@ def _sizes(gmsh, dim: int, h: float, cell: list, size: list, sides: list[int]) -
         field.add("Distance", i)
         field.setNumbers(i, "CurvesList" if dim == 2 else "SurfacesList", some)
         field.setNumber(i, "Sampling", 200 if dim == 2 else 40)
-    finer = h / (COARSE[dim] * min(cell))  # all limits shrink with the mesh
+    finer = h / (COARSE[dim] * least)  # all limits shrink with the mesh
     across = 3 if dim == 2 else 2  # elements across a small inclusion
-    limits = [f"{min(size) / across * finer}+0.4*F1"]
+    small = min(s for s, c in zip(size, cell, strict=True) if s < c)
+    limits = [f"{small / across * finer}+0.4*F1"]
     if all(s < c for s, c in zip(size, cell, strict=True)):  # else it touches a side
         limits.append(f"(F1+F2)*{(0.45 if dim == 2 else 0.9) * finer}")
     text = f"{h}"
