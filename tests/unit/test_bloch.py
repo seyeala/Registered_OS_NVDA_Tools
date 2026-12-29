@@ -241,6 +241,14 @@ def test_a_mode_is_told_in_numbers() -> None:
     assert ((still["said"] >= -1e-9) & (still["said"] <= 1 + 1e-9)).all()
 
 
+def test_a_wave_vector_is_told_by_the_corners_of_the_zone() -> None:
+    marks = crystal.corners(case())
+    m = dict(marks)["M"]
+    assert [crystal.where(marks, k) for k in (0 * m, m)] == ["Γ", "M"]
+    assert crystal.where(marks, m / 2) == "between M and Γ, 50% of the way"
+    assert crystal.where(marks, m * [0.5, 0.25]).startswith("inside")
+
+
 def test_a_mode_is_told_as_its_picture_shows_it() -> None:
     cell = waves.Cell(case(inclusion=EPOXY, size_mm=[4, 4]), 0.08)  # plain waves along x
     found = cell.waves(np.array([0.5, 0]) * np.pi / cell.steps, 3)

@@ -205,10 +205,10 @@ def phononic_bands(
     report.pop("case")
     names = sorted(p.name for p in folder.iterdir())
     axes = " and ".join(crystal.periodic) if len(crystal.periodic) < 3 else "x, y and z"
-    kind = f"a {len(crystal.periodic)}D phononic crystal, periodic along {axes}"
+    kind = f"a {len(crystal.periodic)}D phononic crystal, as it repeats along {axes}"
     files = [f"phononic/{key[:12]}/{name}" for name in names]
     return {
-        "kind": f"{kind}, in a {crystal.model} model",
+        "kind": f"{kind}, solved with a {crystal.model} model",
         "assumed": _assumed(crystal),
         **report,
         "how_to_read": HOW_TO_READ,
@@ -217,6 +217,8 @@ def phononic_bands(
 
 
 HOW_TO_READ = {
+    "kind": "a crystal is 1D, 2D or 3D by the number of axes it repeats along, whatever the model",
+    "wave_vector": "the place in the zone, named by its corners, which at_corners explains",
     "gaps_for_all_waves": "ranges in kHz without any wave, over the path and a grid of the zone, "
     "with the modes at both edges",
     "gaps_for_motion": "gaps for one kind of motion alone; waves of the other kind may pass there",

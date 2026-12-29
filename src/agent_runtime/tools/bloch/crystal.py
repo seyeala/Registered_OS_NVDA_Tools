@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from concurrent.futures import ProcessPoolExecutor
-from itertools import product
+from itertools import pairwise, product
 
 import numpy as np
 
@@ -115,7 +115,22 @@ def _table(rows: list[dict]) -> dict:
     return {"columns": list(rows[0]), "rows": [list(row.values()) for row in rows]}
 
 
-def _with_edges(cell: Cell, found: list[dict], at: np.ndarray, rows: list[dict]) -> list[dict]:
+def where(marks: list[tuple[str, np.ndarray]], k: np.ndarray) -> str:
+    """A wave vector in words: a corner of the zone, a part of the way between two, or neither."""
+    for name, mark in marks:
+        if np.allclose(k, mark, atol=1e-6 * np.pi, rtol=1e-6):
+            return name
+    for (a, start), (b, end) in pairwise(marks):
+        way = end - start
+        part = float((k - start) @ way / (way @ way))
+        if 0 < part < 1 and np.allclose(k, start + part * way, rtol=1e-6):
+            return f"between {a} and {b}, {part:.0%} of the way"
+    return "inside the zone, not on a line between corners"
+
+
+def _with_edges(
+    marks: list, cell: Cell, found: list[dict], at: np.ndarray, rows: list[dict]
+) -> list[dict]:
     """To each gap, the mode right below it and the one right above it, and where they are."""
     bands = np.array([f["frequency"] for f in found])
     out = []
@@ -124,6 +139,7 @@ def _with_edges(cell: Cell, found: list[dict], at: np.ndarray, rows: list[dict])
         low, high = int(bands[:, n - 1].argmax()), int(bands[:, n].argmin())
         sides = {
             side: {
+                "wave_vector": where(marks, at[i]),
                 "k_over_edge": [round(float(x), 3) for x in at[i] * cell.steps / np.pi],
                 **_wave(cell, found[i], band),
             }
@@ -199,7 +215,7 @@ def solve(case: dict, workers: int = 4) -> dict:
         "waves_solved": int(everywhere.size),
         "wave_vectors": {"solved": len(found), "on_the_path": len(path), "modes_saved": len(kept)},
         "gaps_for_all_waves": _with_edges(
-            cell, found, np.array([*path, *grid]), gaps(everywhere)
+            marks, cell, found, np.array([*path, *grid]), gaps(everywhere)
         ),
         **({"gaps_for_motion": single} if len(single) > 1 else {}),
         "complete_below_khz": khz(everywhere[:, -1].min()),
