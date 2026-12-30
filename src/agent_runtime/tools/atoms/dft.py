@@ -61,6 +61,7 @@ class Espresso:
         self.runs = 0
         self.mesh, self.cutoff = MESHES[0], SOFT
         self.fixed = self.spin = False
+        self.crystal: Atoms | None = None  # strained cells get its mesh, or their symmetry is lost
 
     def use(self, functional: str) -> None:
         self.functional = functional
@@ -139,7 +140,7 @@ class Espresso:
         cards.append("ATOMIC_POSITIONS crystal\n"
                      + "\n".join(f"{e} {_row(x)}" for e, x in places))  # fmt: skip
         if spots is None:
-            mesh = self.divide(atoms, self.mesh)
+            mesh = self.divide(atoms if folder or not self.crystal else self.crystal, self.mesh)
             cards.append(f"K_POINTS automatic\n{mesh[0]} {mesh[1]} {mesh[2]} 0 0 0")
             points = _alike(atoms, mesh)
         else:
@@ -175,6 +176,7 @@ class Espresso:
         """Chooses the mesh, the cutoff, and whether it is a magnet or an insulator."""
         self.spin = bool(MAGNETIC & set(atoms.get_chemical_symbols()))
         self.use("PBE" if self.spin else "PBEsol")
+        self.crystal = atoms
         push = kit.strained(atoms, np.array([0.01, 0, 0, 0.01, 0, 0]))
 
         def look() -> tuple[np.ndarray, np.ndarray, dict[str, Any]]:

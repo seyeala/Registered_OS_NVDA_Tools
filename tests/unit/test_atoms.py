@@ -170,6 +170,30 @@ def test_empty_bands_that_do_not_settle_get_the_slower_solver(tmp_path: Path) ->
     assert "from c_bands : error # 1 too many" in dft._why(crash)
 
 
+def test_a_strained_cell_keeps_the_mesh(tmp_path: Path) -> None:
+    pytest.importorskip("seekpath")
+    pytest.importorskip("matplotlib")
+    import dft
+
+    (tmp_path / "pseudo").mkdir()
+    shelf = tmp_path / "pseudo" / "SSSP_1.3.0_PBEsol_efficiency.json"
+    shelf.write_text(json.dumps({"Cu": {"filename": "x", "cutoff_wfc": 30, "cutoff_rho": 240}}))
+    code = dft.Espresso(tmp_path, tmp_path, time.time() + 60, lambda _: None)
+    code.mesh, code.crystal = 0.07, kit.build(spec("Cu", 225, [3.61], ("Cu", [0, 0, 0])))
+    pushed = kit.strained(code.crystal, np.array([0.01, 0, 0, 0.01, 0, 0]))
+    assert code.divide(pushed, 0.07) != code.divide(code.crystal, 0.07)
+    asked = []
+
+    def program(name: str, text: str, *_: Any) -> None:
+        asked.append(text.split("K_POINTS automatic\n")[1].split()[:3])
+        raise dft.Failed("enough")
+
+    code.program = program
+    with pytest.raises(dft.Failed, match="enough"):
+        code.pw(pushed, "scf")
+    assert asked == [[str(n) for n in code.divide(code.crystal, 0.07)]]
+
+
 def test_a_job_runs_once_and_a_broken_one_starts_anew(tmp_path: Path) -> None:
     """With a pw.x that finds nothing out."""
     pytest.importorskip("seekpath")
