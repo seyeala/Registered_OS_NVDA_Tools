@@ -164,7 +164,7 @@ class Espresso:
 
         def still(gap: dict[str, float], one: Any) -> bool:
             most = max(STILL["constant_GPa"], STILL["constant_part"] * np.abs(one[1]).max())
-            return gap["stress_GPa"] <= STILL["stress_GPa"] and gap["constant_GPa"] <= most
+            return bool(gap["stress_GPa"] <= STILL["stress_GPa"] and gap["constant_GPa"] <= most)
 
         self.say("choosing the mesh of wave vectors")
         before = look()

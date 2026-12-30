@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import importlib.util
 import json
 import os
 import subprocess
@@ -100,6 +101,15 @@ def test_many_grains_of_one_that_is_alike_all_ways() -> None:
 def test_a_crystal_that_can_not_be_is_refused(given: dict[str, Any], said: str) -> None:
     with pytest.raises(ValueError, match=said):
         kit.build(given)
+
+
+def test_numbers_of_numpy_can_be_written_down() -> None:
+    spec_ = importlib.util.spec_from_file_location("atoms_service", PACKAGE / "__main__.py")
+    assert spec_ and spec_.loader
+    service = importlib.util.module_from_spec(spec_)
+    spec_.loader.exec_module(service)
+    found = {"a": np.bool_(True), "b": np.float64(0.5), "c": np.arange(2)}
+    assert json.dumps(found, default=service._plain) == '{"a": true, "b": 0.5, "c": [0, 1]}'
 
 
 def test_a_job_runs_once_and_a_broken_one_starts_anew(tmp_path: Path) -> None:

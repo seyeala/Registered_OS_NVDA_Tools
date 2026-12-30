@@ -41,6 +41,11 @@ def _write(folder: Path, **news: Any) -> None:
     os.replace(part, folder / "state.json")
 
 
+def _plain(value: Any) -> Any:
+    """numpy's numbers and tables as Python's own."""
+    return value.tolist()
+
+
 def _state(folder: Path) -> dict[str, Any]:
     try:
         state: dict[str, Any] = json.loads((folder / "state.json").read_text())
@@ -147,7 +152,7 @@ def work(name: str) -> None:
                 import relax as solver  # type: ignore[no-redef]
             deadline = began + 3600 * float(os.environ.get("ATOMS_HOURS", "12"))
             report = solver.solve(case, HOME, folder / "work", folder / "out", deadline, say)
-            (folder / "report.json").write_text(json.dumps(report))
+            (folder / "report.json").write_text(json.dumps(report, default=_plain))
             shutil.rmtree(folder / "work", ignore_errors=True)
             _write(folder, state="completed", minutes=_minutes(began))
     except Exception as error:
