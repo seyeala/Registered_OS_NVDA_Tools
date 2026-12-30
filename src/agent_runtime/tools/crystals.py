@@ -24,7 +24,7 @@ __all__ = ["Atom", "Crystal", "atoms_result", "dft_material", "find_crystal", "r
 
 SERVICE_ENV = "AGENT_RT_ATOMS"
 ANSWER_SECONDS = 120
-MAX_WAIT = 1800
+MAX_WAIT = 3 * 3600
 Number = Annotated[float, Field(ge=-1000, le=1000)]
 
 
@@ -129,16 +129,17 @@ def relax_atoms(
 
 def atoms_result(
     job_id: Annotated[str, Field(pattern=r"^job_[0-9a-f]{12}$")],
-    wait_seconds: Annotated[int, Field(ge=0, le=MAX_WAIT)] = 900,
+    wait_seconds: Annotated[int, Field(ge=0, le=MAX_WAIT)] = 3600,
 ) -> dict[str, Any]:
     """The state of a job of dft_material or relax_atoms and, once it is completed, what it found,
     what was assumed (``assumed``) and what the numbers mean (``how_to_read``). Pictures and
-    crystals (.cif) go to the media folder. Give a long wait_seconds rather than ask often. A job
-    that is queued waits for the jobs_before_it; it is not stuck, so keep waiting.
+    crystals (.cif) go to the media folder. It returns as soon as the job ends, so give a long
+    wait_seconds rather than ask often. A job that is queued waits for the jobs_before_it; it is not
+    stuck, so keep waiting.
 
     Args:
         job_id: As the other tool gave it.
-        wait_seconds: How long to wait for the job to finish, 1800 at most.
+        wait_seconds: How long to wait for the job to end, 10800 at most.
     """
     end = time.monotonic() + wait_seconds
     while True:
