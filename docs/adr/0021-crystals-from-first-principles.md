@@ -76,3 +76,18 @@ The highest vibration of silicon at the zone centre is 15.3 THz (measured about 
   constants can be off by tens of percent.
 - `phononic_bands` takes solids that are the same in all directions, so for now a crystal enters it as
   many small grains.
+
+## Harder questions to the registered agent
+
+Six questions, one agent (`standard@1`). Three of them (cristobalite, SiC, BaTiO3) had to be asked
+again, after faults of the tools were fixed (`bench/web/BUGS.md`) or because queued jobs were ended.
+So this shows what the tools can do now, not how often an agent succeeds at the first try.
+
+| Question | Answer | Known |
+|---|---|---|
+| Rods in magnesium for a band gap of sound | tungsten, 153 to 210 kHz | agrees with the raw reports |
+| Does α-cristobalite get fatter when pulled? | yes, Poisson's ratio −0.15 | about −0.16 measured |
+| Does NiO conduct? | a metal, with the warning not to trust it | an insulator: a limit of the method |
+| Gaps of TiO2, and its stable form | rutile 1.86 eV, anatase 2.10 eV; anatase lower by 0.02 eV per atom | 3.0 and 3.2 eV; rutile is stable: limits of the method, which the agent named |
+| Energy of Si + C (diamond) → 3C-SiC | 0.55 eV released, 0.54 with one cutoff for all | about 0.7 eV |
+| Is cubic BaTiO3 stable, and what moves? | no, −5.9 THz at Γ: O and Ti move, Ba does not | the ferroelectric mode |
