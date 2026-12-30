@@ -29,6 +29,7 @@ HOME = Path(os.environ.get("ATOMS_HOME") or Path.home() / "atoms")
 JOBS = HOME / "jobs"
 ENDED = ("completed", "failed")
 MOST = {"dft": 40, "phonons": 12, "relax": 400}  # atoms in the smallest cell
+QUICK = {"dft": 8, "phonons": 2}  # more atoms than this take an hour or more
 
 
 def _code() -> str:
@@ -66,7 +67,23 @@ def _runs(folder: Path) -> bool:
     return False
 
 
-def _check(case: dict[str, Any]) -> None:
+def _ahead(folder: Path) -> int:
+    """How many jobs of the same lane run or came before this one."""
+    lane, came = _lane(folder), (folder / "case.json").stat().st_mtime
+    others = (p for p in JOBS.glob("job_*") if p != folder and _lane(p) == lane)
+    return sum((p / "case.json").stat().st_mtime < came and _state(p)["state"] in
+               ("queued", "running") for p in others)  # fmt: skip
+
+
+def _lane(folder: Path) -> str:
+    try:
+        return (folder / "lane").read_text()
+    except OSError:
+        return ""
+
+
+def _check(case: dict[str, Any]) -> str:
+    """Refuses what can not be done; says in which lane the rest waits for its turn."""
     import crystal as kit
 
     if case["kind"] == "dft":
@@ -79,7 +96,8 @@ def _check(case: dict[str, Any]) -> None:
                              "for this")  # fmt: skip
         if missing := set(atoms.get_chemical_symbols()) - set(dft.library(HOME)):
             raise ValueError(f"there is no pseudopotential for {', '.join(sorted(missing))}")
-        return
+        quick = len(atoms) <= QUICK["phonons" if "phonons" in case["want"] else "dft"]
+        return "dft-quick" if quick else "dft-long"
     for i, spec in enumerate(case["crystals"], 1):
         try:
             atoms = kit.build(spec)
@@ -87,11 +105,12 @@ def _check(case: dict[str, Any]) -> None:
             raise ValueError(f"crystal {i}: {error}") from None
         if len(atoms) > MOST["relax"]:
             raise ValueError(f"crystal {i} has {len(atoms)} atoms; {MOST['relax']} are the most")
+    return "relax"
 
 
 def submit(case: dict[str, Any]) -> dict[str, Any]:
     """The same case is the same job, and is not calculated twice."""
-    _check(case)
+    lane = _check(case)
     key = json.dumps([case, _code()], sort_keys=True)
     folder = JOBS / f"job_{hashlib.sha256(key.encode()).hexdigest()[:12]}"
     folder.mkdir(parents=True, exist_ok=True)
@@ -99,6 +118,7 @@ def submit(case: dict[str, Any]) -> dict[str, Any]:
         fcntl.flock(gate, fcntl.LOCK_EX)
         if _state(folder)["state"] in ("none", "failed"):
             (folder / "case.json").write_text(json.dumps(case))
+            (folder / "lane").write_text(lane)
             _write(folder, state="queued")
             worker = os.environ.get("ATOMS_ML_PYTHON") if case["kind"] == "relax" else None
             with open(folder / "log", "w") as log, open(folder / "lock", "a") as lock:
@@ -120,6 +140,8 @@ def status(question: dict[str, Any]) -> dict[str, Any]:
     while state["state"] not in ENDED and time.time() < end:
         time.sleep(0.5)
         state = _state(folder)
+    if state["state"] == "queued":
+        state["jobs_before_it"] = _ahead(folder)
     if state["state"] == "completed":
         state["report"] = json.loads((folder / "report.json").read_text())
         state["files"] = {
@@ -134,8 +156,8 @@ def work(name: str) -> None:
     case = json.loads((folder / "case.json").read_text())
     kind = case["kind"]
     try:
-        # One of a kind at a time: one takes the cores, the other the graphics card.
-        with open(JOBS / f".{kind}", "a") as turn:
+        # One of a lane at a time. Long calculations have their own, or they hold up the quick ones.
+        with open(JOBS / f".{_lane(folder)}", "a") as turn:
             fcntl.flock(turn, fcntl.LOCK_EX)
             began = time.time()
 

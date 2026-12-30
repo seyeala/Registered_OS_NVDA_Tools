@@ -98,7 +98,7 @@ def dft_material(
     Cl [0.5, 0.5, 0.5]. Titanium: Ti, 194, a 2.95, c 4.68, Ti [0.333333, 0.666667, 0.25].
 
     For crystals of up to 40 atoms in the smallest cell (12 for phonons); two atoms take minutes,
-    ten an hour or more, and phonons are the slowest: five atoms take one to two hours. Jobs wait
+    ten an hour or more, and phonons are the slowest: five atoms take one to two hours. They wait
     for each other, so ask for phonons only if they are needed. Not for glass, polymers or alloys
     without order. To try many crystals, or big ones, use relax_atoms first.
 
@@ -133,7 +133,8 @@ def atoms_result(
 ) -> dict[str, Any]:
     """The state of a job of dft_material or relax_atoms and, once it is completed, what it found,
     what was assumed (``assumed``) and what the numbers mean (``how_to_read``). Pictures and
-    crystals (.cif) go to the media folder. Give a long wait_seconds rather than ask often.
+    crystals (.cif) go to the media folder. Give a long wait_seconds rather than ask often. A job
+    that is queued waits for the jobs_before_it; it is not stuck, so keep waiting.
 
     Args:
         job_id: As the other tool gave it.

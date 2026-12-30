@@ -6,6 +6,7 @@ in the code or a prompt caused them.
 
 | Seen in | What went wrong | Status | Test in `tests/unit/test_data_check.py` |
 |---|---|---|---|
+| nickel oxide and titania, second round of crystals | A calculation of two hours held up those of minutes. Two agents waited 40 to 60 minutes and then answered from the literature, and said so. | Fixed: long calculations have a lane of their own, and a job that waits says for how many. | `test_a_long_job_does_not_hold_up_a_quick_one` in `tests/unit/test_atoms.py` |
 | cristobalite, second round of crystals | The agent found no page with the places of the atoms, thought about them until its 200,000 tokens were used up, and never called a crystal tool. | Fixed: `find_crystal` looks them up in an open database, in the form the other tools take. | `test_a_measured_crystal_is_told_as_the_tools_take_it` in `tests/unit/test_atoms.py` |
 | barium titanate, second round of crystals | The vibrations came without which atoms move in them, so an agent could not say what makes a crystal unstable. | Fixed: each vibration at the centre, and the lowest one, comes with the part of each element in it. | `test_a_vibration_says_which_atoms_move` in `tests/unit/test_atoms.py` |
 | copper from first principles | A strained cell got a mesh of 43 by 44 by 44 in place of 44 each way, which lost its symmetry and made the run five times longer. | Fixed: strained cells keep the mesh of the crystal. | `test_a_strained_cell_keeps_the_mesh` in `tests/unit/test_atoms.py` |

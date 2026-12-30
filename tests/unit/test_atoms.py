@@ -320,3 +320,38 @@ def test_an_answer_cut_off_is_asked_for_again(monkeypatch: pytest.MonkeyPatch) -
     answers += [Cut(), Cut(), Cut()]
     with pytest.raises(ValueError, match="does not answer now"):
         find.get("1.cif")
+
+
+def test_a_long_job_does_not_hold_up_a_quick_one(tmp_path: Path) -> None:
+    pytest.importorskip("seekpath")
+    pytest.importorskip("matplotlib")
+    shelf = tmp_path / "pseudo"
+    shelf.mkdir()
+    entry = {"filename": "x.upf", "cutoff_wfc": 30, "cutoff_rho": 240}
+    (shelf / "SSSP_1.3.0_PBEsol_efficiency.json").write_text(
+        json.dumps(dict.fromkeys(("Ti", "O", "Si"), entry))
+    )
+    fake = tmp_path / "bin" / "mpirun"
+    fake.parent.mkdir()
+    fake.write_text("#!/bin/sh\nsleep 6\nexit 1\n")
+    fake.chmod(0o755)
+    env = {**os.environ, "ATOMS_HOME": str(tmp_path), "ATOMS_CORES": "1",
+           "PATH": f"{fake.parent}:{os.environ['PATH']}"}  # fmt: skip
+
+    def ask(order: str, question: dict[str, Any]) -> dict[str, Any]:
+        done = subprocess.run([sys.executable, str(PACKAGE), order], input=json.dumps(question),
+                              capture_output=True, text=True, env=env, check=True)  # fmt: skip
+        answer: dict[str, Any] = json.loads(done.stdout)
+        return answer
+
+    rutile = spec("TiO2", 136, [4.594, 4.594, 2.959, 90, 90, 90], ("Ti", [0, 0, 0]),
+                  ("O", [0.306, 0.306, 0]))  # fmt: skip
+    long = {"kind": "dft", "crystal": rutile, "want": ["phonons"]}
+    jobs = [ask("submit", case)["job_id"] for case in (
+        long, {**long, "want": ["bands", "phonons"]}, {**long, "want": []},
+    )]  # fmt: skip
+    time.sleep(1.5)
+    first, second, quick = (ask("status", {"job_id": job}) for job in jobs)
+    assert first["state"] == quick["state"] == "running"
+    assert second["state"] == "queued" and second["jobs_before_it"] == 1
+    assert ask("status", {"job_id": jobs[1], "wait": 30})["state"] == "failed"

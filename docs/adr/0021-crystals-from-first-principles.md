@@ -21,11 +21,13 @@ that a language model gets wrong without noticing.
 2. **A crystal as tables give it:** formula, space group, cell, one atom for each site. The formula is
    there to check the rest: positions that make another one are sent back, as are atoms on top of each
    other and cells that do not fit their space group.
-3. **A service of its own**, the package `tools/atoms/`, shipped here and started by `$AGENT_RT_ATOMS`
-   with an outside Python, also on another system such as WSL. Questions and answers are JSON on its
-   input and output, files included, so that both sides need no common folder. Jobs of one kind run
-   one after another; the same case is the same job and is calculated once; a job whose worker died
-   says so and starts anew when asked again.
+3. **A service of its own**, the package `tools/atoms/`, shipped here and started by
+   `$AGENT_RT_ATOMS` with an outside Python, also on another system such as WSL. Questions and
+   answers are JSON on its input and output, files included, so that both sides need no common
+   folder. Jobs run one after another in three lanes, quick and long ones from first principles and
+   those of the trained model, so that a long one does not hold up the quick ones; the same case is
+   the same job and is calculated once; a job whose worker died says so and starts anew when asked
+   again.
 4. **Settings that are checked, not trusted.** Functional PBEsol with the SSSP library 1.3
    (efficiency), which suits cells and stiffness. For magnets it is PBE: PBEsol made the volume of
    iron 8 percent too small and its stiffness 40 percent too high. The mesh of wave vectors is made
