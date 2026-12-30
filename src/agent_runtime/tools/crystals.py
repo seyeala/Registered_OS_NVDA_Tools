@@ -229,7 +229,8 @@ HOW_TO_READ = {
     "volume_change_from_given": "how much the relaxed cell is bigger than the one you gave, as a "
     "part of it. Far from 0 (over 0.05) often means a wrong cell or wrong positions",
     "settings.settled": "false: the numbers still changed with finer settings, by what the two "
-    "lines above it say; take them as rough",
+    "lines above it say, in GPa, for the pressure in the cell and for elastic constants; take "
+    "these as rough. Band gaps and energies hardly feel it",
     "elastic.constants_GPa": "C11 to C66 in Voigt's order (xx yy zz yz xz xy); the others are 0",
     "elastic.many_small_grains": "the same in all directions, by the mean of Voigt and Reuss, for "
     "ordinary metal or ceramic; E_GPa, nu and density go into phononic_bands. A single crystal is "

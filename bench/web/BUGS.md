@@ -6,6 +6,8 @@ in the code or a prompt caused them.
 
 | Seen in | What went wrong | Status | Test in `tests/unit/test_data_check.py` |
 |---|---|---|---|
+| barium titanate, third round | The program for vibrations crashed after 36 minutes on a crowded machine, and all was lost. | Fixed: after a crash it goes on from where it was, once. | `test_a_crashed_program_goes_on` in `tests/unit/test_atoms.py` |
+| titania, third round | An agent took a change of 1 GPa between settings for one of 1 eV. | Fixed: the result says what the numbers are and what hardly feels them. | none |
 | silicon carbide, second round of crystals | Energies of crystals with other elements came from other cutoffs, so their differences were not exact. Seen before an answer was wrong. | Fixed: the energy of each crystal is calculated once more with the cutoff that all share. | `test_energies_to_compare_share_a_cutoff` in `tests/unit/test_atoms.py` |
 | barium titanate, second round of crystals | One wait lasted 30 minutes at most, and each question whether the job is done costs tokens, so the agent gave up minutes before the end of a job of 95. | Fixed: one wait may last three hours, and ends with the job. | none |
 | nickel oxide and titania, second round of crystals | A calculation of two hours held up those of minutes. Two agents waited 40 to 60 minutes and then answered from the literature, and said so. | Fixed: long calculations have a lane of their own, and a job that waits says for how many. | `test_a_long_job_does_not_hold_up_a_quick_one` in `tests/unit/test_atoms.py` |

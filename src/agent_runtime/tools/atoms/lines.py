@@ -146,13 +146,12 @@ def phonons(code: Espresso, atoms: Atoms, out: Path) -> dict[str, Any]:
     mesh = code.divide(cell, Q_STEP)
     code.say(f"vibrations: {_alike(cell, mesh)} wave vectors")
     pools = code.pools(_alike(cell, code.divide(cell, code.mesh)))
-    code.program(
-        "ph.x",
+    order = (
         "phonons\n&inputph\n prefix='x', outdir='./save', fildyn='dyn', tr2_ph=1e-14, "
         f"ldisp=.true., nq1={mesh[0]}, nq2={mesh[1]}, nq3={mesh[2]}"
-        + (", epsil=.true." if code.fixed else "") + "\n/\n",
-        here, pools,
-    )  # fmt: skip
+        + (", epsil=.true." if code.fixed else "")
+    )
+    code.lasting("ph.x", order + "\n/\n", order + ", recover=.true.\n/\n", here, pools)
     code.program("q2r.x", "&input\n fildyn='dyn', zasr='crystal', flfrc='fc'\n/\n", here)
     code.program(
         "matdyn.x",

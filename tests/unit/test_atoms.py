@@ -381,3 +381,29 @@ def test_energies_to_compare_share_a_cutoff(tmp_path: Path) -> None:
             with pytest.raises(dft.Failed, match="enough"):
                 code.pw(one, "scf", alike=alike)
     assert asked == ["30", "45", "90", "90"]
+
+
+def test_a_crashed_program_goes_on(tmp_path: Path) -> None:
+    pytest.importorskip("seekpath")
+    pytest.importorskip("matplotlib")
+    import dft
+
+    (tmp_path / "pseudo").mkdir()
+    (tmp_path / "pseudo" / "SSSP_1.3.0_PBEsol_efficiency.json").write_text("{}")
+    code = dft.Espresso(tmp_path, tmp_path, time.time() + 60, lambda _: None)
+    whys = ["ph.x stopped: process rank 8 exited on\nsignal 11", ""]
+    asked = []
+
+    def program(name: str, text: str, *_: Any) -> str:
+        asked.append(text)
+        (tmp_path / "ph.x.out").write_text("x")
+        if why := whys.pop(0):
+            raise dft.Failed(why)
+        return "done"
+
+    code.program = program
+    assert code.lasting("ph.x", "anew", "go on", tmp_path, 1) == "done"
+    assert asked == ["anew", "go on"]
+    whys.append("the electrons did not converge")
+    with pytest.raises(dft.Failed, match="converge"):
+        code.lasting("ph.x", "anew", "go on", tmp_path, 1)

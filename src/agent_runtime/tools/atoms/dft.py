@@ -104,6 +104,16 @@ class Espresso:
             raise Failed(f"{name} stopped: {why}")
         return answer
 
+    def lasting(self, name: str, text: str, resume: str, folder: Path, pools: int) -> str:
+        """A program that can go on where it was when it crashed: hours are not lost."""
+        try:
+            return self.program(name, text, folder, pools)
+        except Failed as error:
+            if "signal" not in str(error):  # it stopped for a reason of its own
+                raise
+            (folder / f"{name}.out").replace(folder / f"{name}.first")
+            return self.program(name, resume, folder, pools)
+
     def pw(self, atoms: Atoms, kind: str, *, spots: np.ndarray | None = None,
            bands: int | None = None, folder: Path | None = None,
            alike: bool = False) -> dict[str, Any]:  # fmt: skip
