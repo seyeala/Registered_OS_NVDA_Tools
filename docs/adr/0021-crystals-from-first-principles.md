@@ -1,0 +1,50 @@
+# ADR-0021: Crystals from first principles and from a trained model
+
+**Status:** Proposed
+**Date:** 2026-12-29
+
+## Context
+
+The tools of ADR-0019 and ADR-0020 need the properties of materials, which an agent looks up. For a
+crystal that nobody measured there is nothing to look up. Quantum ESPRESSO calculates them from first
+principles, on processors or on a graphics card; NVIDIA ALCHEMI relaxes many crystals at once with a
+model trained on such calculations. Both run on Linux only, and each needs a long list of settings
+that a language model gets wrong without noticing.
+
+## Decision
+
+1. **Three tools** (`tools/crystals.py`, `kind: python`): `dft_material` takes one crystal and what is
+   wanted (`elastic`, `bands`, `phonons`), `relax_atoms` takes up to 100 crystals, and `atoms_result`
+   waits for either. A call has no settings of the calculation.
+2. **A crystal as tables give it:** formula, space group, cell, one atom for each site. The formula is
+   there to check the rest: positions that make another one are sent back, as are atoms on top of each
+   other and cells that do not fit their space group.
+3. **A service of its own**, the package `tools/atoms/`, shipped here and started by `$AGENT_RT_ATOMS`
+   with an outside Python, also on another system such as WSL. Questions and answers are JSON on its
+   input and output, files included, so that both sides need no common folder. Jobs of one kind run
+   one after another; the same case is the same job and is calculated once; a job whose worker died
+   says so and starts anew when asked again.
+4. **Settings that are checked, not trusted.** Functional PBEsol with the SSSP library 1.3
+   (efficiency), which suits cells and stiffness. The mesh of wave vectors is made finer until the
+   stress moves by less than 0.3 GPa and its answer to a strain by less than 3 GPa or 3 percent; then
+   the cutoff is raised by a quarter as a check. What still moved is in the report. Whether a crystal
+   conducts, and whether iron, cobalt or nickel make it a magnet, is found on the way.
+5. **Elastic constants by strains of 0.5 percent**, back and forth, with the atoms free to settle. The
+   symmetry says which constants there are and the fewest strains that give them, for any crystal;
+   both kinds of solver share this code. The mean over grains (Voigt, Reuss, Hill) comes with them in
+   the form that `phononic_bands` takes.
+6. **The open toolkit, not the container.** ALCHEMI also comes as a container service, which needs a
+   licence of NVIDIA AI Enterprise; the toolkit has the same optimizers under Apache 2.0. Its cell
+   optimizer moves the lower triangle of a cell only and stops at a wrong place, without an error,
+   if the cell lies another way: each cell is turned before and back after.
+
+All are off in `config/` until an operator enables them.
+
+## Consequences
+
+- Each answer says what the method cannot do: band gaps too small, no strongly correlated electrons,
+  only magnets with all moments alike, perfect crystals at 0 K. No glass, polymers or disorder.
+- The trained model is quick and rougher: its cells are too long by one or two percent, and its elastic
+  constants can be off by tens of percent.
+- `phononic_bands` takes solids that are the same in all directions, so for now a crystal enters it as
+  many small grains.

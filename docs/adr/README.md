@@ -26,3 +26,4 @@ Each record has: **Status** (proposed, accepted, superseded), **Date**, **Contex
 | [0018](0018-media-tools.md) | Pictures, video and sound, and single tools of an MCP server | Proposed |
 | [0019](0019-fem-tools.md) | Finite element analysis from registered equations | Proposed |
 | [0020](0020-phononic-bands.md) | Phononic bands of crystals, in 2D and 3D, of solids and fluids | Proposed |
+| [0021](0021-crystals-from-first-principles.md) | Crystals from first principles and from a trained model | Proposed |

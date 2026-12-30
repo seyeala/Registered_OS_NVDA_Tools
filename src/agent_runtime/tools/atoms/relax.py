@@ -111,12 +111,11 @@ def solve(case: dict[str, Any], home: Path, work: Path, out: Path, deadline: flo
         raise ValueError(f"the model does not know {', '.join(sorted(strange))}")
     say(f"letting {len(crystals)} crystals settle")
     rows: list[dict[str, Any]] = []
-    for i, (start, found) in enumerate(
-        zip(crystals, model.settle(crystals, cell=True), strict=True), 1
-    ):
+    every = zip(case["crystals"], crystals, model.settle(crystals, cell=True), strict=True)
+    for i, (spec, start, found) in enumerate(every, 1):
         atoms = found["atoms"]
         row: dict[str, Any] = {
-            "crystal": kit.told(atoms),
+            "crystal": kit.told(atoms, spec),
             "energy_eV_per_atom": round(found["energy_eV"] / len(atoms), 6),
             "volume_change_from_given": round(atoms.get_volume() / start.get_volume() - 1, 4),
             "came_to_rest": found["still"],

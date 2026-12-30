@@ -135,11 +135,13 @@ def _where(at: float, marks: list[Any]) -> str:
 
 
 def phonons(code: Espresso, atoms: Atoms, out: Path) -> dict[str, Any]:
-    from dft import Q_STEP, THZ, _alike
+    from dft import Q_STEP, QUIET, THZ, _alike
 
     cell, spots, far, marks = path(atoms, SPOTS)
     code.say("vibrations: the electrons at rest")
     here = code.work / "phonons"
+    if code.fixed:
+        code.mesh = max(code.mesh, QUIET)
     base = code.pw(cell, "scf", folder=here)
     mesh = code.divide(cell, Q_STEP)
     code.say(f"vibrations: {_alike(cell, mesh)} wave vectors")
@@ -164,10 +166,9 @@ def phonons(code: Espresso, atoms: Atoms, out: Path) -> dict[str, Any]:
              out / "phonons.png")  # fmt: skip
     np.savez_compressed(out / "phonons.npz", wave_vectors=spots, along=far, frequencies_THz=found)
     least = np.unravel_index(found.argmin(), found.shape)[0]
-    names = [name for _, name in marks]
     at = {
         name: [round(float(x), 2) for x in np.sort(found[int(np.abs(far - x0).argmin())])][:30]
-        for x0, name in marks if "|" not in name and names.index(name) == names.index(name)
+        for x0, name in marks if "|" not in name
     }
     answer: dict[str, Any] = {
         "highest_THz": round(float(found.max()), 2),
@@ -189,5 +190,5 @@ def phonons(code: Espresso, atoms: Atoms, out: Path) -> dict[str, Any]:
 
 def _frequencies(file: Path, count: int, modes: int) -> np.ndarray:
     words = file.read_text().split("/", 1)[1].split()
-    table = np.array(words, float).reshape(count, 3 + modes)
-    return table[:, 3:]
+    # Before the modes of each wave vector stand its place and, in newer versions, one number more.
+    return np.array(words, float).reshape(count, -1)[:, -modes:]

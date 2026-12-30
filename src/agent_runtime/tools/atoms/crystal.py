@@ -52,15 +52,15 @@ def build(spec: dict[str, Any]) -> Atoms:
             f"{pair[0]} and {pair[1]} atoms are only {pair[2]:.2f} Å apart: check the positions, "
             "the cell and the origin of the space group"
         )
-    made = atoms.get_chemical_formula("hill", empirical=True)
     try:
-        wanted = Formula(spec["formula"]).reduce()[0].format("hill")
+        wanted = Formula(spec["formula"]).reduce()[0].count()
     except Exception:
         raise ValueError(f"{spec['formula']!r} is not a chemical formula") from None
-    if made != wanted:
+    if atoms.symbols.formula.reduce()[0].count() != wanted:
         raise ValueError(
-            f"these positions make {made}, not {wanted}: a position that is not exactly on its "
-            "special site gives too many atoms. Check the positions and the origin"
+            f"these positions make {_formula(atoms, spec)}, not {spec['formula']}: a position "
+            "that is not exactly on its special site gives too many atoms. Check "
+            "the positions and the origin"
         )
     found = symmetry(atoms)
     if _family(found.number) < _family(spec["space_group"]):
@@ -69,6 +69,13 @@ def build(spec: dict[str, Any]) -> Atoms:
             f"that of space group {spec['space_group']}: check a, b, c and the angles"
         )
     return primitive(atoms)
+
+
+def _formula(atoms: Atoms, spec: dict[str, Any]) -> str:
+    """With the elements in the order of the one who asked: SiO2 and not O2Si."""
+    counts = atoms.symbols.formula.reduce()[0].count()
+    order = sorted(counts, key=lambda e: spec["formula"].find(e) % 1000)
+    return "".join(f"{e}{counts[e] if counts[e] > 1 else ''}" for e in order)
 
 
 def _family(number: int) -> int:
@@ -123,12 +130,12 @@ def density(atoms: Atoms) -> float:
     return float(mass / (atoms.get_volume() * A3_TO_CM3) * 1000)
 
 
-def told(atoms: Atoms) -> dict[str, Any]:
+def told(atoms: Atoms, spec: dict[str, Any]) -> dict[str, Any]:
     """What an agent should know of a crystal."""
     whole, found = conventional(atoms), symmetry(atoms)
     numbers = whole.cell.cellpar()
     return {
-        "formula": atoms.get_chemical_formula("hill", empirical=True),
+        "formula": _formula(atoms, spec),
         "space_group": f"{found.international} ({found.number})",
         "cell": {k: round(float(v), 4) for k, v in
                  zip(("a_A", "b_A", "c_A", "alpha", "beta", "gamma"), numbers, strict=True)},

@@ -12,6 +12,7 @@ import os
 import shutil
 import subprocess
 import time
+import traceback
 import xml.etree.ElementTree as Tree
 from collections.abc import Callable
 from pathlib import Path
@@ -33,6 +34,7 @@ MAGNETIC = {"Fe", "Co", "Ni"}
 SMEARING = 0.02  # Ry
 STILL = {"stress_GPa": 0.3, "constant_GPa": 3.0, "constant_part": 0.03}
 Q_STEP = 0.5  # distance of the wave vectors of phonons in 1/Å
+QUIET = 0.25  # and of those of the electrons then, in an insulator, which needs fewer
 
 
 class Failed(RuntimeError):
@@ -308,13 +310,15 @@ def _edges(found: dict[str, Any]) -> tuple[float, float]:
 
 def solve(case: dict[str, Any], home: Path, work: Path, out: Path, deadline: float,
           say: Callable[[str], None]) -> dict[str, Any]:  # fmt: skip
+    import lines  # it needs this module
+
     start = kit.build(case["crystal"])
     code = Espresso(home, work, deadline, say)
     settings = code.settle(start)
     atoms, rest = code.relax(start)
     before, after = start.get_volume(), atoms.get_volume()
     report: dict[str, Any] = {
-        "crystal": kit.told(atoms),
+        "crystal": kit.told(atoms, case["crystal"]),
         "energy_eV_per_atom": round(rest["energy_eV"] / len(atoms), 6),
         "volume_change_from_given": round(after / before - 1, 4),
         "settings": settings,
@@ -326,15 +330,17 @@ def solve(case: dict[str, Any], home: Path, work: Path, out: Path, deadline: flo
     low, high = _edges(rest) if not code.fixed else (0.0, 1.0)
     report["conducts"] = "yes, a metal" if not code.fixed and high - low < 0.01 else "no"
     kit.conventional(atoms).write(out / "crystal.cif")
-    if "elastic" in case["want"]:
-        report["elastic"] = kit.elastic(atoms, code.stresses)
-    if "bands" in case["want"]:
-        import lines
-
-        report["bands"] = lines.bands(code, atoms, out)
-    if "phonons" in case["want"]:
-        import lines
-
-        report["phonons"] = lines.phonons(code, atoms, out)
+    steps = {
+        "elastic": lambda: kit.elastic(atoms, code.stresses),
+        "bands": lambda: lines.bands(code, atoms, out),
+        "phonons": lambda: lines.phonons(code, atoms, out),
+    }
+    for name, step in steps.items():
+        if name in case["want"]:
+            try:
+                report[name] = step()
+            except Exception as error:  # what was found before is not lost with it
+                traceback.print_exc()
+                report[name] = {"failed": str(error).replace(str(home), "~")[:400]}
     report["runs"] = code.runs
     return report

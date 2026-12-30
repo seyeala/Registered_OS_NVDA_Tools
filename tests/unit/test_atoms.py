@@ -1,0 +1,138 @@
+"""ADR-0021: the solver side of the tools for crystals. Skipped without its packages."""
+
+from __future__ import annotations
+
+import json
+import os
+import subprocess
+import sys
+import time
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+np = pytest.importorskip("numpy")
+pytest.importorskip("ase")
+pytest.importorskip("spglib")
+
+from agent_runtime.tools import crystals  # noqa: E402
+
+PACKAGE = Path(crystals.__file__).with_name("atoms")
+sys.path.insert(0, str(PACKAGE))  # it runs as a script, with an outside Python
+import crystal as kit  # noqa: E402
+
+THIRD = 1 / 3
+
+
+def spec(formula: str, group: int, cell: list[float], *atoms: Any) -> dict[str, Any]:
+    cell = [cell[0]] * 3 + [90] * 3 if len(cell) == 1 else cell
+    sites = [{"element": e, "at": at} for e, at in atoms]
+    return {"formula": formula, "space_group": group, "origin": 1, "cell": cell, "atoms": sites}
+
+
+SILICON = spec("Si", 227, [5.43], ("Si", [0, 0, 0]))
+TITANIUM = spec("Ti", 194, [2.95, 2.95, 4.68, 90, 90, 120], ("Ti", [THIRD, 2 * THIRD, 0.25]))
+RUTILE = spec("TiO2", 136, [4.59, 4.59, 2.96, 90, 90, 90],
+              ("Ti", [0, 0, 0]), ("O", [0.305, 0.305, 0]))  # fmt: skip
+QUARTZ = spec("SiO2", 154, [4.91, 4.91, 5.405, 90, 90, 120],
+              ("Si", [0.4697, 0, 2 * THIRD]), ("O", [0.4135, 0.2669, 0.7858]))  # fmt: skip
+
+
+@pytest.mark.parametrize(
+    "given, atoms, density, strains, constants",
+    [(SILICON, 2, 2330, 2, 3), (TITANIUM, 2, 4507, 3, 5), (RUTILE, 6, 4253, 4, 6),
+     (QUARTZ, 9, 2650, 3, 6)],
+)  # fmt: skip
+def test_a_crystal_and_its_elastic_constants(
+    given: dict[str, Any], atoms: int, density: float, strains: int, constants: int
+) -> None:
+    made = kit.build(given)
+    said = kit.told(made, given)
+    assert len(made) == atoms and said["density_kg_m3"] == pytest.approx(density, rel=0.002)
+    assert said["formula"] == given["formula"]
+    assert len(kit.strains_needed(made)) == strains and len(kit._free(made)) == constants
+    # Stiffness made up, with this symmetry, comes back as it was, from the fewest strains.
+    basis = kit._free(made)
+    shares = np.random.default_rng(1).normal(size=len(basis))
+    plain = np.zeros((6, 6))
+    plain[:3, :3], plain[3:, 3:] = 60, 50 * np.eye(3)
+    stiff = np.tensordot(shares, basis, 1) * 10 + plain + np.diag([100] * 3 + [0] * 3)
+
+    def stresses(cells: list[Any]) -> list[Any]:
+        out = []
+        for cell in cells:
+            change = np.linalg.solve(made.cell[:], cell.cell[:]) - np.eye(3)
+            strain = kit.six(change)
+            strain[3:] *= 2
+            out.append(stiff @ strain)
+        return out
+
+    found = kit.elastic(made, stresses)
+    assert found["stable"] and found["misfit_with_symmetry"] < 1e-6
+    for name, value in found["constants_GPa"].items():
+        assert value == pytest.approx(stiff[int(name[1]) - 1, int(name[2]) - 1], abs=0.01)
+
+
+def test_many_grains_of_one_that_is_alike_all_ways() -> None:
+    young, nu = 200.0, 0.3
+    k, g = young / 3 / (1 - 2 * nu), young / 2 / (1 + nu)
+    c = np.zeros((6, 6))
+    c[:3, :3] = k - 2 * g / 3
+    c += np.diag([2 * g] * 3 + [g] * 3)
+    found = kit.polycrystal(c, 7800)
+    assert (found["E_GPa"], found["nu"], found["density"]) == (200, 0.3, 7800)
+    assert found["shear_lowest_highest_GPa"] == [round(g, 2)] * 2
+    assert found["speed_shear_wave_m_s"] == round((g * 1e9 / 7800) ** 0.5)
+
+
+@pytest.mark.parametrize(
+    "given, said",
+    [
+        ({**QUARTZ, "atoms": [{"element": "Si", "at": [0.4697, 0, 0]}, QUARTZ["atoms"][1]]},
+         "make SiO, not SiO2"),
+        (spec("Cu", 225, [3.6, 4, 5, 90, 90, 90], ("Cu", [0, 0, 0])), "lower symmetry"),
+        (spec("SiC", 1, [5.0], ("Si", [0, 0, 0]), ("C", [0, 0, 0.02])), "only 0.10 Å apart"),
+        (spec("Xx", 1, [5.0], ("Xx", [0, 0, 0])), "not a chemical element"),
+        (spec("Cu", 1, [3, 3, 3, 150, 150, 150], ("Cu", [0, 0, 0])), "can be made from this"),
+    ],
+)  # fmt: skip
+def test_a_crystal_that_can_not_be_is_refused(given: dict[str, Any], said: str) -> None:
+    with pytest.raises(ValueError, match=said):
+        kit.build(given)
+
+
+def test_a_job_runs_once_and_a_broken_one_starts_anew(tmp_path: Path) -> None:
+    """With a pw.x that finds nothing out."""
+    shelf = tmp_path / "pseudo"
+    shelf.mkdir()
+    entry = {"filename": "Si.upf", "cutoff_wfc": 30, "cutoff_rho": 240}
+    (shelf / "SSSP_1.3.0_PBEsol_efficiency.json").write_text(json.dumps({"Si": entry}))
+    fake = tmp_path / "bin" / "mpirun"
+    fake.parent.mkdir()
+    fake.write_text(f"#!/bin/sh\necho x >> {tmp_path}/ran\nsleep 1\n"
+                    "echo '%%%%%%%%%%%%%%%%%%%%%%%% Error in routine scf (1): too hard "
+                    "%%%%%%%%%%%%%%%%%%%%%%%%'\nexit 1\n")  # fmt: skip
+    fake.chmod(0o755)
+    env = {**os.environ, "ATOMS_HOME": str(tmp_path), "ATOMS_CORES": "1",
+           "PATH": f"{fake.parent}:{os.environ['PATH']}"}  # fmt: skip
+
+    def ask(order: str, question: dict[str, Any]) -> dict[str, Any]:
+        done = subprocess.run([sys.executable, str(PACKAGE), order], input=json.dumps(question),
+                              capture_output=True, text=True, env=env, check=True)  # fmt: skip
+        answer: dict[str, Any] = json.loads(done.stdout)
+        return answer
+
+    case = {"kind": "dft", "crystal": SILICON, "want": []}
+    first, again = ask("submit", case), ask("submit", case)
+    assert first["ok"] and first["job_id"] == again["job_id"]
+    ended = ask("status", {"job_id": first["job_id"], "wait": 30})
+    assert ended["state"] == "failed" and "Error in routine scf (1): too hard" in ended["error"]
+    assert (tmp_path / "ran").read_text() == "x\n"
+    time.sleep(0.2)
+    ask("submit", case)
+    assert ask("status", {"job_id": first["job_id"], "wait": 30})["state"] == "failed"
+    assert (tmp_path / "ran").read_text() == "x\nx\n"
+    assert not ask("submit", {**case, "crystal": {**SILICON, "formula": "Ge"}})["ok"]
+    gone = ask("status", {"job_id": "job_000000000000"})
+    assert not gone["ok"] and "there is no job" in gone["error"]

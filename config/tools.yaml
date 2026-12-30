@@ -235,6 +235,36 @@ tools:
     approval: never
     status: tested
 
+  # Crystals from first principles and from a trained model (ADR-0021). Off until an operator enables
+  # them: they need the service of tools/atoms with Quantum ESPRESSO and NVIDIA ALCHEMI, which
+  # $AGENT_RT_ATOMS starts, and $AGENT_RT_MEDIA_ROOT, where the results go.
+  - id: dft.material
+    kind: python
+    target: agent_runtime.tools.crystals:dft_material
+    effects: write
+    idempotency: natural
+    max_retries: 5
+    approval: never
+    status: tested
+
+  - id: atoms.relax
+    kind: python
+    target: agent_runtime.tools.crystals:relax_atoms
+    effects: write
+    idempotency: natural
+    max_retries: 5
+    approval: never
+    status: tested
+
+  - id: atoms.result
+    kind: python
+    target: agent_runtime.tools.crystals:atoms_result
+    effects: write
+    idempotency: natural
+    max_retries: 5
+    approval: never
+    status: tested
+
   # What works right now on the operator's agent workbench: one tool of a large MCP server, whose
   # command is in the environment variable.
   - id: workspace.status
