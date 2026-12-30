@@ -99,8 +99,8 @@ def dft_material(
 
     For crystals of up to 40 atoms in the smallest cell (12 for phonons); two atoms take minutes,
     ten an hour or more, and phonons are the slowest: five atoms take one to two hours. Jobs wait
-    for each other, so ask for phonons only if they are needed. Not for glass, polymers or alloys without order. To try many crystals, or
-    big ones, use relax_atoms first.
+    for each other, so ask for phonons only if they are needed. Not for glass, polymers or alloys
+    without order. To try many crystals, or big ones, use relax_atoms first.
 
     Args:
         crystal: The crystal. Look its cell and positions up with find_crystal, do not guess.
