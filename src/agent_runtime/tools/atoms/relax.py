@@ -1,4 +1,4 @@
-"""Crystals at rest by a trained model: MACE-MPA-0, with the batched optimizers of NVIDIA ALCHEMI."""
+"""Crystals at rest by a trained model, MACE-MPA-0, with NVIDIA ALCHEMI's batched optimizers."""
 
 from __future__ import annotations
 
@@ -29,7 +29,7 @@ class Model:
         self.torch, self.real = torch, torch.float64
         self.device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
         net = torch.load(home / "models" / MODEL, weights_only=False, map_location=self.device)
-        self.model = MACEWrapper(net.to(self.real).eval())
+        self.model = MACEWrapper(net.to(self.device, self.real).eval())
         self.known = {int(z) for z in net.atomic_numbers}
         self.model.model_config.active_outputs = {"energy", "forces", "stress"}
 

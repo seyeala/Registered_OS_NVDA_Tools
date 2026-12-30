@@ -13,8 +13,8 @@ from typing import Any
 import numpy as np
 import spglib
 from ase import Atoms
-from ase.formula import Formula
 from ase.data import atomic_masses, atomic_numbers, covalent_radii
+from ase.formula import Formula
 from ase.spacegroup import crystal as place
 
 warnings.filterwarnings("ignore", category=DeprecationWarning)

@@ -73,9 +73,10 @@ class Espresso:
             raise Failed("it ran out of time")
         with open(folder / f"{name}.out", "w") as out:
             try:
-                done = subprocess.run(argv, stdin=subprocess.DEVNULL, stdout=out, stderr=subprocess.PIPE,
-                                      cwd=folder, env=env, timeout=left, text=True,
-                                      errors="replace")  # fmt: skip
+                done = subprocess.run(
+                    argv, stdin=subprocess.DEVNULL, stdout=out, stderr=subprocess.PIPE,
+                    cwd=folder, env=env, timeout=left, text=True, errors="replace",
+                )  # fmt: skip
             except subprocess.TimeoutExpired:
                 raise Failed("it ran out of time") from None
         answer = (folder / f"{name}.out").read_text(errors="replace")
@@ -116,9 +117,9 @@ class Espresso:
             f"{k} {atomic_masses[atoms.numbers[atoms.get_chemical_symbols().index(k)]]:.5f} "
             f"{self.shelf[k]['filename']}" for k in kinds))  # fmt: skip
         cards.append("CELL_PARAMETERS angstrom\n" + _rows(atoms.cell[:]))
-        cards.append("ATOMIC_POSITIONS crystal\n" + "\n".join(
-            f"{e} {_row(x)}" for e, x in
-            zip(atoms.get_chemical_symbols(), atoms.get_scaled_positions(), strict=True)))  # fmt: skip
+        places = zip(atoms.get_chemical_symbols(), atoms.get_scaled_positions(), strict=True)
+        cards.append("ATOMIC_POSITIONS crystal\n"
+                     + "\n".join(f"{e} {_row(x)}" for e, x in places))  # fmt: skip
         if spots is None:
             mesh = self.divide(atoms, self.mesh)
             cards.append(f"K_POINTS automatic\n{mesh[0]} {mesh[1]} {mesh[2]} 0 0 0")
