@@ -301,3 +301,22 @@ def test_the_database_is_asked_in_its_own_order(monkeypatch: pytest.MonkeyPatch)
             find.find({"formula": formula})
     names = [a.split("formula=")[1].split("&")[0] for a in asked]
     assert names == ["Ba+O3+Ti", "O2+Si", "H2+Mg+O2", "C+Ca+O3"]
+
+
+def test_an_answer_cut_off_is_asked_for_again(monkeypatch: pytest.MonkeyPatch) -> None:
+    import io
+    from http.client import IncompleteRead
+
+    import find
+
+    class Cut(io.BytesIO):
+        def read(self, *_: Any) -> bytes:
+            raise IncompleteRead(b"[")
+
+    answers: list[Any] = [Cut(), io.BytesIO(b'[{"file"'), io.BytesIO(b"[]")]
+    monkeypatch.setattr(find, "PAUSES", (0, 0, 0))
+    monkeypatch.setattr(find.urllib.request, "urlopen", lambda *_, **__: answers.pop(0))
+    assert find.get("result?formula=Si") == "[]"
+    answers += [Cut(), Cut(), Cut()]
+    with pytest.raises(ValueError, match="does not answer now"):
+        find.get("1.cif")

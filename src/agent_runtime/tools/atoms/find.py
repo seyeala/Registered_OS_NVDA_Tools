@@ -4,12 +4,13 @@ from __future__ import annotations
 
 import io
 import json
-import urllib.error
+import time
 import urllib.parse
 import urllib.request
 import warnings
 from collections import defaultdict
 from concurrent.futures import ThreadPoolExecutor
+from http.client import HTTPException
 from typing import Any
 
 import crystal as kit
@@ -20,7 +21,8 @@ from ase.geometry import get_distances
 from ase.io import read
 
 SITE = "https://www.crystallography.net/cod/"
-SECONDS = 25
+SECONDS = 20
+PAUSES = (1.0, 3.0, 0.0)  # seconds after each try
 MOST = 8  # crystals in an answer
 TRIES = 3  # entries of one crystal, if the first can not be used
 ROOM = (250.0, 320.0)  # K
@@ -29,13 +31,19 @@ SAME = 0.05  # Å
 
 
 def get(address: str) -> str:
+    """The database now and then cuts an answer off; it is asked again."""
     ask = urllib.request.Request(SITE + address, headers={"User-Agent": "crystal-lookup/1.0"})
-    try:
-        with urllib.request.urlopen(ask, timeout=SECONDS) as answer:
-            text: str = answer.read(20_000_000).decode("utf-8", "replace")
-            return text
-    except (urllib.error.URLError, TimeoutError, OSError) as error:
-        raise ValueError(f"the crystal database does not answer: {str(error)[:100]}") from None
+    for pause in PAUSES:
+        try:
+            with urllib.request.urlopen(ask, timeout=SECONDS) as answer:
+                text: str = answer.read(20_000_000).decode("utf-8", "replace")
+                if "?" in address:
+                    json.loads(text or "[]")
+                return text
+        except (OSError, HTTPException, ValueError) as error:
+            why = str(error)[:100]
+            time.sleep(pause)
+    raise ValueError(f"the crystal database does not answer now: {why}")
 
 
 def find(question: dict[str, Any]) -> dict[str, Any]:
