@@ -1,7 +1,7 @@
 """The job service of the tools for atoms: one question in, one answer out, both JSON.
 
-    python atoms submit | status      reads the question from its input
-    python atoms work <job>           what submit starts, and nobody else should
+    python atoms submit | status | find      reads the question from its input
+    python atoms work <job>                  what submit starts, and nobody else should
 
 Settings: ``$ATOMS_HOME`` holds the pseudopotentials (``pseudo``), the model (``models``) and the
 jobs (``jobs``). ``$ATOMS_ML_PYTHON`` is the Python with NVIDIA ALCHEMI, ``$ATOMS_CORES`` how many
@@ -165,13 +165,19 @@ def _minutes(began: float) -> float:
     return round((time.time() - began) / 60, 1)
 
 
+def find(question: dict[str, Any]) -> dict[str, Any]:
+    import find as measured
+
+    return measured.find(question)
+
+
 def main() -> None:
     order = sys.argv[1]
     if order == "work":
         work(sys.argv[2])
         return
     try:
-        answer = {"submit": submit, "status": status}[order](json.load(sys.stdin))
+        answer = {"submit": submit, "status": status, "find": find}[order](json.load(sys.stdin))
         print(json.dumps({"ok": True, **answer}))
     except ValueError as error:
         print(json.dumps({"ok": False, "error": str(error)}))

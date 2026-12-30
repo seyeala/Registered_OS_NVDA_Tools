@@ -245,3 +245,59 @@ def test_a_vibration_says_which_atoms_move() -> None:
     moves = lines._motion(text, 1, 2)
     assert lines._who(moves[0][0], ["Ti", "O"]) == {"Ti": 1.0, "O": 0.0}
     assert lines._who(moves[0][1], ["Ti", "O"]) == {"O": 0.64, "Ti": 0.36}
+
+
+CRISTOBALITE = spec("SiO2", 92, [4.9717, 4.9717, 6.9223, 90, 90, 90],
+                    ("Si", [0.3003, 0.3003, 0]), ("O", [0.2392, 0.1044, 0.1787]))  # fmt: skip
+
+
+@pytest.mark.parametrize(
+    "case",
+    [
+        SILICON,
+        CRISTOBALITE,
+        spec("CaF2", 225, [5.46], ("Ca", [0, 0, 0]), ("F", [0.25, 0.25, 0.25])),
+        spec("Al2O3", 167, [4.76, 4.76, 12.99, 90, 90, 120], ("Al", [0, 0, 0.352]),
+             ("O", [0.306, 0, 0.25])),
+        spec("TiO2", 141, [3.785, 3.785, 9.514, 90, 90, 90], ("Ti", [0, 0, 0]),
+             ("O", [0, 0, 0.208])),
+        spec("ZrO2", 14, [5.15, 5.21, 5.31, 90, 99.2, 90], ("Zr", [0.275, 0.04, 0.208]),
+             ("O", [0.07, 0.33, 0.345]), ("O", [0.45, 0.757, 0.479])),
+    ],
+    ids=lambda case: case["formula"],
+)  # fmt: skip
+def test_a_measured_crystal_is_told_as_the_tools_take_it(
+    case: dict[str, Any], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import find
+
+    atoms = kit.conventional(kit.build(case))
+    atoms.rotate(20, "z", rotate_cell=True)
+    atoms.write(tmp_path / "x.cif")
+    row = {"file": "7", "sgNumber": str(case["space_group"]), "cellformula": "x", "year": "1994",
+           "vol": str(atoms.get_volume()), "mineral": "M"}  # fmt: skip
+    pressed = {**row, "file": "8", "diffrpressure": "190000"}
+    asked = []
+
+    def get(address: str) -> str:
+        asked.append(address)
+        return json.dumps([pressed, row]) if "?" in address else (tmp_path / "x.cif").read_text()
+
+    monkeypatch.setattr(find, "get", get)
+    (one,) = find.find({"formula": case["formula"], "space_group": None})["crystals"]
+    assert asked[1:] == ["7.cif"] and one["name"] == "M"
+    told = crystals._spec(crystals.Crystal(**one["crystal"]))
+    assert told["space_group"] == case["space_group"]
+    assert find._alike(kit.build(told), kit.build(case))
+
+
+def test_the_database_is_asked_in_its_own_order(monkeypatch: pytest.MonkeyPatch) -> None:
+    import find
+
+    asked = []
+    monkeypatch.setattr(find, "get", lambda address: asked.append(address) or "[]")
+    for formula in ("BaTiO3", "SiO2", "Mg(OH)2", "CaCO3"):
+        with pytest.raises(ValueError, match="has no crystal"):
+            find.find({"formula": formula})
+    names = [a.split("formula=")[1].split("&")[0] for a in asked]
+    assert names == ["Ba+O3+Ti", "O2+Si", "H2+Mg+O2", "C+Ca+O3"]

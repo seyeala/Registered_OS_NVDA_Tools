@@ -1,9 +1,10 @@
 """Crystals from first principles and from a trained model, on the worker's machine (ADR-0021).
 
 Python tools (``kind: python``) that ask the job service of the package ``atoms`` next to them.
-``dft_material`` calculates one crystal with Quantum ESPRESSO, ``relax_atoms`` many at once with
-NVIDIA ALCHEMI, and ``atoms_result`` waits for either. ``$AGENT_RT_ATOMS`` is the service's command,
-which may run elsewhere than the worker, as in WSL; results go to ``$AGENT_RT_MEDIA_ROOT``.
+``find_crystal`` looks measured crystals up, ``dft_material`` calculates one crystal with Quantum
+ESPRESSO, ``relax_atoms`` many at once with NVIDIA ALCHEMI, and ``atoms_result`` waits for either.
+``$AGENT_RT_ATOMS`` is the service's command, which may run elsewhere than the worker, as in WSL;
+results go to ``$AGENT_RT_MEDIA_ROOT``.
 """
 
 from __future__ import annotations
@@ -19,7 +20,7 @@ from pydantic_ai import ModelRetry, ToolFailed
 
 from agent_runtime.tools import media
 
-__all__ = ["Atom", "Crystal", "atoms_result", "dft_material", "relax_atoms"]
+__all__ = ["Atom", "Crystal", "atoms_result", "dft_material", "find_crystal", "relax_atoms"]
 
 SERVICE_ENV = "AGENT_RT_ATOMS"
 ANSWER_SECONDS = 120
@@ -60,6 +61,22 @@ class Crystal(BaseModel):
     )
 
 
+def find_crystal(
+    formula: Annotated[str, Field(max_length=60, pattern=r"^[A-Za-z0-9()]+$")],
+    space_group: Annotated[int, Field(ge=1, le=230)] | None = None,
+) -> dict[str, Any]:
+    """Look measured crystals up in the Crystallography Open Database: space group, cell and the
+    places of the atoms, each ``crystal`` in the form that dft_material and relax_atoms take. Use it
+    before them unless you are sure of a simple crystal. The most measured forms come first, as
+    measured near room temperature and without pressure as far as the database says.
+
+    Args:
+        formula: Such as TiO2 or BaTiO3.
+        space_group: The number, if you want one form only.
+    """
+    return _ask("find", {"formula": formula, "space_group": space_group})
+
+
 def dft_material(
     crystal: Crystal,
     want: list[Literal["elastic", "bands", "phonons"]] = ["elastic"],  # noqa: B006
@@ -85,7 +102,7 @@ def dft_material(
     big ones, use relax_atoms first.
 
     Args:
-        crystal: The crystal. Look its cell and positions up, do not guess.
+        crystal: The crystal. Look its cell and positions up with find_crystal, do not guess.
         want: What to find on top of the relaxed crystal. An empty list for nothing more.
     """
     return _submit({"kind": "dft", "crystal": _spec(crystal), "want": sorted(set(want))})

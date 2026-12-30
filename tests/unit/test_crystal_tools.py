@@ -100,7 +100,7 @@ def test_what_the_service_refuses_goes_back_to_the_agent(home: Path) -> None:
         call(crystals.dft_material, crystal=SILICON)
 
 
-@pytest.mark.parametrize("name", ["dft.material", "atoms.relax", "atoms.result"])
+@pytest.mark.parametrize("name", ["crystal.find", "dft.material", "atoms.relax", "atoms.result"])
 def test_they_are_registered_and_off(name: str) -> None:
     entry = config.load("config").tools[name]
     assert entry.status == "tested" and callable(tools._import_target(entry.target or ""))

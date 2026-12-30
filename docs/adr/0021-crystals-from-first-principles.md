@@ -13,9 +13,11 @@ that a language model gets wrong without noticing.
 
 ## Decision
 
-1. **Three tools** (`tools/crystals.py`, `kind: python`): `dft_material` takes one crystal and what is
-   wanted (`elastic`, `bands`, `phonons`), `relax_atoms` takes up to 100 crystals, and `atoms_result`
-   waits for either. A call has no settings of the calculation.
+1. **Four tools** (`tools/crystals.py`, `kind: python`): `find_crystal` looks a crystal up in the
+   Crystallography Open Database, which is in the public domain, and gives it in the form the others
+   take, since agents seldom find the places of atoms on web pages. `dft_material` takes one crystal
+   and what is wanted (`elastic`, `bands`, `phonons`), `relax_atoms` takes up to 100 crystals, and
+   `atoms_result` waits for either. A call has no settings of the calculation.
 2. **A crystal as tables give it:** formula, space group, cell, one atom for each site. The formula is
    there to check the rest: positions that make another one are sent back, as are atoms on top of each
    other and cells that do not fit their space group.

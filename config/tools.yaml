@@ -238,6 +238,15 @@ tools:
   # Crystals from first principles and from a trained model (ADR-0021). Off until an operator enables
   # them: they need the service of tools/atoms with Quantum ESPRESSO and NVIDIA ALCHEMI, which
   # $AGENT_RT_ATOMS starts, and $AGENT_RT_MEDIA_ROOT, where the results go.
+  - id: crystal.find
+    kind: python
+    target: agent_runtime.tools.crystals:find_crystal
+    effects: read
+    idempotency: natural
+    max_retries: 5
+    approval: never
+    status: tested
+
   - id: dft.material
     kind: python
     target: agent_runtime.tools.crystals:dft_material
