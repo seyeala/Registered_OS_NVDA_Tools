@@ -6,6 +6,10 @@ in the code or a prompt caused them.
 
 | Seen in | What went wrong | Status | Test in `tests/unit/test_data_check.py` |
 |---|---|---|---|
+| iron from first principles | The functional PBEsol made its volume 8 percent too small and its stiffness 40 percent too high. | Fixed: magnets are calculated with PBE, and the report names the functional. | `test_magnets_get_the_functional_that_suits_them` in `tests/unit/test_atoms.py` |
+| aluminium from first principles | A finished calculation was lost when it was written down: a number of numpy's own type. | Fixed. | `test_numbers_of_numpy_can_be_written_down` in `tests/unit/test_atoms.py` |
+| silicon from first principles | The table of vibrations has one more column in this version, so reading failed, and the finished stiffness and bands were lost with it. | Fixed: the column is skipped, and a part that fails no longer takes the others along. | none, seen on the PC |
+| relaxing crystals with ALCHEMI | The optimizer stopped at a wrong cell without an error when the cell lay another way than it expects. | Fixed: cells are turned before and back after; it then agrees with another optimizer to six digits. | none, checked on the PC |
 | plate with holes, a 2D phononic crystal in a 3D model | The agent set it up right but called it a 3D phononic crystal: the result did not name the kind. | Fixed: the result begins with the kind of crystal and the model. | `test_a_crystal_becomes_a_report_and_files` in `tests/unit/test_phononic_tool.py` |
 | first phononic question | The tool gave the modes as pictures and a data file only. The agent can open neither, so it guessed how the rod moves in the mode below the gap. | Fixed: each mode comes with numbers for it, and each gap with the modes at its edges. | `test_a_mode_is_told_in_numbers` in `tests/unit/test_bloch.py` |
 | lead rods in rubber coats | The result gave the modes at the edges of full gaps only. For gaps of one kind of motion the agent pieced them together, and some were wrong. | Fixed: every gap comes with the modes at its edges. | `test_each_kind_of_motion_has_its_gaps_with_their_modes` in `tests/unit/test_bloch.py` |

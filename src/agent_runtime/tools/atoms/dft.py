@@ -1,6 +1,7 @@
 """Density functional theory with Quantum ESPRESSO: one crystal, from its cell to its properties.
 
-Functional PBEsol, pseudopotentials and cutoffs of the SSSP library. The wave vector mesh and the
+Functional PBEsol, and PBE for magnets, whose cells PBEsol makes much too small. Pseudopotentials
+and cutoffs of the SSSP library. The wave vector mesh and the
 cutoff are made finer until stresses, and how they change with a strain, stand still.
 """
 
@@ -41,8 +42,8 @@ class Failed(RuntimeError):
     """What went wrong, in words for the one who asked."""
 
 
-def library(home: Path) -> dict[str, dict[str, Any]]:
-    return json.loads((home / "pseudo" / "SSSP_1.3.0_PBEsol_efficiency.json").read_text())
+def library(home: Path, functional: str = "PBEsol") -> dict[str, dict[str, Any]]:
+    return json.loads((home / "pseudo" / f"SSSP_1.3.0_{functional}_efficiency.json").read_text())
 
 
 class Espresso:
@@ -50,11 +51,15 @@ class Espresso:
 
     def __init__(self, home: Path, work: Path, deadline: float, say: Callable[[str], None]):
         self.home, self.work, self.deadline, self.say = home, work, deadline, say
-        self.shelf = library(home)
+        self.use("PBEsol")
         self.cores = int(os.environ.get("ATOMS_CORES", "0")) or max(1, (os.cpu_count() or 2) // 2)
         self.runs = 0
         self.mesh, self.cutoff = MESHES[0], SOFT
         self.fixed = self.spin = False
+
+    def use(self, functional: str) -> None:
+        self.functional = functional
+        self.shelf = library(self.home, functional)
 
     # -- one run -----------------------------------------------------------------------------
 
@@ -97,8 +102,9 @@ class Espresso:
         charge = self.cutoff * max(self.shelf[k]["cutoff_rho"] for k in kinds)
         cards = [
             f"&control\n calculation='{kind}', prefix='x', outdir='./save', "
-            f"pseudo_dir='{self.home / 'pseudo' / 'pbesol'}', tstress=.true., tprnfor=.true., "
-            "etot_conv_thr=1e-6, forc_conv_thr=2e-4, nstep=100, disk_io='low'\n/",
+            f"pseudo_dir='{self.home / 'pseudo' / self.functional.lower()}', "
+            "tstress=.true., tprnfor=.true., etot_conv_thr=1e-6, forc_conv_thr=2e-4, "
+            "nstep=100, disk_io='low'\n/",
             f"&system\n ibrav=0, nat={len(atoms)}, ntyp={len(kinds)}, ecutwfc={wave:g}, "
             f"ecutrho={charge:g}"
             + (", occupations='fixed'" if self.fixed else
@@ -152,6 +158,7 @@ class Espresso:
     def settle(self, atoms: Atoms) -> dict[str, Any]:
         """Chooses the mesh, the cutoff, and whether it is a magnet or an insulator."""
         self.spin = bool(MAGNETIC & set(atoms.get_chemical_symbols()))
+        self.use("PBE" if self.spin else "PBEsol")
         push = kit.strained(atoms, np.array([0.01, 0, 0, 0.01, 0, 0]))
 
         def look() -> tuple[np.ndarray, np.ndarray, dict[str, Any]]:
@@ -170,6 +177,7 @@ class Espresso:
         before = look()
         if self.spin and abs(before[2]["magnet"]) < 0.02:
             self.spin = False
+            self.use("PBEsol")
             before = look()
         tried: dict[str, Any] = {}
         for step in MESHES[1:]:
@@ -196,6 +204,7 @@ class Espresso:
             low, high = _edges(rest)
             self.fixed = high - low > 0.3
         return {
+            "functional": self.functional,
             "wave_vectors": "x".join(map(str, self.divide(atoms, self.mesh))),
             "cutoff_Ry": self.cutoff * max(
                 self.shelf[k]["cutoff_wfc"] for k in set(atoms.get_chemical_symbols())

@@ -192,8 +192,9 @@ def _ask(order: str, question: dict[str, Any]) -> dict[str, Any]:
 ASSUMED = {
     "dft": [
         "a perfect crystal without end, defects or grains, at 0 K, without pressure",
-        "the functional PBEsol: cells usually within 1 % and elastic constants within about 10 % "
-        "of measured ones; band gaps come out too small, often by a third to a half",
+        "the functional PBEsol, or PBE for magnets (settings.functional): cells usually within 1 % "
+        "and elastic constants within about 10 % of measured ones, for magnetic metals up to 30 %; "
+        "band gaps come out too small, often by a third to a half",
         "strongly correlated electrons (many oxides of transition metals, and f metals) are not "
         "treated well, and magnetism only as all moments alike, for Fe, Co and Ni",
     ],

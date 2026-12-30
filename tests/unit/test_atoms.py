@@ -112,6 +112,30 @@ def test_numbers_of_numpy_can_be_written_down() -> None:
     assert json.dumps(found, default=service._plain) == '{"a": true, "b": 0.5, "c": [0, 1]}'
 
 
+@pytest.mark.parametrize(
+    ("formula", "moment", "functional"),
+    [("Fe", 2.2, "PBE"), ("Fe", 0.0, "PBEsol"), ("Al", 0.0, "PBEsol")],
+)
+def test_magnets_get_the_functional_that_suits_them(
+    formula: str, moment: float, functional: str, tmp_path: Path
+) -> None:
+    pytest.importorskip("seekpath")
+    pytest.importorskip("matplotlib")
+    from ase.build import bulk
+    from dft import Espresso
+
+    (tmp_path / "pseudo").mkdir()
+    for name in ("PBE", "PBEsol"):
+        (tmp_path / "pseudo" / f"SSSP_1.3.0_{name}_efficiency.json").write_text(
+            json.dumps({formula: {"cutoff_wfc": 30}})
+        )
+    code = Espresso(tmp_path, tmp_path, time.time() + 60, lambda _: None)
+    found = {"stress": np.zeros(6), "magnet": moment, "electrons": 3}
+    code.pw = lambda *a, **k: found
+    code.settle(bulk(formula))
+    assert code.functional == functional
+
+
 def test_a_job_runs_once_and_a_broken_one_starts_anew(tmp_path: Path) -> None:
     """With a pw.x that finds nothing out."""
     pytest.importorskip("seekpath")

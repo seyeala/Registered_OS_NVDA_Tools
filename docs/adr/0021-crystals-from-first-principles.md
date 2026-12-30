@@ -25,10 +25,12 @@ that a language model gets wrong without noticing.
    one after another; the same case is the same job and is calculated once; a job whose worker died
    says so and starts anew when asked again.
 4. **Settings that are checked, not trusted.** Functional PBEsol with the SSSP library 1.3
-   (efficiency), which suits cells and stiffness. The mesh of wave vectors is made finer until the
-   stress moves by less than 0.3 GPa and its answer to a strain by less than 3 GPa or 3 percent, and
-   the coarser of two that agree is taken; then the cutoff is raised by a quarter as a check. What still moved is in the report. Whether a crystal
-   conducts, and whether iron, cobalt or nickel make it a magnet, is found on the way.
+   (efficiency), which suits cells and stiffness. For magnets it is PBE: PBEsol made the volume of
+   iron 8 percent too small and its stiffness 40 percent too high. The mesh of wave vectors is made
+   finer until the stress moves by less than 0.3 GPa and its answer to a strain by less than 3 GPa
+   or 3 percent, and the coarser of two that agree is taken; then the cutoff is raised by a quarter
+   as a check. What still moved is in the report. Whether a crystal conducts, and whether iron,
+   cobalt or nickel make it a magnet, is found on the way.
 5. **Elastic constants by strains of 0.5 percent**, back and forth, with the atoms free to settle. The
    symmetry says which constants there are and the fewest strains that give them, for any crystal;
    both kinds of solver share this code. The mean over grains (Voigt, Reuss, Hill) comes with them in
@@ -37,6 +39,10 @@ that a language model gets wrong without noticing.
    licence of NVIDIA AI Enterprise; the toolkit has the same optimizers under Apache 2.0. Its cell
    optimizer moves the lower triangle of a cell only and stops at a wrong place, without an error,
    if the cell lies another way: each cell is turned before and back after.
+
+7. **Quantum ESPRESSO on the processor.** NVIDIA's build for graphics cards was tried on an RTX 3090:
+   the same energy, but 59 s where 12 processor cores took 13 s, and about six times slower on a
+   larger mesh. Small cells and double precision do not suit such a card.
 
 All are off in `config/` until an operator enables them.
 
