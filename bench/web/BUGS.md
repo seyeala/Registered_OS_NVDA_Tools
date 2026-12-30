@@ -6,6 +6,7 @@ in the code or a prompt caused them.
 
 | Seen in | What went wrong | Status | Test in `tests/unit/test_data_check.py` |
 |---|---|---|---|
+| silicon carbide, second round of crystals | Energies of crystals with other elements came from other cutoffs, so their differences were not exact. Seen before an answer was wrong. | Fixed: the energy of each crystal is calculated once more with the cutoff that all share. | `test_energies_to_compare_share_a_cutoff` in `tests/unit/test_atoms.py` |
 | barium titanate, second round of crystals | One wait lasted 30 minutes at most, and each question whether the job is done costs tokens, so the agent gave up minutes before the end of a job of 95. | Fixed: one wait may last three hours, and ends with the job. | none |
 | nickel oxide and titania, second round of crystals | A calculation of two hours held up those of minutes. Two agents waited 40 to 60 minutes and then answered from the literature, and said so. | Fixed: long calculations have a lane of their own, and a job that waits says for how many. | `test_a_long_job_does_not_hold_up_a_quick_one` in `tests/unit/test_atoms.py` |
 | cristobalite, second round of crystals | The agent found no page with the places of the atoms, thought about them until its 200,000 tokens were used up, and never called a crystal tool. | Fixed: `find_crystal` looks them up in an open database, in the form the other tools take. | `test_a_measured_crystal_is_told_as_the_tools_take_it` in `tests/unit/test_atoms.py` |

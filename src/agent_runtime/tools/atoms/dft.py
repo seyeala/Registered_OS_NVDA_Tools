@@ -38,6 +38,9 @@ Q_STEP = 0.5  # distance of the wave vectors of phonons in 1/Å
 QUIET = 0.25  # and of those of the electrons then, in an insulator, which needs fewer
 
 
+# Each element has a cutoff of its own in the library, and energies compare only at the same one:
+# that of the most demanding elements.
+ALIKE = (90.0, 1080.0)  # Ry, of the waves and of the charge
 # Empty bands settle slowly: more room for the usual solver, then a slower one that never gives up.
 ROOM = ", diago_david_ndim=4"
 SLOW = ", diagonalization='cg'"
@@ -102,14 +105,18 @@ class Espresso:
         return answer
 
     def pw(self, atoms: Atoms, kind: str, *, spots: np.ndarray | None = None,
-           bands: int | None = None, folder: Path | None = None) -> dict[str, Any]:  # fmt: skip
-        """One run of pw.x. ``spots``: wave vectors for the bands, else a mesh."""
+           bands: int | None = None, folder: Path | None = None,
+           alike: bool = False) -> dict[str, Any]:  # fmt: skip
+        """One run of pw.x. ``spots``: wave vectors for the bands, else a mesh. ``alike``: with the
+        cutoff that all crystals share, for an energy to compare."""
         self.runs += 1
         here = folder or self.work / f"run-{self.runs}"
         here.mkdir(exist_ok=True)
         kinds = sorted(set(atoms.get_chemical_symbols()))
         wave = self.cutoff * max(self.shelf[k]["cutoff_wfc"] for k in kinds)
         charge = self.cutoff * max(self.shelf[k]["cutoff_rho"] for k in kinds)
+        if alike:
+            wave, charge = max(wave, ALIKE[0]), max(charge, ALIKE[1])
         cards = [
             f"&control\n calculation='{kind}', prefix='x', outdir='./save', "
             f"pseudo_dir='{self.home / 'pseudo' / self.functional.lower()}', "
@@ -344,10 +351,12 @@ def solve(case: dict[str, Any], home: Path, work: Path, out: Path, deadline: flo
     code = Espresso(home, work, deadline, say)
     settings = code.settle(start)
     atoms, rest = code.relax(start)
+    say("the energy, with the cutoff that all crystals share")
+    energy = code.pw(atoms, "scf", alike=True)["energy_eV"]
     before, after = start.get_volume(), atoms.get_volume()
     report: dict[str, Any] = {
         "crystal": kit.told(atoms, case["crystal"]),
-        "energy_eV_per_atom": round(rest["energy_eV"] / len(atoms), 6),
+        "energy_eV_per_atom": round(energy / len(atoms), 6),
         "volume_change_from_given": round(after / before - 1, 4),
         "settings": settings,
     }

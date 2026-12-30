@@ -348,10 +348,36 @@ def test_a_long_job_does_not_hold_up_a_quick_one(tmp_path: Path) -> None:
                   ("O", [0.306, 0.306, 0]))  # fmt: skip
     long = {"kind": "dft", "crystal": rutile, "want": ["phonons"]}
     jobs = [ask("submit", case)["job_id"] for case in (
-        long, {**long, "want": ["bands", "phonons"]}, {**long, "want": []},
+        long, {**long, "want": ["bands", "phonons"]}, {**long, "crystal": SILICON},
     )]  # fmt: skip
     time.sleep(1.5)
     first, second, quick = (ask("status", {"job_id": job}) for job in jobs)
     assert first["state"] == quick["state"] == "running"
     assert second["state"] == "queued" and second["jobs_before_it"] == 1
     assert ask("status", {"job_id": jobs[1], "wait": 30})["state"] == "failed"
+
+
+def test_energies_to_compare_share_a_cutoff(tmp_path: Path) -> None:
+    pytest.importorskip("seekpath")
+    pytest.importorskip("matplotlib")
+    import dft
+
+    (tmp_path / "pseudo").mkdir()
+    (tmp_path / "pseudo" / "SSSP_1.3.0_PBEsol_efficiency.json").write_text(json.dumps({
+        "Si": {"filename": "s", "cutoff_wfc": 30, "cutoff_rho": 240},
+        "C": {"filename": "c", "cutoff_wfc": 45, "cutoff_rho": 360},
+    }))  # fmt: skip
+    code = dft.Espresso(tmp_path, tmp_path, time.time() + 60, lambda _: None)
+    asked = []
+
+    def program(name: str, text: str, *_: Any) -> None:
+        asked.append(text.split("ecutwfc=")[1].split(", ")[0])
+        raise dft.Failed("enough")
+
+    code.program = program
+    diamond = kit.build(spec("C", 227, [3.567], ("C", [0, 0, 0])))
+    for alike in (False, True):
+        for one in (kit.build(SILICON), diamond):
+            with pytest.raises(dft.Failed, match="enough"):
+                code.pw(one, "scf", alike=alike)
+    assert asked == ["30", "45", "90", "90"]

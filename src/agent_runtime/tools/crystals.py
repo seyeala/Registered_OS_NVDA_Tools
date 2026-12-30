@@ -237,7 +237,8 @@ HOW_TO_READ = {
     "stable": "false: the crystal would turn into another by itself, and its numbers mean little",
     "phonons.modes_at_Γ": "the vibrations in which all cells move alike; motion: the part of each "
     "element in it, by how far its atoms move, squared",
-    "energy_eV_per_atom": "only differences between crystals of the same atoms, from one tool, "
-    "mean something",
+    "energy_eV_per_atom": "only differences mean something, between crystals with the same atoms "
+    "in all, from one tool and with one settings.functional. So the energy of a reaction is a "
+    "difference too: that of the products minus that of what they are made of",
     "bands.gap_eV": "between the highest filled and the lowest empty level",
 }

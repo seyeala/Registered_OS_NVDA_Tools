@@ -29,7 +29,7 @@ HOME = Path(os.environ.get("ATOMS_HOME") or Path.home() / "atoms")
 JOBS = HOME / "jobs"
 ENDED = ("completed", "failed")
 MOST = {"dft": 40, "phonons": 12, "relax": 400}  # atoms in the smallest cell
-QUICK = {"dft": 8, "phonons": 2}  # more atoms than this take an hour or more
+QUICK = {"dft": 4, "phonons": 2}  # more atoms than this take half an hour or more
 
 
 def _code() -> str:
