@@ -6,6 +6,7 @@ in the code or a prompt caused them.
 
 | Seen in | What went wrong | Status | Test in `tests/unit/test_data_check.py` |
 |---|---|---|---|
+| barium titanate, second round of crystals | The vibrations came without which atoms move in them, so an agent could not say what makes a crystal unstable. | Fixed: each vibration at the centre, and the lowest one, comes with the part of each element in it. | `test_a_vibration_says_which_atoms_move` in `tests/unit/test_atoms.py` |
 | copper from first principles | A strained cell got a mesh of 43 by 44 by 44 in place of 44 each way, which lost its symmetry and made the run five times longer. | Fixed: strained cells keep the mesh of the crystal. | `test_a_strained_cell_keeps_the_mesh` in `tests/unit/test_atoms.py` |
 | gallium arsenide from first principles | Its bands stopped without a reason: the solver gave up on empty bands, and only a side file said so. | Fixed: more room for the solver, then a slower one, and the side file is read. | `test_empty_bands_that_do_not_settle_get_the_slower_solver` in `tests/unit/test_atoms.py` |
 | tungsten and aluminium for a phononic crystal | The relaxed aluminium was reported as monoclinic: what the optimizer leaves broke its symmetry by a thousandth of an ångström. | Fixed: a crystal keeps the symmetry it began with unless it really changes. | `test_noise_does_not_break_a_symmetry_and_a_real_change_shows` in `tests/unit/test_atoms.py` |

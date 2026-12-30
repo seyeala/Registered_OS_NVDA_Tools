@@ -230,3 +230,18 @@ def test_a_job_runs_once_and_a_broken_one_starts_anew(tmp_path: Path) -> None:
     assert not ask("submit", {**case, "crystal": {**SILICON, "formula": "Ge"}})["ok"]
     gone = ask("status", {"job_id": "job_000000000000"})
     assert not gone["ok"] and "there is no job" in gone["error"]
+
+
+def test_a_vibration_says_which_atoms_move() -> None:
+    pytest.importorskip("seekpath")
+    pytest.importorskip("matplotlib")
+    import lines
+
+    row = " (  {:.6f}   0.000000     0.000000   0.000000     0.000000   0.000000   )\n"
+    text = " q =       0.0000      0.0000      0.0000\n ***********\n"
+    for mode in range(6):
+        text += f"     freq ({mode + 1:5d}) =      -1.000000 [THz] =     -33.356410 [cm-1]\n"
+        text += row.format(0.6) + row.format(0.8 if mode else 0.0)
+    moves = lines._motion(text, 1, 2)
+    assert lines._who(moves[0][0], ["Ti", "O"]) == {"Ti": 1.0, "O": 0.0}
+    assert lines._who(moves[0][1], ["Ti", "O"]) == {"O": 0.64, "Ti": 0.36}

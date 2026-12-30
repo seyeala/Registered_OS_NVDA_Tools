@@ -156,7 +156,7 @@ def phonons(code: Espresso, atoms: Atoms, out: Path) -> dict[str, Any]:
     code.program("q2r.x", "&input\n fildyn='dyn', zasr='crystal', flfrc='fc'\n/\n", here)
     code.program(
         "matdyn.x",
-        "&input\n asr='crystal', flfrc='fc', flfrq='freq', flvec=' ', "
+        "&input\n asr='crystal', flfrc='fc', flfrq='freq', flvec='modes', "
         "q_in_cryst_coord=.true.\n/\n"
         f"{len(spots)}\n" + "\n".join(" ".join(f"{x:.8f}" for x in q) for q in spots) + "\n",
         here,
@@ -165,7 +165,10 @@ def phonons(code: Espresso, atoms: Atoms, out: Path) -> dict[str, Any]:
     _picture(far, [(found, "#2a62c9", "")], marks, "Frequency (THz)", None, True,
              out / "phonons.png")  # fmt: skip
     np.savez_compressed(out / "phonons.npz", wave_vectors=spots, along=far, frequencies_THz=found)
-    least = np.unravel_index(found.argmin(), found.shape)[0]
+    least, mode = np.unravel_index(found.argmin(), found.shape)
+    moves = _motion((here / "modes").read_text(), len(spots), len(cell))
+    names = cell.get_chemical_symbols()
+    centre = int(np.abs(spots).sum(axis=1).argmin())
     at = {
         name: [round(float(x), 2) for x in np.sort(found[int(np.abs(far - x0).argmin())])][:30]
         for x0, name in marks if "|" not in name
@@ -173,12 +176,17 @@ def phonons(code: Espresso, atoms: Atoms, out: Path) -> dict[str, Any]:
     answer: dict[str, Any] = {
         "highest_THz": round(float(found.max()), 2),
         "at_corners_THz": at,
+        "modes_at_Γ": [
+            {"THz": round(float(x), 2), "motion": _who(moves[centre][i], names)}
+            for i, x in enumerate(found[centre])
+        ][:30],
         "stable": bool(found.min() > UNSTABLE),
         "mesh_of_wave_vectors": "x".join(map(str, mesh)),
     }
     if not answer["stable"]:
         answer["lowest"] = {"THz": round(float(found.min()), 2),
-                            "at": _where(far[least], marks)}  # fmt: skip
+                            "at": _where(far[least], marks),
+                            "motion": _who(moves[least][mode], names)}  # fmt: skip
     if base["electrons"] % 2 == 0 and code.fixed:
         text = (here / "ph.x.out").read_text(errors="replace")
         if "Dielectric constant in cartesian axis" in text:
@@ -186,6 +194,20 @@ def phonons(code: Espresso, atoms: Atoms, out: Path) -> dict[str, Any]:
             numbers = [[float(x) for x in row.strip(" ()\n").split()] for row in block]
             answer["dielectric_constant_at_light"] = [round(numbers[i][i], 2) for i in range(3)]
     return answer
+
+
+def _motion(text: str, count: int, atoms: int) -> np.ndarray:
+    """How far each atom moves, squared, in each mode of each wave vector."""
+    rows = [x.strip(" ()").split() for x in text.splitlines() if x.lstrip().startswith("(")]
+    parts = np.array(rows, float).reshape(count, 3 * atoms, atoms, 6)
+    return (parts**2).sum(axis=3)
+
+
+def _who(moves: np.ndarray, names: list[str]) -> dict[str, float]:
+    """The part of each element in the motion, the biggest first."""
+    parts = {e: sum(m for m, n in zip(moves, names, strict=True) if n == e) for e in set(names)}
+    return {e: round(float(p / moves.sum()), 2)
+            for e, p in sorted(parts.items(), key=lambda x: (-x[1], x[0]))}  # fmt: skip
 
 
 def _frequencies(file: Path, count: int, modes: int) -> np.ndarray:

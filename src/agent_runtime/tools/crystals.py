@@ -215,6 +215,8 @@ HOW_TO_READ = {
     "ordinary metal or ceramic; E_GPa, nu and density go into phononic_bands. A single crystal is "
     "stiffer one way than another: see the constants",
     "stable": "false: the crystal would turn into another by itself, and its numbers mean little",
+    "phonons.modes_at_Γ": "the vibrations in which all cells move alike; motion: the part of each "
+    "element in it, by how far its atoms move, squared",
     "energy_eV_per_atom": "only differences between crystals of the same atoms, from one tool, "
     "mean something",
     "bands.gap_eV": "between the highest filled and the lowest empty level",
