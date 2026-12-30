@@ -354,6 +354,15 @@ def test_a_long_job_does_not_hold_up_a_quick_one(tmp_path: Path) -> None:
     first, second, quick = (ask("status", {"job_id": job}) for job in jobs)
     assert first["state"] == quick["state"] == "running"
     assert second["state"] == "queued" and second["jobs_before_it"] == 1
+    # The minutes go on within a step, and vibrations say how far they are.
+    folder = tmp_path / "jobs" / jobs[0]
+    (folder / "work" / "phonons").mkdir()
+    for name, text in (("dyn0", "x"), ("dyn1", "x"), ("dyn2", "")):
+        (folder / "work" / "phonons" / name).write_text(text)
+    state = json.loads((folder / "state.json").read_text())
+    (folder / "state.json").write_text(json.dumps({**state, "began": time.time() - 600}))
+    later = ask("status", {"job_id": jobs[0]})
+    assert later["minutes"] == 10.0 and later["wave_vectors_done"] == 1 and "began" not in later
     assert ask("status", {"job_id": jobs[1], "wait": 30})["state"] == "failed"
 
 

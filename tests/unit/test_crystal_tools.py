@@ -83,9 +83,11 @@ def test_a_result_brings_its_files_and_what_it_means(home: Path) -> None:
 
 def test_a_job_that_runs_or_failed_says_so(home: Path) -> None:
     (home / "state").write_text("running")
-    assert call(crystals.atoms_result, job_id=JOB, wait_seconds=0)["state"] == "running"
+    made = call(crystals.atoms_result, job_id=JOB, wait_seconds=0)
+    assert made["state"] == "running" and "has not failed" in made["note"]
     (home / "state").write_text("failed")
     made = call(crystals.atoms_result, job_id=JOB)
+    assert "note" not in made
     assert made["error"] == "the electrons did not converge" and "files" not in made
 
 

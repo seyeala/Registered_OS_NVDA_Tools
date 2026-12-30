@@ -140,6 +140,11 @@ def status(question: dict[str, Any]) -> dict[str, Any]:
     while state["state"] not in ENDED and time.time() < end:
         time.sleep(0.5)
         state = _state(folder)
+    if "began" in state:  # till now, not till the step began, or a long step looks stuck
+        state["minutes"] = _minutes(state.pop("began"))
+        done = sum(p.stat().st_size > 0 for p in (folder / "work").glob("phonons/dyn[1-9]*"))
+        if done:
+            state["wave_vectors_done"] = done
     if state["state"] == "queued":
         state["jobs_before_it"] = _ahead(folder)
     if state["state"] == "completed":
@@ -162,7 +167,7 @@ def work(name: str) -> None:
             began = time.time()
 
             def say(step: str) -> None:
-                _write(folder, state="running", step=step, minutes=_minutes(began))
+                _write(folder, state="running", step=step, began=began)
 
             say("starting")
             for part in ("out", "work"):

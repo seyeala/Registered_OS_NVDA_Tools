@@ -6,6 +6,7 @@ in the code or a prompt caused them.
 
 | Seen in | What went wrong | Status | Test in `tests/unit/test_data_check.py` |
 |---|---|---|---|
+| barium titanate, third round | An agent said a job had crashed that was still running. The job had shown the same minutes for 40 minutes, and nothing of its progress. | Fixed: the minutes go on, vibrations say how many wave vectors are done, and an unfinished job says that it has not failed. | `test_a_long_job_does_not_hold_up_a_quick_one` in `tests/unit/test_atoms.py`, `test_a_job_that_runs_or_failed_says_so` in `tests/unit/test_crystal_tools.py` |
 | silicon carbide and barium titanate, third round | Within seconds one calculation crashed and another, just started, waited for ever: its shared memory had been deleted. Most likely both had the same name for it in the folder that all runs share. | Fixed: each run has a folder of its own for shared memory. | `test_each_run_has_its_own_shared_memory` in `tests/unit/test_atoms.py` |
 | barium titanate, third round | The program for vibrations crashed after 36 minutes on a crowded machine, and all was lost. | Fixed: after a crash it goes on from where it was, once. | `test_a_crashed_program_goes_on` in `tests/unit/test_atoms.py` |
 | titania, third round | An agent took a change of 1 GPa between settings for one of 1 eV. | Fixed: the result says what the numbers are and what hardly feels them. | none |

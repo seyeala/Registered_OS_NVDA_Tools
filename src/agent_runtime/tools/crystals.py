@@ -148,6 +148,8 @@ def atoms_result(
         if found["state"] in ("completed", "failed") or left <= 50:
             break
     out = {"job_id": job_id, **{k: v for k, v in found.items() if k not in ("report", "files")}}
+    if found["state"] in ("queued", "running"):
+        out["note"] = "It has not failed and has no result yet: call atoms_result again to wait."
     if found["state"] != "completed":
         return out
     folder = media._root() / "atoms" / job_id
