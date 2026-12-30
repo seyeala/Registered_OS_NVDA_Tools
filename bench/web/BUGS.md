@@ -6,6 +6,7 @@ in the code or a prompt caused them.
 
 | Seen in | What went wrong | Status | Test in `tests/unit/test_data_check.py` |
 |---|---|---|---|
+| silicon carbide and barium titanate, third round | Within seconds one calculation crashed and another, just started, waited for ever: its shared memory had been deleted. Most likely both had the same name for it in the folder that all runs share. | Fixed: each run has a folder of its own for shared memory. | `test_each_run_has_its_own_shared_memory` in `tests/unit/test_atoms.py` |
 | barium titanate, third round | The program for vibrations crashed after 36 minutes on a crowded machine, and all was lost. | Fixed: after a crash it goes on from where it was, once. | `test_a_crashed_program_goes_on` in `tests/unit/test_atoms.py` |
 | titania, third round | An agent took a change of 1 GPa between settings for one of 1 eV. | Fixed: the result says what the numbers are and what hardly feels them. | none |
 | silicon carbide, second round of crystals | Energies of crystals with other elements came from other cutoffs, so their differences were not exact. Seen before an answer was wrong. | Fixed: the energy of each crystal is calculated once more with the cutoff that all share. | `test_energies_to_compare_share_a_cutoff` in `tests/unit/test_atoms.py` |

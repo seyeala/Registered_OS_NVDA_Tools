@@ -407,3 +407,23 @@ def test_a_crashed_program_goes_on(tmp_path: Path) -> None:
     whys.append("the electrons did not converge")
     with pytest.raises(dft.Failed, match="converge"):
         code.lasting("ph.x", "anew", "go on", tmp_path, 1)
+
+
+def test_each_run_has_its_own_shared_memory(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    pytest.importorskip("seekpath")
+    pytest.importorskip("matplotlib")
+    import dft
+
+    (tmp_path / "pseudo").mkdir()
+    (tmp_path / "pseudo" / "SSSP_1.3.0_PBEsol_efficiency.json").write_text("{}")
+    fake = tmp_path / "mpirun"
+    fake.write_text('#!/bin/sh\ntest -d "$OMPI_MCA_btl_sm_backing_directory" || exit 1\n'
+                    'echo "$OMPI_MCA_btl_sm_backing_directory"; echo "JOB DONE"\n')  # fmt: skip
+    fake.chmod(0o755)
+    monkeypatch.setenv("PATH", f"{tmp_path}:{os.environ['PATH']}")
+    code = dft.Espresso(tmp_path, tmp_path, time.time() + 60, lambda _: None)
+    first, second = (code.program("pw.x", "", tmp_path).split()[0] for _ in range(2))
+    assert first != second
+    assert not Path(first).exists() and not Path(second).exists()

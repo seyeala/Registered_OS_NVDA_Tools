@@ -12,6 +12,7 @@ import math
 import os
 import shutil
 import subprocess
+import tempfile
 import time
 import traceback
 import xml.etree.ElementTree as Tree
@@ -89,7 +90,16 @@ class Espresso:
         left = self.deadline - time.time()
         if left < 5:
             raise Failed("it ran out of time")
-        with open(folder / f"{name}.out", "w") as out:
+        # MPI names its shared memory by a short hash: in one folder for all, two runs can take the
+        # same name, and then one crashes and the other waits for ever.
+        shared = Path("/dev/shm")
+        with (
+            tempfile.TemporaryDirectory(
+                prefix="atoms-", dir=shared if shared.is_dir() else None, ignore_cleanup_errors=True
+            ) as own,
+            open(folder / f"{name}.out", "w") as out,
+        ):
+            env["OMPI_MCA_btl_sm_backing_directory"] = own
             try:
                 done = subprocess.run(
                     argv, stdin=subprocess.DEVNULL, stdout=out, stderr=subprocess.PIPE,
