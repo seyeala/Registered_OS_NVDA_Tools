@@ -38,6 +38,11 @@ Q_STEP = 0.5  # distance of the wave vectors of phonons in 1/Å
 QUIET = 0.25  # and of those of the electrons then, in an insulator, which needs fewer
 
 
+# Empty bands settle slowly: more room for the usual solver, then a slower one that never gives up.
+ROOM = ", diago_david_ndim=4"
+SLOW = ", diagonalization='cg'"
+
+
 class Failed(RuntimeError):
     """What went wrong, in words for the one who asked."""
 
@@ -75,6 +80,8 @@ class Espresso:
                     ("OMPI_ALLOW_RUN_AS_ROOT", "OMPI_ALLOW_RUN_AS_ROOT_CONFIRM"), "1"
                 )
         argv += ["-in", f"{name}.in"]
+        crash = folder / "CRASH"
+        crash.unlink(missing_ok=True)  # of an earlier run in this folder
         left = self.deadline - time.time()
         if left < 5:
             raise Failed("it ran out of time")
@@ -88,7 +95,9 @@ class Espresso:
                 raise Failed("it ran out of time") from None
         answer = (folder / f"{name}.out").read_text(errors="replace")
         if done.returncode or "JOB DONE" not in answer:
-            raise Failed(f"{name} stopped: {_why(answer) or done.stderr.strip()[-300:]}")
+            told = crash.read_text(errors="replace") if crash.exists() else ""
+            why = _why(answer) or _why(told) or done.stderr.strip()[-300:]
+            raise Failed(f"{name} stopped: {why}")
         return answer
 
     def pw(self, atoms: Atoms, kind: str, *, spots: np.ndarray | None = None,
@@ -115,7 +124,8 @@ class Espresso:
                if self.spin else "")
             + "\n/",
             f"&electrons\n conv_thr={1e-10 * len(atoms):g}, electron_maxstep=200, "
-            f"mixing_beta={0.3 if self.spin else 0.5}\n/",
+            f"mixing_beta={0.3 if self.spin else 0.5}"
+            + (ROOM if bands else "") + "\n/",
         ]  # fmt: skip
         if kind in ("relax", "vc-relax"):
             cards.append("&ions\n/")
@@ -136,7 +146,13 @@ class Espresso:
             cards.append(f"K_POINTS crystal\n{len(spots)}\n" + "\n".join(
                 _row(k) + " 1" for k in spots))  # fmt: skip
             points = len(spots)
-        self.program("pw.x", "\n".join(cards) + "\n", here, self.pools(points))
+        text = "\n".join(cards) + "\n"
+        try:
+            self.program("pw.x", text, here, self.pools(points))
+        except Failed as error:
+            if not bands or "not converged" not in str(error):
+                raise
+            self.program("pw.x", text.replace(ROOM, SLOW), here, self.pools(points))
         found = _read(here / "save" / "x.save" / "data-file-schema.xml")
         found |= {"folder": here}
         if folder is None and kind != "scf":
@@ -238,8 +254,8 @@ class Espresso:
 def _why(text: str) -> str:
     """The message in the box of a failed run."""
     parts = text.split("%" * 20)
-    lines = [x.strip(" %\n") for x in parts if x.strip(" %\n")]
-    boxed = next((x for x in lines if "Error in routine" in x), "")
+    lines = [x.strip(" %\n\0") for x in parts if x.strip(" %\n\0")]
+    boxed = next((x for x in lines if "Error in routine" in x or ": error #" in x), "")
     if boxed:
         return " ".join(boxed.split())[:300]
     if "convergence NOT achieved" in text:

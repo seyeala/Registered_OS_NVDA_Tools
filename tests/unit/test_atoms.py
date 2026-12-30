@@ -145,6 +145,31 @@ def test_noise_does_not_break_a_symmetry_and_a_real_change_shows() -> None:
     assert kit.symmetry(kit.settled(changed, start)).number == 139
 
 
+def test_empty_bands_that_do_not_settle_get_the_slower_solver(tmp_path: Path) -> None:
+    pytest.importorskip("seekpath")
+    pytest.importorskip("matplotlib")
+    import dft
+
+    (tmp_path / "pseudo").mkdir()
+    shelf = tmp_path / "pseudo" / "SSSP_1.3.0_PBEsol_efficiency.json"
+    shelf.write_text(json.dumps({"Si": {"filename": "x", "cutoff_wfc": 30, "cutoff_rho": 240}}))
+    code = dft.Espresso(tmp_path, tmp_path, time.time() + 60, lambda _: None)
+    asked = []
+
+    def program(name: str, text: str, *_: Any) -> None:
+        asked.append("diagonalization='cg'" in text)
+        raise dft.Failed("too many bands are not converged" if len(asked) == 1 else "enough")
+
+    code.program = program
+    silicon = kit.build(SILICON)
+    with pytest.raises(dft.Failed, match="enough"):
+        code.pw(silicon, "nscf", bands=8)
+    assert asked == [False, True]
+    box = "%" * 78
+    crash = f" {box}\n     task #  3\n     from c_bands : error #   1\n     too many\n {box}"
+    assert "from c_bands : error # 1 too many" in dft._why(crash)
+
+
 def test_a_job_runs_once_and_a_broken_one_starts_anew(tmp_path: Path) -> None:
     """With a pw.x that finds nothing out."""
     pytest.importorskip("seekpath")

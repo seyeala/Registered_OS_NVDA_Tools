@@ -6,6 +6,7 @@ in the code or a prompt caused them.
 
 | Seen in | What went wrong | Status | Test in `tests/unit/test_data_check.py` |
 |---|---|---|---|
+| gallium arsenide from first principles | Its bands stopped without a reason: the solver gave up on empty bands, and only a side file said so. | Fixed: more room for the solver, then a slower one, and the side file is read. | `test_empty_bands_that_do_not_settle_get_the_slower_solver` in `tests/unit/test_atoms.py` |
 | tungsten and aluminium for a phononic crystal | The relaxed aluminium was reported as monoclinic: what the optimizer leaves broke its symmetry by a thousandth of an ångström. | Fixed: a crystal keeps the symmetry it began with unless it really changes. | `test_noise_does_not_break_a_symmetry_and_a_real_change_shows` in `tests/unit/test_atoms.py` |
 | iron from first principles | The functional PBEsol made its volume 8 percent too small and its stiffness 40 percent too high. | Fixed: magnets are calculated with PBE, and the report names the functional. | `test_magnets_get_the_functional_that_suits_them` in `tests/unit/test_atoms.py` |
 | aluminium from first principles | A finished calculation was lost when it was written down: a number of numpy's own type. | Fixed. | `test_numbers_of_numpy_can_be_written_down` in `tests/unit/test_atoms.py` |
