@@ -46,6 +46,24 @@ that a language model gets wrong without noticing.
 
 All are off in `config/` until an operator enables them.
 
+## First results
+
+C11 / C12 / C44 in GPa; measured values near room temperature, the calculated ones are for 0 K.
+
+| Crystal | First principles | Trained model | Measured |
+|---|---|---|---|
+| Si | 157 / 63 / 74 | 127 / 66 / 68 | 166 / 64 / 80 |
+| GaAs | 111 / 50 / 55 | 92 / 51 / 46 | 119 / 53 / 60 |
+| MgO | 305 / 91 / 145 | 265 / 89 / 136 | 297 / 95 / 155 |
+| NaCl | 55 / 11 / 12 | 43 / 10 / 12 | 49 / 13 / 13 |
+| Al | 119 / 64 / 37 | 115 / 65 / 29 | 107 / 61 / 28 |
+| W | 554 / 228 / 149 | 589 / 257 / 142 | 523 / 203 / 160 |
+| Cu | 211 / 147 / 91 | 157 / 117 / 78 | 170 / 123 / 76 |
+| Fe | 306 / 163 / 117 | 295 / 163 / 130 | 243 / 138 / 122 |
+
+The highest vibration of silicon at the zone centre is 15.3 THz (measured about 15.5). One crystal took
+1 to 11 minutes from first principles, ten took one minute with the trained model.
+
 ## Consequences
 
 - Each answer says what the method cannot do: band gaps too small, no strongly correlated electrons,
