@@ -24,6 +24,7 @@ STRAIN = 0.005
 A3_TO_CM3 = 1e-24
 AMU = 1.66053907e-24
 CLOSE = 0.6  # of the sum of two covalent radii: atoms nearer than this are a mistake
+NOISE = 0.02  # Å: what an optimizer may leave of a symmetry
 
 
 def build(spec: dict[str, Any]) -> Atoms:
@@ -122,6 +123,17 @@ def symmetry(atoms: Atoms, near: float = 1e-3) -> Any:
     if found is None:
         raise RuntimeError("the symmetry of the crystal was not found")
     return found
+
+
+def settled(atoms: Atoms, start: Atoms) -> Atoms:
+    """The crystal in the symmetry it began with, if no more than an optimizer's rest is missing.
+
+    Forces keep the symmetry, so a small departure is noise; a large one is left as it is.
+    """
+    number = symmetry(start).number
+    if symmetry(atoms).number == number or symmetry(atoms, NOISE).number != number:
+        return atoms
+    return primitive(atoms, NOISE)
 
 
 def density(atoms: Atoms) -> float:

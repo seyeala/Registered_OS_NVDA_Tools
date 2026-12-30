@@ -113,10 +113,10 @@ def solve(case: dict[str, Any], home: Path, work: Path, out: Path, deadline: flo
     rows: list[dict[str, Any]] = []
     every = zip(case["crystals"], crystals, model.settle(crystals, cell=True), strict=True)
     for i, (spec, start, found) in enumerate(every, 1):
-        atoms = found["atoms"]
+        atoms = kit.settled(found["atoms"], start)
         row: dict[str, Any] = {
             "crystal": kit.told(atoms, spec),
-            "energy_eV_per_atom": round(found["energy_eV"] / len(atoms), 6),
+            "energy_eV_per_atom": round(found["energy_eV"] / len(found["atoms"]), 6),
             "volume_change_from_given": round(atoms.get_volume() / start.get_volume() - 1, 4),
             "came_to_rest": found["still"],
         }

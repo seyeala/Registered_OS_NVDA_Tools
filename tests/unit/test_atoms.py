@@ -136,6 +136,15 @@ def test_magnets_get_the_functional_that_suits_them(
     assert code.functional == functional
 
 
+def test_noise_does_not_break_a_symmetry_and_a_real_change_shows() -> None:
+    start = kit.build(spec("Al", 225, [4.05], ("Al", [0, 0, 0])))
+    noise = kit.strained(start, np.array([4e-4, -4e-4, 2e-4, 3e-4, 0, 1e-4]))
+    assert kit.symmetry(noise).number != 225
+    assert kit.symmetry(kit.settled(noise, start)).number == 225
+    changed = kit.strained(start, np.array([0, 0, 0.05, 0, 0, 0]))
+    assert kit.symmetry(kit.settled(changed, start)).number == 139
+
+
 def test_a_job_runs_once_and_a_broken_one_starts_anew(tmp_path: Path) -> None:
     """With a pw.x that finds nothing out."""
     pytest.importorskip("seekpath")
