@@ -104,6 +104,8 @@ def test_a_crystal_that_can_not_be_is_refused(given: dict[str, Any], said: str) 
 
 def test_a_job_runs_once_and_a_broken_one_starts_anew(tmp_path: Path) -> None:
     """With a pw.x that finds nothing out."""
+    pytest.importorskip("seekpath")
+    pytest.importorskip("matplotlib")
     shelf = tmp_path / "pseudo"
     shelf.mkdir()
     entry = {"filename": "Si.upf", "cutoff_wfc": 30, "cutoff_rho": 240}

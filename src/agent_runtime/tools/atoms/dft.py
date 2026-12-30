@@ -173,15 +173,16 @@ class Espresso:
             before = look()
         tried: dict[str, Any] = {}
         for step in MESHES[1:]:
-            if self.divide(atoms, step) == self.divide(atoms, self.mesh):
-                self.mesh = step
-                continue
+            coarse = self.mesh
             self.mesh = step
+            if self.divide(atoms, step) == self.divide(atoms, coarse):
+                continue
             now = look()
             tried = apart(before, now)
-            before = now
             if still(tried, now):
+                self.mesh = coarse  # the finer one changed little: this one will do
                 break
+            before = now
         mesh_change, mesh_ok = tried, bool(tried) and still(tried, before)
         self.say("checking the cutoff")
         self.cutoff = STIFF

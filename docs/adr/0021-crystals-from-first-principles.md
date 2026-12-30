@@ -26,8 +26,8 @@ that a language model gets wrong without noticing.
    says so and starts anew when asked again.
 4. **Settings that are checked, not trusted.** Functional PBEsol with the SSSP library 1.3
    (efficiency), which suits cells and stiffness. The mesh of wave vectors is made finer until the
-   stress moves by less than 0.3 GPa and its answer to a strain by less than 3 GPa or 3 percent; then
-   the cutoff is raised by a quarter as a check. What still moved is in the report. Whether a crystal
+   stress moves by less than 0.3 GPa and its answer to a strain by less than 3 GPa or 3 percent, and
+   the coarser of two that agree is taken; then the cutoff is raised by a quarter as a check. What still moved is in the report. Whether a crystal
    conducts, and whether iron, cobalt or nickel make it a magnet, is found on the way.
 5. **Elastic constants by strains of 0.5 percent**, back and forth, with the atoms free to settle. The
    symmetry says which constants there are and the fewest strains that give them, for any crystal;
